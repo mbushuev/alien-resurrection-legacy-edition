@@ -212,3 +212,40 @@ The check measures first-person root translations, not the motion of
 every bone or changing lighting. Both engines passed the nine live
 routes and 14 controlled cases. No attempt was made to force identical
 random choices, replace animations or change the store of game assets.
+
+## Windows package and cleanup
+
+Verified the Windows x64 interpreter package 0.1.0-dev (8104236dc247).
+The executable SHA-256 is
+`EBAD171C779A4BF693FCB9CBF86F555218940269C9A6E60EDFDA74F848BC599A`.
+The 11 accompanying files match the earlier fc1bd5b distribution.
+The package loaded the old F9 copy and completed through refresh 33300.
+All ten PNGs matched readyRC byte for byte, as did the 431 weapon pose
+records. Game, AV and arms rows (433 each) and 866 actor rows matched
+the old control over the same interval. The local turn again yielded
+81 distinct guest roots and one rendered root. Repeating the eight
+90-refresh Vulkan tests on the packaged interpreter gave the same
+counts as the recompiled run. The vanilla boot, import, checksum,
+save protection, level, state and opt-in checks passed with
+`python -B tools/check_vanilla.py EXE CUE build-steady/van`.
+`python -B tools/compare_timing.py --check` rechecks the existing
+reference data only.
+
+The two engines agreed byte for byte on the [nine routes](2026-12-26-stability-routes.csv)
+and the existing [controlled motion results](2026-12-26-motion.csv).
+Stock and Legacy refer to game rates within each engine. L07S08 still
+applies a different number of damage ticks at a different per-tick value.
+The nine routes are successful regression runs with known differences.
+
+Before cleanup the isolated build-steady directory contained 1,026
+files (1,303,435,145 bytes). This includes test states, traces, generated
+code, PNGs, intermediate builds and disposable probe outputs. Keep the
+separate packaged executable and this report. The PC runs used scripted
+input in the game and isolated saves. No OS keys were held. No Steam Deck
+was used.
+
+Verified the report and both numeric tables outside build-steady before
+removal. The path contained no tracked files, running test binaries or
+reparse points. Confirmed its removal and rechecked the packaged EXE
+hash. Free bytes on C/D/E were 23,577,923,584 / 206,632,910,848 /
+45,934,166,016. Other workloads shared the machine.
