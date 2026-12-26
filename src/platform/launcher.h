@@ -44,6 +44,8 @@ typedef struct OverlayInfo {
     bool software;           /* software renderer: no PGXP / widescreen */
     /* values this run started with, for settings that need a restart */
     int running_scale;
+    VideoOptions running_video;
+    bool running_depth;
     bool running_vsync;
     bool running_skip_intro;
 } OverlayInfo;

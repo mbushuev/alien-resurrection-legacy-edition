@@ -467,11 +467,11 @@ void draw_main(ImDrawList *dl) {
     case M_CONTROLS: open_page(PAGE_CONTROLS); break;
     case M_ABOUT:
         SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_INFORMATION, "About " ARLE_TITLE,
-            ARLE_TITLE "\n" ARLE_BUILD "  /  Vanilla Restoration\n"
+            ARLE_TITLE "\n" ARLE_BUILD "  /  Graphics preview\n"
             "Original vision. Modern hardware.\n\n"
             "Original PlayStation game by Argonaut Games (2000).\n"
             "Recompilation and runtime by Diego de Dios and the AlienReRecomp contributors.\n"
-            "Legacy Edition focuses on preservation and restoration.\n\n"
+            "Legacy Edition adds modern graphics alongside a separate Vanilla reference.\n\n"
             "Unofficial fan project with no affiliation or endorsement.\n"
             "Game content and trademarks belong to their respective owners.", L.win);
         break;
@@ -799,6 +799,17 @@ void draw_settings(ImDrawList *dl) {
     const bool ig = L.ingame;
     const bool hw_only = ig && L.info.software;
 
+    if (!ig) {
+        section("PLAY PROFILE");
+        static const char *const modes[] = {"Vanilla", "Legacy preview", "Custom"};
+        int mode = settings_profile(c);
+        if (choice("Preset", &mode, modes, mode == PRESET_CUSTOM ? 3 : 2,
+                   "Vanilla restores the reference. Legacy previews graphics only. Both reset gameplay modifiers.")) {
+            settings_preset(c, mode);
+            settings_preset(L.saved, mode);
+            L.dirty = true;
+        }
+    }
     section("GRAPHICS");
     ImGui::BeginDisabled(hw_only);
     hw_only_tag();
@@ -869,15 +880,83 @@ void draw_settings(ImDrawList *dl) {
                "Removes the PlayStation's wobbling polygons and warping textures by keeping "
                "vertices at full precision and correcting texture perspective."))
         mark(&c->pgxp);
+    ImGui::BeginDisabled(!c->pgxp);
+    if (toggle("CPU tracking", &c->pgxp_cpu, "Keep precision through integer and halfword operations."))
+        mark(&c->pgxp_cpu);
+    if (toggle("Precise culling", &c->pgxp_cull, "Test projected triangle winding before rounding."))
+        mark(&c->pgxp_cull);
+    ImGui::BeginDisabled(!c->pgxp_cpu);
+    if (toggle("Vertex cache", &c->pgxp_cache, "Reuse only unambiguous screen projections from this frame."))
+        mark(&c->pgxp_cache);
+    if (slider("Tolerance", &c->pgxp_tolerance, 0, 16, 0.5f, "%.1f px",
+               "Reject divergent coordinates. Zero disables the check."))
+        mark(&c->pgxp_tolerance);
+    ImGui::EndDisabled();
+    restart_tag(c->pgxp_depth != L.info.running_depth);
+    if (toggle("Depth buffer", &c->pgxp_depth, "Use depth for tracked world geometry. Experimental."))
+        mark(&c->pgxp_depth);
+    ImGui::EndDisabled();
+
+    VideoOptions *v = &c->video;
+    const VideoOptions &run = L.info.running_video;
+    auto samples = [](const char *name, int *field, int active, bool aniso, const char *help) {
+        static const char *const names[] = {"Off","2x","4x","8x","16x"};
+        static const int values[] = {0,2,4,8,16};
+        int index = 0;
+        for (int i = 1; i < 5; i++)
+            if (*field == values[i]) index = i;
+        restart_tag(*field != active);
+        if (choice(name, &index, names, aniso ? 5 : 4, help)) {
+            *field = values[index];
+            mark(field);
+        }
+    };
+    section("3D TEXTURES");
+    restart_tag(v->texture_cache != run.texture_cache);
+    if (toggle("Cache nearest textures", &v->texture_cache, "Filters and mipmaps also enable the decoded cache."))
+        mark(&v->texture_cache);
+    static const char *const filters[] = {"Nearest","Bilinear","MMPX 2x","MMPX 4x","JINC2"};
+    restart_tag(v->texture_filter != run.texture_filter);
+    if (choice("Texture filter", &v->texture_filter, filters, 5,
+               "Only 3D surfaces. MMPX magnifies once per cached region. JINC2 is experimental."))
+        mark(&v->texture_filter);
+    restart_tag(v->mipmaps != run.mipmaps);
+    if (toggle("Mipmaps", &v->mipmaps, "Use lower resolution copies of distant textures."))
+        mark(&v->mipmaps);
+    samples("Anisotropy", &v->anisotropy, run.anisotropy, true, "Filter surfaces at steep angles. Includes mipmaps.");
+    section("COLOUR AND ANTIALIASING");
+    samples("MSAA", &v->msaa, run.msaa, false, "Smooth polygon edges. High settings require more GPU memory.");
+    restart_tag(v->true_color != run.true_color);
+    if (toggle("True colour", &v->true_color, "Keep eight bits per output channel for primitive shading."))
+        mark(&v->true_color);
+    restart_tag(v->dithering != run.dithering);
+    ImGui::BeginDisabled(v->true_color);
+    if (toggle("PS1 dithering", &v->dithering, "Use the console dither matrix on eligible 15-bit draws."))
+        mark(&v->dithering);
+    ImGui::EndDisabled();
     hw_only_tag();
     if (toggle("HD textures", &c->hd_textures,
                "Draws new high resolution artwork in place of the game's own, such as the "
                "title logo. Off shows the original textures."))
         mark(&c->hd_textures);
     ImGui::EndDisabled();
-    if (toggle("Smooth scaling", &c->smooth,
-               "Filter the image when scaling it to the window. Off gives sharp, square pixels."))
+    section("OUTPUT");
+    static const char *const kernels[] = {"Nearest","Bilinear","Bicubic","Lanczos"};
+    static const char *const down[] = {"Off","Box","Adaptive Lanczos"};
+    restart_tag(v->downsample != run.downsample);
+    if (choice("Downsampling", &v->downsample, down, 3, "Reduce a higher internal resolution to the window size."))
+        mark(&v->downsample);
+    restart_tag(v->scaler != run.scaler);
+    int display = c->smooth && !v->scaler ? SCALE_LINEAR : v->scaler;
+    if (choice("Display filter", &display, kernels, 4, "Scale the finished frame to the window.")) {
+        v->scaler = display;
+        c->smooth = false;
         mark(&c->smooth);
+        mark(&v->scaler);
+    }
+    restart_tag(v->fmv_scaler != run.fmv_scaler);
+    if (choice("Movie filter", &v->fmv_scaler, kernels, 4, "Filter 24-bit FMV after unpacking the pixels."))
+        mark(&v->fmv_scaler);
     restart_tag(c->vsync != L.info.running_vsync);
     if (toggle("VSync", &c->vsync,
                ig ? "Synchronise with the display to avoid tearing. Takes effect the next time "
@@ -914,6 +993,24 @@ void draw_settings(ImDrawList *dl) {
         mark(&c->show_fps);
 
     section("GAMEPLAY");
+    if (toggle("Quick save", &c->quick_save,
+               "Save the game anywhere with F5 and return to that moment with F9 (keys in "
+               "Controls; also in the pause menu). One slot, kept apart from the memory card "
+               "saves. Added by this port."))
+        mark(&c->quick_save);
+    restart_tag(c->skip_intro != L.info.running_skip_intro);
+    if (toggle("Skip intro movies", &c->skip_intro,
+               ig ? "Start at the title menu, skipping the logos and the opening movie. Takes "
+                    "effect the next time the game starts."
+                  : "Start at the title menu, skipping the logos and the opening movie."))
+        mark(&c->skip_intro);
+    section("EXTRAS / LEGACY FORK OPTIONS");
+    if (toggle("Enable experimental modifiers", &c->extras,
+               "Outside the Legacy Edition preset. These upstream options can affect balance and stability."))
+        mark(&c->extras);
+    ImGui::TextColored(ImVec4(1.0f,0.73f,0.35f,1.0f),
+                       "Noncanonical options can affect balance and stability.");
+    ImGui::BeginDisabled(!c->extras);
     if (toggle("Limit flashing lights", &c->limit_flashes,
                "Reduce flashes from level lights. Movies and demo playback are unchanged."))
         mark(&c->limit_flashes);
@@ -925,7 +1022,7 @@ void draw_settings(ImDrawList *dl) {
         mark(&c->automap);
     if (toggle("Sprint", &c->sprint,
                "Hold Shift to move faster. Assign a controller button in Controls. "
-               "Added by this port; not part of the original game."))
+               "Experimental upstream modifier."))
         mark(&c->sprint);
     ImGui::BeginDisabled(!c->sprint);
     float sp = (float)c->sprint_pct;
@@ -939,17 +1036,6 @@ void draw_settings(ImDrawList *dl) {
                "The flashlight's battery never runs down. In the original it lasts about 20 "
                "seconds and recharges while switched off. Added by this port."))
         mark(&c->infinite_flashlight);
-    if (toggle("Quick save", &c->quick_save,
-               "Save the game anywhere with F5 and return to that moment with F9 (keys in "
-               "Controls; also in the pause menu). One slot, kept apart from the memory card "
-               "saves. Added by this port."))
-        mark(&c->quick_save);
-    restart_tag(c->skip_intro != L.info.running_skip_intro);
-    if (toggle("Skip intro movies", &c->skip_intro,
-               ig ? "Start at the title menu, skipping the logos and the opening movie. Takes "
-                    "effect the next time the game starts."
-                  : "Start at the title menu, skipping the logos and the opening movie."))
-        mark(&c->skip_intro);
     static const char *const cpus[] = {"Original (100%)", "150%", "200%", "300%",
                                        "400%"};
     static const int cpv[] = {100, 150, 200, 300, 400};
@@ -983,6 +1069,7 @@ void draw_settings(ImDrawList *dl) {
             mark(&c->enemy_damage_group_pct[g]);
         }
     }
+    ImGui::EndDisabled();
     ImGui::Dummy(ImVec2(0, 8 * L.U));
     ImGui::EndChild();
 
@@ -1140,13 +1227,7 @@ void draw_controls(ImDrawList *dl) {
             snprintf(id, sizeof id, "%d_%d", a, col);
             bool capturing = L.cap.action == a && L.cap.column == col;
             bool fixed = col == 2 && ai.stick;
-            const char *text;
-            if (col < 2)
-                text = bind_key_name(c->key[a][col], nb, sizeof nb);
-            else if (ai.stick)
-                text = a < ACT_LOOK_UP ? "Left stick" : "Right stick";
-            else
-                text = bind_pad_name(c->pad[a], pt, nb, sizeof nb);
+            const char *text = action_label(c, (Action)a, col, pt, nb, sizeof nb);
             bool clear = false;
             if (bind_cell(id, text, 1000 + a, col, colx[2 + col], col == 2 ? cw_pad : cw, y, rh,
                           capturing, fixed, &clear) &&
@@ -1276,6 +1357,12 @@ bool capture_event(const SDL_Event &e) {
             finish();
         } else if (col < 2) {
             bind_key((int)e.key.scancode);
+        }
+        return true;
+    case SDL_EVENT_MOUSE_WHEEL:
+        if (col < 2 && e.wheel.y != 0) {
+            bool up = (e.wheel.y > 0) != (e.wheel.direction == SDL_MOUSEWHEEL_FLIPPED);
+            bind_key(up ? BIND_WHEEL_UP : BIND_WHEEL_DOWN);
         }
         return true;
     case SDL_EVENT_MOUSE_BUTTON_DOWN:

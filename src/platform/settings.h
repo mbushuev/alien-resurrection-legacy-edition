@@ -24,6 +24,7 @@ typedef enum {
     ACT_L1, ACT_L2, ACT_R1, ACT_R2, ACT_L3, ACT_R3,
     ACT_START, ACT_SELECT,
     ACT_SPRINT, ACT_FAST_FORWARD, ACT_QUICK_SAVE, ACT_QUICK_LOAD, ACT_MAP,
+    ACT_INTERACT, ACT_RELOAD, ACT_FLASHLIGHT,
     ACT_COUNT
 } Action;
 
@@ -38,6 +39,8 @@ extern const ActionInfo g_actions[ACT_COUNT];
 /* Keyboard/mouse binding codes: 0 = none, 1..511 SDL_Scancode,
  * BIND_MOUSE + n = mouse button n (SDL_BUTTON_LEFT = 1 ...). */
 #define BIND_MOUSE 0x1000
+#define BIND_WHEEL_UP   0x1100
+#define BIND_WHEEL_DOWN 0x1101
 #define KEY_SLOTS 2
 /* Controller binding codes: -1 = none, 0.. SDL_GamepadButton,
  * PAD_TRIGGER_L / PAD_TRIGGER_R = analog triggers. */
@@ -55,7 +58,8 @@ typedef struct Settings {
     int view_distance;       /* fade-to-black distance, % of the game's (100 = original) */
     int internal_scale;      /* GPU internal resolution multiplier */
     VideoOptions video;
-    bool pgxp;
+    bool pgxp, pgxp_cpu, pgxp_cache, pgxp_cull, pgxp_depth;
+    float pgxp_tolerance;
     bool hd_textures;        /* texture pack: high resolution replacements */
     bool vsync;
     bool smooth;
@@ -63,6 +67,7 @@ typedef struct Settings {
     bool show_fps;
     char gpu_driver[16];     /* Windows: "auto", "vulkan" or "direct3d12" */
     /* gameplay */
+    bool extras;
     bool extra_ammo;         /* upstream pickup amounts */
     bool limit_flashes;      /* upstream accessibility option */
     bool automap;
@@ -88,6 +93,13 @@ typedef struct Settings {
 } Settings;
 
 void settings_defaults(Settings *s);
+enum { PRESET_VANILLA, PRESET_LEGACY, PRESET_CUSTOM };
+void settings_preset(Settings *s, int preset);
+int settings_profile(const Settings *s);
+void settings_gate_extras(Settings *s);
+int video_samples(int n, bool aniso);
+int video_option(const char *value, const char *const *names);
+extern const char *const scaler_names[], *const texture_names[], *const downsample_names[];
 void settings_default_bindings(Settings *s);
 /* Field of view: the game's own horizontal FOV in degrees for these display
  * settings (software renderer: no widescreen), and the widest allowed. */
@@ -122,7 +134,11 @@ typedef struct InputState {
     bool sprint, fast_forward;
     bool quick_save, quick_load;
     bool map;
+    bool held[ACT_COUNT];
 } InputState;
+void input_wheel(float delta);
+const char *action_label(const Settings *s, Action action, int column,
+                         SDL_GamepadType pad, char *buf, size_t size);
 void input_read(const Settings *s, SDL_Gamepad *pad, uint32_t mouse_buttons,
                 InputState *out);
 /* Is controller binding `code` (button or PAD_TRIGGER_*) held on `pad`? */

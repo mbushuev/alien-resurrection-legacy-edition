@@ -1,7 +1,7 @@
 Alien Resurrection: Legacy Edition
 Original vision. Modern hardware.
 
-Vanilla Restoration is a development build. This unofficial independent
+This is a development build. This unofficial independent
 fan project is based on AlienReRecomp by Diego de Dios and contributors.
 The original PlayStation game was developed by Argonaut Games.
 There is no official affiliation or endorsement.
@@ -23,9 +23,13 @@ Getting started
 
 F2 opens the host settings. F11 toggles fullscreen. Use a controller
 or WASD and arrows, Space to accept and Backspace to cancel.
-Mouse look, quick saves and gameplay enhancements are optional.
-The original contains flashing lights. Settings offers a limiter
-for some level lights. Movies and demos are unaffected.
+Settings opens with a play profile selector. Vanilla is the default.
+Legacy preview enables 2x rendering, precision geometry, true colour,
+bilinear texture filtering and Lanczos video. F2 opens individual
+options in game. Restart for options marked "applies on next start".
+Extras contains upstream experiments that may affect balance and
+stability. The original contains flashing lights. The optional Extras
+limiter affects some level lights. Movies and demos are unaffected.
 
 Keep SDL3.dll next to the executable. If needed, try another graphics API.
 

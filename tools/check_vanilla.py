@@ -56,6 +56,14 @@ def main():
     record(version.splitlines()[0])
     require("Alien Resurrection: Legacy Edition v" in version, "missing build ID")
 
+    reset = run("vanilla-preset", "--profile", "legacy", "--pgxp-depth", "--msaa", "4",
+                "--extra-ammo", "--automap", "--cpu-speed", "300", "--sprint-speed", "200",
+                "--enemy-damage", "75", "--aspect", "16:9", "--fov", "80",
+                "--profile", "vanilla", "--frames", "10", profile="clean")
+    require("Profile Vanilla, Extras 0, PGXP CPU 0 cull 0 cache 0 depth 0" in reset and
+            "CPU 100%, aspect 1.333, scale 1x, PGXP 0, HD 0, extra ammo 0" in reset and
+            "sprint 100%, flashlight lock 0, map 0" in reset, "preset leaked game or renderer changes")
+
     # Synthetic raw PS1 card with a header, empty directory and an unused test byte.
     data = bytearray(131072)
     data[:2] = b"MC"
@@ -98,6 +106,7 @@ def main():
                    "direct sticks 0, mouse look 0, skip intro 0"):
         require(marker in boot, "boot missing " + marker)
 
+    require("Profile Vanilla, Extras 0, PGXP CPU 0 cull 0 cache 0 depth 0" in boot, "default profile")
     require("SLUS_006.33 active 1" in boot and "ALIEN.BIN active 2" in boot,
             "nontechnical hooks active in the original profile")
     # Measure guest audio against video throughout the boot. The SPU

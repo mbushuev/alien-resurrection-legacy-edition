@@ -186,6 +186,8 @@ static bool unpack(PgxpWord word, uint32_t raw, PgxpVtx *out) {
         out->x = x;
         out->y = y;
         out->raw = raw;
+        if ((word.byte[0] & 2) || !(word.byte[2] & 2))
+            out->view_pos[3] = 0;
     } else {
         /* Sprites often take the horizontal and vertical coordinates
          * from two projected corners. Preserve each projection separately. */
@@ -279,7 +281,31 @@ void pgxp_alu(uint32_t w, uint32_t a, uint32_t b, uint32_t result) {
         }
         if (!op && (fn == 0 || fn == 2 || fn == 3 || fn == 4 || fn == 6 || fn == 7)) {
             unsigned shift = fn & 4 ? a & 31 : (w >> 6) & 31;
-            if (!(shift & 7)) {
+            /* An isolated coordinate can be rescaled by a non-byte shift.
+             * Keep the residual after truncation. Never mix packed axes
+             * when one contributes bits to the other. */
+            if ((shift & 15) && ((shift & 7) || !y.byte[0] || !y.byte[2]) && (y.byte[0] || y.byte[2])) {
+                bool right = (fn & 2) != 0;
+                unsigned n = shift & 15;
+                unsigned lane = right && shift >= 16 ? 2 : 0;
+                if (shift < 16 && !y.byte[0]) lane = 2;
+                unsigned to = shift >= 16 ? 2-lane : lane;
+                float h = 0;
+                const PgxpVtx *p = axis(y, (int)lane, b, &h);
+                uint32_t mask = (1u << n) - 1;
+                uint32_t integer = b >> (8*lane);
+                bool mixed = shift < 16 && ((right && !lane && ((b >> 16) & mask)) ||
+                             (!right && lane && ((b >> (16-n)) & mask)));
+                if (p && p->w >= PGXP_NEAR && !mixed) {
+                    float d = h / p->w - (float)(int16_t)integer;
+                    float factor = (float)(1u << n);
+                    d = right ? (d + (float)(integer & mask)) / factor : d * factor;
+                    float coord = ((float)(int16_t)(result >> (8*to)) + d) * p->w;
+                    PgxpWord scaled = tag((PgxpVtx){coord, coord, p->w, result, p->weapon, false, {0}});
+                    out.byte[to] = scaled.byte[to];
+                    out.byte[to+1] = scaled.byte[to+1];
+                }
+            } else if (!(shift & 7)) {
                 unsigned n = shift / 8;
                 if (fn & 2)
                     memcpy(out.byte, y.byte + n, (4-n) * sizeof(uint32_t));

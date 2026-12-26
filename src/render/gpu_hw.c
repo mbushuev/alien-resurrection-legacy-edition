@@ -504,11 +504,13 @@ static void before_textured(const GpuState *s, uint16_t tpage, uint16_t clut,
     int tx = (tpage & 0xF) * 64, ty = ((tpage >> 4) & 1) * 256;
     int depth = (tpage >> 7) & 3;
     int sh = depth == 0 ? 2 : (depth == 1 ? 1 : 0);
-    bool hit = dirty_overlaps(tx + (umin >> sh), ty + vmin, tx + (umax >> sh),
+    bool hit = tx + (umax >> sh) >= VRAM_W ||
+               dirty_overlaps(tx + (umin >> sh), ty + vmin, tx + (umax >> sh),
                               ty + vmax);
     if (!hit && depth < 2) {
         int cx = (clut & 0x3F) * 16, cy = (clut >> 6) & 0x1FF;
-        hit = dirty_overlaps(cx, cy, cx + (depth == 0 ? 15 : 255), cy);
+        int end = cx + (depth == 0 ? 15 : 255);
+        hit = end >= VRAM_W || dirty_overlaps(cx, cy, end, cy);
     }
     if (hit)
         refresh_read();
@@ -585,7 +587,8 @@ static void emit(const HwVertex *v, int n, uint32_t flags, uint16_t tpage,
     if (x2 > s->area_x2) x2 = s->area_x2;
     if (y2 > s->area_y2) y2 = s->area_y2;
     SDL_GPUTexture *cached = NULL;
-    if ((flags & PRIM_TEXTURED) && layer != LAYER_UI_2D && !s->tw_mask_x && !s->tw_mask_y)
+    if ((flags & PRIM_TEXTURED) && (flags & (PRIM_WORLD | PRIM_WEAPON)) &&
+        layer != LAYER_UI_2D && !s->tw_mask_x && !s->tw_mask_y)
         cached = texcache_get(g_vram, tpage, (uint16_t)v->info[1], v->info[3]);
     uint32_t first = H.nverts;
     memcpy(&H.verts[H.nverts], v, sizeof(HwVertex) * (size_t)n);

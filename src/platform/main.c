@@ -365,7 +365,7 @@ static void poll_input(void) {
         input_read(&g_cfg, g_pad, g_mouse_captured ? g_mouse_buttons : 0, &in);
         if (overlay_combo())
             in.buttons &= (uint16_t)~(PAD_SELECT | PAD_START);
-        if (g_cfg.automap && map_combo(&map))
+        if (g_automap_enabled && map_combo(&map))
             in.buttons &= (uint16_t)~(PAD_SELECT | PAD_DOWN);
         if (g_input_hold) {
             /* the key or button that closed the overlay is still down */
@@ -390,7 +390,7 @@ static void poll_input(void) {
         ql_held = in.quick_load;
         static bool map_held;
         map |= in.map;
-        if (g_cfg.automap && map && !map_held)
+        if (g_automap_enabled && map && !map_held)
             g_map_open = !g_map_open;
         map_held = map;
         if (g_mouse_captured && g_cfg.mouse_look)
@@ -574,11 +574,22 @@ static void apply_camera(const Settings *c) {
 
 static void load_texture_packs(void);
 
-/* Apply what changed in g_cfg since the last call (overlay edits).
- * Bindings and mouse look are read from g_cfg directly. Internal
- * resolution, vsync and skip intro only take effect at the next start. */
+/* Depth and render targets are created together at startup. Other
+ * precision switches can be applied while the overlay is open. */
+static void apply_precision(const Settings *s) {
+    if (g_pgxp_cpu != s->pgxp_cpu || g_pgxp_cache != s->pgxp_cache)
+        pgxp_reset();
+    g_pgxp_cpu = s->pgxp_cpu;
+    g_pgxp_cache = s->pgxp_cache;
+    g_pgxp_cull = s->pgxp_cull;
+    g_pgxp_tolerance = s->pgxp_tolerance;
+}
+
 static void apply_live(void) {
-    Settings *c = &g_cfg, *a = &g_applied;
+    Settings active = g_cfg;
+    settings_gate_extras(&active);
+    Settings *c = &active, *a = &g_applied;
+    apply_precision(c);
     apply_extras(c);
     if (c->pgxp != a->pgxp) {
         bool on = c->pgxp && !opt.software;
@@ -1021,6 +1032,9 @@ void platform_vblank(void) {
                 g_pad = NULL;
             }
             break;
+        case SDL_EVENT_MOUSE_WHEEL:
+            input_wheel(e.wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -e.wheel.y : e.wheel.y);
+            break;
         case SDL_EVENT_MOUSE_MOTION:
             if (g_mouse_captured) {
                 g_mouse_dx += e.motion.xrel;
@@ -1135,6 +1149,12 @@ static void parse_args(int argc, char **argv) {
     for (int i = 1; i < argc; i++) {
         const char *a = argv[i];
         const char *v = i + 1 < argc ? argv[i + 1] : NULL;
+        if (!strcmp(a, "--extra-ammo") || !strcmp(a, "--automap") || !strcmp(a, "--limit-flashes") ||
+            !strcmp(a, "--infinite-flashlight") || !strcmp(a, "--enemy-damage") ||
+            !strcmp(a, "--sprint-speed") || !strcmp(a, "--cpu-speed")) {
+            settings_gate_extras(&g_cfg);
+            g_cfg.extras = true;
+        }
         if (!strcmp(a, "--headless")) {
             opt.headless = true;
         } else if (!strcmp(a, "--frames") && v) {
@@ -1156,6 +1176,12 @@ static void parse_args(int argc, char **argv) {
                    "  --renderer sw   software renderer\n"
                    "  --sharp         nearest-neighbour scaling to the window\n"
                    "  --no-vsync      present immediately (may tear, lowest latency)\n"
+                   "  --profile vanilla|legacy    reset settings for this run before subsequent flags\n"
+                   "  --pgxp-cpu --pgxp-cull --pgxp-cache --pgxp-depth --pgxp-tolerance 0..16\n"
+                   "  --msaa off|2|4|8 --downsample off|box|lanczos --true-color --dither\n"
+                   "  --scaler and --fmv-scaler nearest|bilinear|bicubic|lanczos\n"
+                   "  --texture-cache --texture-filter nearest|bilinear|mmpx2|mmpx4|jinc2\n"
+                   "  --mipmaps --anisotropy off|2|4|8|16\n"
                    "  --trace-pgxp   report GPU precision coverage and CPU provenance per refresh\n"
                    "  --trace-av      log refresh, flips, mixed, queued and dropped audio frames\n"
                    "  --trace-cd      log drive commands with guest vblank numbers\n"
@@ -1276,47 +1302,56 @@ static void parse_args(int argc, char **argv) {
             /* development: run the game code in the interpreter even in a
              * recompiled build (as interpreted release builds do) */
             g_interp_only = true;
-        } else if (!strcmp(a, "--texture-filter") && v) {
-            g_cfg.video.texture_filter = !strcmp(v,"mmpx4") ? TEX_MMPX4 : !strcmp(v,"mmpx2") ? TEX_MMPX2 :
-                !strcmp(v,"bilinear") ? TEX_LINEAR : !strcmp(v,"jinc2") ? TEX_JINC : TEX_POINT;
+        } else if (!strcmp(a, "--profile") && v) {
+            if (!strcmp(v, "legacy")) settings_preset(&g_cfg, PRESET_LEGACY);
+            else if (!strcmp(v, "vanilla")) settings_preset(&g_cfg, PRESET_VANILLA);
+            else { fprintf(stderr, "Expected vanilla or legacy\n"); exit(1); }
             i++;
         } else if (!strcmp(a, "--texture-cache")) {
             g_cfg.video.texture_cache = true;
         } else if (!strcmp(a, "--mipmaps")) {
             g_cfg.video.mipmaps = true;
-        } else if (!strcmp(a, "--anisotropy") && v) {
-            int aniso = atoi(v);
-            g_cfg.video.anisotropy = aniso == 2 || aniso == 4 || aniso == 8 || aniso == 16 ? aniso : 0;
-            i++;
-        } else if (!strcmp(a, "--msaa") && v) {
-            g_cfg.video.msaa = atoi(v);
+        } else if ((!strcmp(a, "--anisotropy") || !strcmp(a,"--msaa")) && v) {
+            bool aniso = !strcmp(a, "--anisotropy");
+            int n = video_samples(atoi(v), aniso);
+            if (!n && strcmp(v, "off") && strcmp(v, "0") && strcmp(v, "1")) {
+                fprintf(stderr, "Unsupported %s value %s\n", a, v);
+                exit(1);
+            }
+            if (aniso) g_cfg.video.anisotropy = n;
+            else g_cfg.video.msaa = n;
             i++;
         } else if (!strcmp(a, "--true-color")) {
             g_cfg.video.true_color = true;
         } else if (!strcmp(a, "--dither")) {
             g_cfg.video.dithering = true;
-        } else if (!strcmp(a, "--downsample") && v) {
-            g_cfg.video.downsample = !strcmp(v,"lanczos") ? DOWN_LANCZOS :
-                !strcmp(v, "box") ? DOWN_BOX : DOWN_OFF;
-            i++;
-        } else if ((!strcmp(a, "--scaler") || !strcmp(a, "--fmv-scaler")) && v) {
-            int m = !strcmp(v,"lanczos") ? SCALE_LANCZOS : !strcmp(v,"bicubic") ? SCALE_CUBIC :
-                    !strcmp(v,"bilinear") ? SCALE_LINEAR : SCALE_NEAREST;
-            if (!strcmp(a, "--fmv-scaler"))
-                g_cfg.video.fmv_scaler = m;
-            else
-                g_cfg.video.scaler = m;
+        } else if ((!strcmp(a, "--scaler") || !strcmp(a, "--fmv-scaler") ||
+                    !strcmp(a,"--texture-filter") || !strcmp(a,"--downsample")) && v) {
+            bool filter = !strcmp(a, "--texture-filter"), down = !strcmp(a,"--downsample");
+            int m = video_option(v, filter ? texture_names : down ? downsample_names : scaler_names);
+            if (m < 0) { fprintf(stderr, "Unsupported %s value %s\n", a, v); exit(1); }
+            if (filter) g_cfg.video.texture_filter = m;
+            else if (down) g_cfg.video.downsample = m;
+            else if (!strcmp(a, "--fmv-scaler")) g_cfg.video.fmv_scaler = m;
+            else g_cfg.video.scaler = m;
+            if (!strcmp(a, "--scaler")) g_cfg.smooth = false;
             i++;
         } else if (!strcmp(a, "--pgxp-cpu")) {
-            g_cfg.pgxp = g_pgxp_cpu = true;
+            g_cfg.pgxp = g_cfg.pgxp_cpu = true;
         } else if (!strcmp(a, "--pgxp-cache")) {
-            g_pgxp_cache = true;
+            g_cfg.pgxp = g_cfg.pgxp_cpu = g_cfg.pgxp_cache = true;
         } else if (!strcmp(a, "--pgxp-cull")) {
-            g_pgxp_cull = true;
+            g_cfg.pgxp = g_cfg.pgxp_cull = true;
         } else if (!strcmp(a, "--pgxp-depth")) {
-            g_pgxp_depth = true;
+            g_cfg.pgxp = g_cfg.pgxp_depth = true;
         } else if (!strcmp(a, "--pgxp-tolerance") && v) {
-            g_pgxp_tolerance = (float)atof(v);
+            char *end;
+            float t = strtof(v, &end);
+            if (*end || end == v || !(t >= 0 && t <= 16)) {
+                fprintf(stderr, "Expected tolerance from 0 to 16 pixels\n");
+                exit(1);
+            }
+            g_cfg.pgxp_tolerance = t;
             i++;
         } else if (!strcmp(a, "--pgxp")) {
             g_cfg.pgxp = true;
@@ -1386,6 +1421,7 @@ static void parse_args(int argc, char **argv) {
             g_cfg.vsync = false;
         } else if (!strcmp(a, "--sharp")) {
             g_cfg.smooth = false;
+            g_cfg.video.scaler = SCALE_NEAREST;
         } else if (!strcmp(a, "--fullscreen")) {
             g_cfg.fullscreen = true;
         } else if (!strcmp(a, "--skip-intro")) {
@@ -1589,11 +1625,19 @@ int main(int argc, char **argv) {
         if (!launcher_run(g_win, &g_cfg, &g_saved, settings_path()))
             return 0;
     }
-    apply_settings(&g_cfg);
+    g_applied = g_cfg;
+    settings_gate_extras(&g_applied);
+    apply_settings(&g_applied);
+    apply_precision(&g_applied);
+    g_pgxp_depth = g_applied.pgxp_depth;
+    LOGI("ARLE", "Profile %s, Extras %d, PGXP CPU %d cull %d cache %d depth %d",
+         settings_profile(&g_cfg) == PRESET_VANILLA ? "Vanilla" :
+         settings_profile(&g_cfg) == PRESET_LEGACY ? "Legacy preview" : "Custom",
+         g_applied.extras, g_pgxp_cpu, g_pgxp_cull, g_pgxp_cache, g_pgxp_depth);
     LOGI("ARLE", "CPU %d%%, aspect %.3f, scale %dx, PGXP %d, HD %d, extra ammo %d, "
          "sprint %d%%, flashlight lock %d, map %d, quick save %d, flash limiter %d, "
          "direct sticks %d, mouse look %d, skip intro %d",
-         g_cfg.cpu_pct, opt.aspect, opt.render_scale, g_cfg.pgxp, g_cfg.hd_textures,
+         g_applied.cpu_pct, opt.aspect, opt.render_scale, g_cfg.pgxp, g_cfg.hd_textures,
          g_extra_ammo, g_sprint_pct, g_infinite_flashlight, g_automap_enabled, g_cfg.quick_save,
          g_limit_flashes, g_stick_direct, g_cfg.mouse_look, g_cfg.skip_intro);
     char cue[1024] = "";
@@ -1628,9 +1672,10 @@ int main(int argc, char **argv) {
     g_pgxp = !opt.software && !opt.no_pgxp;
     overrides_refresh();
     /* the in-game overlay applies later changes relative to these */
-    g_applied = g_cfg;
     g_overlay_info = (OverlayInfo){.software = opt.software,
                                    .running_scale = g_cfg.internal_scale,
+                                   .running_video = g_cfg.video,
+                                   .running_depth = g_cfg.pgxp_depth,
                                    .running_vsync = g_cfg.vsync,
                                    .running_skip_intro = g_cfg.skip_intro};
     if (g_win) {

@@ -22,24 +22,20 @@ Project identity:
 - Build artifact prefix: AlienResurrectionLE
 - Slogan: Original vision. Modern hardware.
 
-## Project philosophy
+## Project direction
 
-Alien Resurrection: Legacy Edition is an independent,
-preservation-focused, open-source project dedicated to bringing
-the original PlayStation experience to modern hardware while
-preserving its gameplay, atmosphere, identity, and artistic intent.
+Legacy Edition is the primary target. It will combine accepted graphics, timing,
+controls, interface and gameplay fixes while retaining the identity and atmosphere
+of Argonaut Games' original release. Each module must pass its own tests before
+it joins the default experience.
 
-The project is a tribute to the original work of Argonaut Games.
+Vanilla is a permanent preservation option and the default regression profile.
+It starts with original timing, 4:3, 1× and no gameplay enhancements. Keep it
+available independently as the reference when the default eventually changes.
 
-Its purpose is to preserve the legacy of the original game,
-maintain its unique survival horror atmosphere, restore authentic
-gameplay behavior, and provide a solid technical foundation for
-future improvements.
-
-The original game must remain recognizable in every aspect.
-
-Future enhancements must respect the original experience and
-remain optional whenever they materially change gameplay.
+Extras groups experimental upstream modifiers behind an explicit switch. They
+are outside Legacy Edition's balance and stability targets. Switching to either
+preset disables them.
 
 ## Upstream attribution
 
@@ -232,11 +228,19 @@ No original game assets are distributed with this project.
 
 ## Current development milestone
 
-Vanilla Restoration
+Stages 1 and 2 cover feature isolation and a graphics preview. The [renderer
+log](research/2026-12-26-renderer.md) tracks hardware coverage, remaining
+differences from DuckStation and reproduction commands. Keep the shader sources
+in GLSL and regenerate all backends together. Do not copy DuckStation code.
 
-The immediate objective is to establish a verified, faithful
-implementation of the original PlayStation game before introducing
-any additional gameplay or rendering modernization.
+Retain the five boundaries for future work.
 
-All subsequent instructions in this document apply to the
-Alien Resurrection: Legacy Edition project.
+- Classify world, first-person weapon, blended effects, UI and movie passes before batching.
+- Preserve view-space XYZ with an explicit validity value from GTE projection through clipping.
+- Identify decoded textures by page, CLUT, shared UV bounds and content hash.
+- Route device bindings and the displayed button names through the same action table.
+- Keep requested FOV, aspect, projection distances and observed transforms in CameraState.
+
+Later work includes a verified 60 FPS simulation path, modern controls and rumble,
+dynamic HD prompts, a unified menu, balance fixes, lighting, materials and OpenXR.
+The legacy CPU speed modifier changes timing and is outside that frame-rate goal.

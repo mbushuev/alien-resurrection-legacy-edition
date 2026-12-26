@@ -4,22 +4,30 @@
 
 Alien Resurrection: Legacy Edition is an unofficial, open-source preservation project dedicated to bringing Argonaut Games' original 2000 PlayStation survival horror experience to modern platforms while preserving its gameplay, atmosphere, and identity.
 
-Built upon the technical foundation of [AlienReRecomp](https://github.com/DiegoDeDios/AlienReRecomp), Legacy Edition focuses on authentic gameplay behavior, accurate timing, stability, and long-term preservation.
+Built on [AlienReRecomp](https://github.com/DiegoDeDios/AlienReRecomp), Legacy Edition aims to offer a modern way to play while keeping the original experience available in Vanilla Mode.
 
 A legally obtained original copy of Alien Resurrection is required.
 No original game assets are distributed with this project.
 
-## Independent preservation fork
+## Independent fork
 
-[Alien Resurrection: Legacy Edition](https://github.com/mbushuev/alien-resurrection-legacy-edition) is a separately maintained version of [Diego de Dios' AlienReRecomp](https://github.com/DiegoDeDios/AlienReRecomp). Our goal is to preserve the original PlayStation experience, including its pacing, difficulty, artwork and sound. Changes to gameplay and presentation are opt-in. The original disc stays untouched.
+[Alien Resurrection: Legacy Edition](https://github.com/mbushuev/alien-resurrection-legacy-edition) is a separately maintained version of [Diego de Dios' AlienReRecomp](https://github.com/DiegoDeDios/AlienReRecomp). Vanilla Mode preserves the PlayStation release as our comparison point for pacing, difficulty, artwork and sound. Changes to gameplay and presentation are opt-in. The original disc stays untouched.
 
 Development takes place on [`vanilla-restoration`](https://github.com/mbushuev/alien-resurrection-legacy-edition/tree/vanilla-restoration). The [`main` branch](https://github.com/mbushuev/alien-resurrection-legacy-edition/tree/main) preserves the unmodified upstream starting point. See [Credits](CREDITS.md) for the original developers and upstream contributions.
 
 ## Current development milestone
 
-**Vanilla Restoration · v0.1.0-dev**
+**Feature isolation and graphics preview · v0.1.0-dev**
 
-The immediate objective is to establish a verified, faithful implementation of the original PlayStation game before introducing any additional gameplay or rendering modernization.
+Choose a preset in **Settings → Play profile** before starting. Individual changes are marked Custom. Both presets turn off Extras. Your disc selection, bindings, window and graphics API remain available.
+
+| Selection | What it does |
+| --- | --- |
+| Vanilla | Default and permanent preservation reference. Original CPU budget, 4:3, 1×, integer geometry and unfiltered textures. |
+| Legacy preview | First graphics preview of the main project mode. Uses 2×, PGXP CPU and culling, true colour, bilinear filtering and Lanczos video. Game timing stays at 100%. |
+| Extras | Separate, disabled group of experimental upstream options. Changes to ammo, damage, battery, movement and CPU speed can affect balance and stability. |
+
+F2 opens the in-game settings. Some graphics changes apply at next start. [Graphics options and tests](docs/GRAPHICS.md) cover custom profiles, hardware limits and validation. The [roadmap](docs/PROJECT.md) describes the work still ahead, including 60 FPS and modern controls.
 
 Alien Resurrection LE (ARLE) is in development. Initial testing covers the USA disc, the opening movies, menu, attract mode and the beginning of level one. Timing and gameplay parity remain under investigation. See the [Windows research log](docs/research/2026-12-26-windows.md), [post-intro timing comparison](docs/research/2026-12-26-timing.md), [audio sync and first-room measurements](docs/research/2026-12-26-av.md) and [validation plan](docs/VANILLA.md).
 
@@ -35,7 +43,7 @@ The packaged interpreter reads code and content from your disc. DuckStation and 
 
 First launch uses the original intro, 4:3 presentation, 1× internal resolution, integer geometry, disc artwork, a fixed 100% CPU budget and the game's own stick handling. The game's Invert Y setting and saved options take precedence. No sprint, extra ammunition, unlimited battery, map, quick saves, direct mouse look or damage adjustments are applied by default.
 
-The original game contains flashing lights. **Settings → Limit flashing lights** enables the upstream limiter for some level lights. Other effects, demos and movies are unaffected.
+The original game contains flashing lights. **Settings → Extras → Enable experimental modifiers → Limit flashing lights** enables the upstream limiter for some level lights. Other effects, demos and movies are unaffected.
 
 | Action | Default input |
 | --- | --- |

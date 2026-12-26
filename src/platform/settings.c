@@ -38,6 +38,10 @@ const ActionInfo g_actions[ACT_COUNT] = {
     [ACT_QUICK_SAVE] = {"quick_save", "Quick save", "", false},
     [ACT_QUICK_LOAD] = {"quick_load", "Quick load", "", false},
     [ACT_MAP] = {"map", "Map", "", false},
+    /* Bindings only. No synthetic PS1 presses until the control module. */
+    [ACT_INTERACT] = {"interact", "Interact", "Reserved", false},
+    [ACT_RELOAD] = {"reload", "Reload", "Reserved", false},
+    [ACT_FLASHLIGHT] = {"flashlight", "Flashlight", "Reserved", false},
 };
 
 static const uint16_t g_act_button[ACT_COUNT] = {
@@ -84,6 +88,9 @@ void settings_default_bindings(Settings *s) {
         {ACT_QUICK_SAVE, SDL_SCANCODE_F5, 0, -1},
         {ACT_QUICK_LOAD, SDL_SCANCODE_F9, 0, -1},
         {ACT_MAP, SDL_SCANCODE_M, 0, -1},
+        {ACT_INTERACT, 0, 0, -1},
+        {ACT_RELOAD, 0, 0, -1},
+        {ACT_FLASHLIGHT, 0, 0, -1},
     };
     for (size_t i = 0; i < sizeof d / sizeof d[0]; i++) {
         s->key[d[i].a][0] = d[i].k0;
@@ -121,6 +128,7 @@ void settings_defaults(Settings *s) {
     s->internal_scale = 1;
     s->view_distance = 100;
     s->pgxp = false;
+    s->pgxp_tolerance = 2.0f;
     s->hd_textures = false;
     s->vsync = true;
     snprintf(s->gpu_driver, sizeof s->gpu_driver, "auto");
@@ -143,6 +151,64 @@ void settings_defaults(Settings *s) {
     s->stick_dead_zone = 10;
     s->stick_curve = 1;
     settings_default_bindings(s);
+}
+
+/* Modes are derived from effective values, so a custom configuration
+ * cannot claim to be the clean control just by changing a name. */
+void settings_gate_extras(Settings *s) {
+    if (s->extras) return;
+    s->extra_ammo = s->limit_flashes = s->sprint = false;
+    s->automap = s->infinite_flashlight = false;
+    s->enemy_damage_pct = s->cpu_pct = 100;
+    for (int i = 0; i < DMG_GROUP_COUNT; i++) s->enemy_damage_group_pct[i] = 100;
+}
+
+void settings_preset(Settings *s, int preset) {
+    if (preset != PRESET_VANILLA && preset != PRESET_LEGACY) return;
+    s->extras = false;
+    settings_gate_extras(s);
+    s->skip_intro = s->widescreen = s->hd_textures = s->smooth = false;
+    s->mouse_look = s->stick_direct = s->quick_save = false;
+    s->fov = 0;
+    s->view_distance = 100;
+    s->pgxp_tolerance = 2.0f;
+    s->pgxp = s->pgxp_cpu = s->pgxp_cull = preset == PRESET_LEGACY;
+    s->pgxp_cache = s->pgxp_depth = false;
+    s->internal_scale = preset == PRESET_LEGACY ? 2 : 1;
+    memset(&s->video, 0, sizeof s->video);
+    if (preset == PRESET_LEGACY) {
+        s->video.true_color = true;
+        s->video.scaler = SCALE_LINEAR;
+        s->video.fmv_scaler = SCALE_LANCZOS;
+        s->video.texture_filter = TEX_LINEAR;
+    }
+}
+
+int settings_profile(const Settings *s) {
+    if (s->extras || s->skip_intro || s->widescreen || s->hd_textures || s->smooth ||
+        s->fov || s->view_distance != 100 || s->mouse_look || s->stick_direct || s->quick_save ||
+        s->pgxp_depth || s->pgxp_cache || s->pgxp_tolerance != 2.0f) return PRESET_CUSTOM;
+    int preset = s->pgxp ? PRESET_LEGACY : PRESET_VANILLA;
+    Settings expected = {0};
+    settings_preset(&expected, preset);
+    if (s->internal_scale != expected.internal_scale || s->pgxp_cpu != expected.pgxp_cpu ||
+        s->pgxp_cull != expected.pgxp_cull || memcmp(&s->video,&expected.video,sizeof s->video))
+        return PRESET_CUSTOM;
+    return preset;
+}
+
+const char *const scaler_names[] = {"nearest","bilinear","bicubic","lanczos",NULL};
+const char *const texture_names[] = {"nearest","bilinear","mmpx2","mmpx4","jinc2",NULL};
+const char *const downsample_names[] = {"off","box","lanczos",NULL};
+
+int video_option(const char *value, const char *const *names) {
+    for (int i = 0; names[i]; i++)
+        if (!SDL_strcasecmp(value,names[i])) return i;
+    return -1;
+}
+
+int video_samples(int n, bool aniso) {
+    return n == 2 || n == 4 || n == 8 || (aniso && n == 16) ? n : 0;
 }
 
 double settings_fov_original(const Settings *s, bool software) {
@@ -169,7 +235,9 @@ static const char *const g_mouse_names[] = {"", "Mouse Left", "Mouse Middle",
                                             "Mouse Right", "Mouse X1", "Mouse X2"};
 
 const char *bind_key_name(int code, char *buf, size_t n) {
-    if (code >= BIND_MOUSE && code <= BIND_MOUSE + 5)
+    if (code == BIND_WHEEL_UP || code == BIND_WHEEL_DOWN)
+        snprintf(buf, n, "%s", code == BIND_WHEEL_UP ? "Wheel Up" : "Wheel Down");
+    else if (code >= BIND_MOUSE && code <= BIND_MOUSE + 5)
         snprintf(buf, n, "%s", g_mouse_names[code - BIND_MOUSE]);
     else if (code > 0 && code < SDL_SCANCODE_COUNT && *SDL_GetScancodeName((SDL_Scancode)code))
         snprintf(buf, n, "%s", SDL_GetScancodeName((SDL_Scancode)code));
@@ -179,6 +247,8 @@ const char *bind_key_name(int code, char *buf, size_t n) {
 }
 
 static int key_from_name(const char *name) {
+    if (!SDL_strcasecmp(name,"Wheel Up")) return BIND_WHEEL_UP;
+    if (!SDL_strcasecmp(name,"Wheel Down")) return BIND_WHEEL_DOWN;
     for (int i = 1; i <= 5; i++)
         if (!SDL_strcasecmp(name, g_mouse_names[i]))
             return BIND_MOUSE + i;
@@ -244,6 +314,14 @@ const char *bind_pad_name(int code, SDL_GamepadType type, char *buf, size_t n) {
     }
     snprintf(buf, n, "%s", s);
     return buf;
+}
+
+const char *action_label(const Settings *s, Action action, int column, SDL_GamepadType pad,
+                         char *buf, size_t size) {
+    if (column >= 0 && column < KEY_SLOTS)
+        return bind_key_name(s->key[action][column], buf, size);
+    if (g_actions[action].stick) return action < ACT_LOOK_UP ? "Left stick" : "Right stick";
+    return bind_pad_name(s->pad[action], pad, buf, size);
 }
 
 static const char *pad_id(int code) {
@@ -328,6 +406,24 @@ bool settings_load(Settings *s, const char *path) {
                     s->aspect_w = w, s->aspect_h = h;
             } else if (!strcmp(k, "internal_scale")) s->internal_scale = clampi(atoi(v), 1, 8);
             else if (!strcmp(k, "pgxp")) s->pgxp = parse_bool(v);
+            else if (!strcmp(k, "pgxp_cpu")) s->pgxp_cpu = parse_bool(v);
+            else if (!strcmp(k, "pgxp_cull")) s->pgxp_cull = parse_bool(v);
+            else if (!strcmp(k, "pgxp_cache")) s->pgxp_cache = parse_bool(v);
+            else if (!strcmp(k, "pgxp_depth")) s->pgxp_depth = parse_bool(v);
+            else if (!strcmp(k, "pgxp_tolerance")) {
+                double d = atof(v);
+                if (d >= 0 && d <= 16) s->pgxp_tolerance = (float)d;
+            }
+            else if (!strcmp(k, "msaa")) s->video.msaa = video_samples(atoi(v),false);
+            else if (!strcmp(k, "anisotropy")) s->video.anisotropy = video_samples(atoi(v),true);
+            else if (!strcmp(k, "true_color")) s->video.true_color = parse_bool(v);
+            else if (!strcmp(k, "dithering")) s->video.dithering = parse_bool(v);
+            else if (!strcmp(k, "mipmaps")) s->video.mipmaps = parse_bool(v);
+            else if (!strcmp(k, "texture_cache")) s->video.texture_cache = parse_bool(v);
+            else if (!strcmp(k, "texture_filter")) s->video.texture_filter = clampi(video_option(v,texture_names),0,TEX_JINC);
+            else if (!strcmp(k, "scaler")) s->video.scaler = clampi(video_option(v,scaler_names),0,SCALE_LANCZOS);
+            else if (!strcmp(k, "fmv_scaler")) s->video.fmv_scaler = clampi(video_option(v,scaler_names),0,SCALE_LANCZOS);
+            else if (!strcmp(k, "downsample")) s->video.downsample = clampi(video_option(v,downsample_names),0,DOWN_LANCZOS);
             else if (!strcmp(k, "hd_textures")) s->hd_textures = parse_bool(v);
             else if (!strcmp(k, "vsync")) s->vsync = parse_bool(v);
             else if (!strcmp(k, "smooth")) s->smooth = parse_bool(v);
@@ -339,8 +435,9 @@ bool settings_load(Settings *s, const char *path) {
             else if (!strcmp(k, "gpu_driver") &&
                      (!strcmp(v, "auto") || !strcmp(v, "vulkan") || !strcmp(v, "direct3d12")))
                 snprintf(s->gpu_driver, sizeof s->gpu_driver, "%s", v);
-        } else if (!strcmp(sect, "gameplay")) {
-            if (!strcmp(k, "extra_ammo")) s->extra_ammo = parse_bool(v);
+        } else if (!strcmp(sect, "gameplay") || !strcmp(sect, "extras")) {
+            if (!strcmp(sect, "extras") && !strcmp(k,"enabled")) s->extras = parse_bool(v);
+            else if (!strcmp(k, "extra_ammo")) s->extra_ammo = parse_bool(v);
             else if (!strcmp(k, "limit_flashes")) s->limit_flashes = parse_bool(v);
             else if (!strcmp(k, "automap")) s->automap = parse_bool(v);
             else if (!strcmp(k, "sprint")) s->sprint = parse_bool(v);
@@ -407,15 +504,26 @@ bool settings_save(const Settings *s, const char *path) {
         snprintf(fov, sizeof fov, "original");
     fprintf(f, "[video]\nwidescreen = %s\naspect = %d:%d\nfov = %s\nview_distance = %d\ninternal_scale = %d\n"
                "pgxp = %s\nhd_textures = %s\nvsync = %s\nsmooth = %s\nfullscreen = %s\nshow_fps = %s\n"
-               "gpu_driver = %s\n\n",
+               "gpu_driver = %s\n",
             tf[s->widescreen], s->aspect_w, s->aspect_h, fov, s->view_distance, s->internal_scale,
             tf[s->pgxp], tf[s->hd_textures], tf[s->vsync], tf[s->smooth], tf[s->fullscreen], tf[s->show_fps],
             s->gpu_driver);
-    fprintf(f, "[gameplay]\nextra_ammo = %s\nlimit_flashes = %s\nautomap = %s\n",
+    const VideoOptions *v = &s->video;
+    fprintf(f, "pgxp_cpu = %s\npgxp_cull = %s\npgxp_cache = %s\npgxp_depth = %s\npgxp_tolerance = %.3f\n",
+            tf[s->pgxp_cpu], tf[s->pgxp_cull], tf[s->pgxp_cache], tf[s->pgxp_depth], (double)s->pgxp_tolerance);
+    fprintf(f, "msaa = %d\ntrue_color = %s\ndithering = %s\ndownsample = %s\nscaler = %s\nfmv_scaler = %s\n",
+            v->msaa, tf[v->true_color], tf[v->dithering], downsample_names[v->downsample],
+            scaler_names[v->scaler], scaler_names[v->fmv_scaler]);
+    fprintf(f, "texture_cache = %s\ntexture_filter = %s\nmipmaps = %s\nanisotropy = %d\n\n",
+            tf[v->texture_cache], texture_names[v->texture_filter], tf[v->mipmaps], v->anisotropy);
+    fprintf(f, "[gameplay]\nquick_save = %s\n\n", tf[s->quick_save]);
+    fprintf(f, "# Noncanonical upstream modifiers can affect stability and balance.\n"
+               "[extras]\nenabled = %s\n", tf[s->extras]);
+    fprintf(f, "extra_ammo = %s\nlimit_flashes = %s\nautomap = %s\n",
             tf[s->extra_ammo], tf[s->limit_flashes], tf[s->automap]);
     fprintf(f, "sprint = %s\nsprint_speed = %d\ninfinite_flashlight = %s\n"
-               "quick_save = %s\ncpu_speed = %d\n\n",
-            tf[s->sprint], s->sprint_pct, tf[s->infinite_flashlight], tf[s->quick_save],
+               "cpu_speed = %d\n\n",
+            tf[s->sprint], s->sprint_pct, tf[s->infinite_flashlight],
             s->cpu_pct);
     fprintf(f, "# damage the player takes, percent of the original (all x group)\n"
                "[enemy_damage]\nall = %d\n", s->enemy_damage_pct);
@@ -463,24 +571,33 @@ static bool pad_held(SDL_Gamepad *pad, int code) {
 
 bool input_pad_held(SDL_Gamepad *pad, int code) { return pad_held(pad, code); }
 
+static unsigned wheel;
+void input_wheel(float delta) {
+    if (delta > 0) wheel |= 1;
+    if (delta < 0) wheel |= 2;
+}
+
 static bool key_held(const bool *kb, uint32_t mouse_buttons, int code) {
-    if (code >= BIND_MOUSE)
+    if (code == BIND_WHEEL_UP) return (wheel & 1) != 0;
+    if (code == BIND_WHEEL_DOWN) return (wheel & 2) != 0;
+    if (code > BIND_MOUSE && code <= BIND_MOUSE + 5)
         return (mouse_buttons & SDL_BUTTON_MASK(code - BIND_MOUSE)) != 0;
     return code > 0 && code < SDL_SCANCODE_COUNT && kb[code];
 }
 
 void input_read(const Settings *s, SDL_Gamepad *pad, uint32_t mouse_buttons, InputState *out) {
     const bool *kb = SDL_GetKeyboardState(NULL);
-    bool held[ACT_COUNT];
+    memset(out, 0, sizeof *out);
+    bool *held = out->held;
     for (int a = 0; a < ACT_COUNT; a++) {
-        held[a] = false;
+        held[a] = pad_held(pad, s->pad[a]);
         for (int k = 0; k < KEY_SLOTS; k++)
             held[a] |= key_held(kb, mouse_buttons, s->key[a][k]);
     }
-    memset(out, 0, sizeof *out);
+    wheel = 0;
     out->lx = out->ly = out->rx = out->ry = 0x80;
     for (int a = 0; a < ACT_COUNT; a++)
-        if (held[a] || pad_held(pad, s->pad[a]))
+        if (held[a])
             out->buttons |= g_act_button[a];
     if (held[ACT_MOVE_UP]) out->ly = 0x00;
     if (held[ACT_MOVE_DOWN]) out->ly = 0xFF;
@@ -491,10 +608,10 @@ void input_read(const Settings *s, SDL_Gamepad *pad, uint32_t mouse_buttons, Inp
     if (held[ACT_LOOK_LEFT]) out->rx = 0x00;
     if (held[ACT_LOOK_RIGHT]) out->rx = 0xFF;
     out->sprint = held[ACT_SPRINT];
-    out->fast_forward = held[ACT_FAST_FORWARD] || pad_held(pad, s->pad[ACT_FAST_FORWARD]);
-    out->quick_save = held[ACT_QUICK_SAVE] || pad_held(pad, s->pad[ACT_QUICK_SAVE]);
-    out->quick_load = held[ACT_QUICK_LOAD] || pad_held(pad, s->pad[ACT_QUICK_LOAD]);
-    out->map = held[ACT_MAP] || pad_held(pad, s->pad[ACT_MAP]);
+    out->fast_forward = held[ACT_FAST_FORWARD];
+    out->quick_save = held[ACT_QUICK_SAVE];
+    out->quick_load = held[ACT_QUICK_LOAD];
+    out->map = held[ACT_MAP];
 
     static bool stick_sprint;
     if (!pad) {
@@ -515,13 +632,13 @@ void input_read(const Settings *s, SDL_Gamepad *pad, uint32_t mouse_buttons, Inp
      * centre, so the stick doesn't have to stay pressed in while steering;
      * on any other button it is held. */
     int sp = s->pad[ACT_SPRINT];
-    if (sp == SDL_GAMEPAD_BUTTON_LEFT_STICK || sp == SDL_GAMEPAD_BUTTON_RIGHT_STICK) {
+    if (s->extras && s->sprint &&
+        (sp == SDL_GAMEPAD_BUTTON_LEFT_STICK || sp == SDL_GAMEPAD_BUTTON_RIGHT_STICK)) {
         if (pad_held(pad, sp))
             stick_sprint = true;
         else if (abs(ax[0]) <= dz && abs(ax[1]) <= dz)
             stick_sprint = false;
         out->sprint |= stick_sprint;
-    } else {
-        out->sprint |= pad_held(pad, sp);
-    }
+        held[ACT_SPRINT] = out->sprint;
+    } else stick_sprint = false;
 }

@@ -40,7 +40,7 @@ def window(pid):
     return matches[0]
 
 
-def capture(exe, cue):
+def capture(exe, cue, demo):
     startup = subprocess.STARTUPINFO()
     startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
     startup.wShowWindow = 0
@@ -87,8 +87,9 @@ def capture(exe, cue):
                 raise RuntimeError("No menu Play")
         anchor = time.monotonic()
         print("Play", line.strip(), anchor-start, flush=True)
-        for seconds, key, duration in [(4, "X", .135), (34.5, "R", .4), (36.5, "I", 2),
-                                       (39.5, "W", 2), (45, "F7", .09)]:
+        route = [(75, "F7", .09)] if demo else [(4, "X", .135), (34.5, "R", .4), (36.5, "I", 2),
+                                       (39.5, "W", 2), (45, "F7", .09)]
+        for seconds, key, duration in route:
             time.sleep(max(0, anchor+seconds-time.monotonic()))
             tap(key, duration)
         time.sleep(1)
@@ -110,6 +111,7 @@ def main():
     parser.add_argument("portable", type=Path, help="unused disposable DuckStation runtime with BIOS")
     parser.add_argument("cue", type=Path)
     parser.add_argument("--gpu", action="store_true", help="Vulkan 4x with PGXP CPU mode")
+    parser.add_argument("--demo", action="store_true", help="record first attract demo without player input")
     parser.add_argument("--wide", action="store_true", help="16:9 GPU projection in a private profile")
     args = parser.parse_args()
     root = args.portable.resolve(strict=True)
@@ -136,7 +138,7 @@ def main():
                   .replace(b"VideoWidth = 1280", b"VideoWidth = 1712"))
     with (root / "settings.ini").open("xb") as out:
         out.write(config)
-    capture(exe, cue)
+    capture(exe, cue, args.demo)
 
 
 if __name__ == "__main__":

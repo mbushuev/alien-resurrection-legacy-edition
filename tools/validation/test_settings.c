@@ -1,0 +1,58 @@
+/* Link settings.c with SDL3 and pass an unused path for the config. */
+#include "settings.h"
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+const char *platform_data_dir(void) { return "."; }
+int region_language_code(const char *id) { (void)id; return -1; }
+double fov_original_deg(double k) { (void)k; return 53.0; }
+
+int main(int argc, char **argv) {
+    assert(argc == 2);
+    int fd = open(argv[1],O_CREAT|O_EXCL|O_WRONLY,S_IREAD|S_IWRITE);
+    assert(fd >= 0);
+    FILE *f = fdopen(fd, "w");
+    assert(f);
+    fputs("[gameplay]\nautomap = true\ncpu_speed = 200\n[enemy_damage]\nall = 33\n", f);
+    fclose(f);
+    Settings s, t;
+    settings_defaults(&s);
+    assert(settings_profile(&s) == PRESET_VANILLA && !s.extras);
+    assert(settings_load(&s,argv[1]) && s.automap && s.enemy_damage_pct == 33);
+    settings_gate_extras(&s);
+    assert(!s.automap && s.enemy_damage_pct == 100 && s.cpu_pct == 100);
+    s.key[ACT_RELOAD][0] = BIND_WHEEL_UP;
+    s.pad[ACT_INTERACT] = SDL_GAMEPAD_BUTTON_SOUTH;
+    settings_preset(&s,PRESET_LEGACY);
+    assert(settings_profile(&s) == PRESET_LEGACY && s.pgxp_cpu && !s.extras);
+    s.extras = s.automap = s.pgxp_depth = true;
+    s.video.msaa = 4;
+    s.video.anisotropy = 16;
+    s.video.texture_filter = TEX_MMPX4;
+    s.video.downsample = DOWN_LANCZOS;
+    assert(settings_profile(&s) == PRESET_CUSTOM);
+    assert(settings_save(&s,argv[1]));
+    settings_defaults(&t);
+    assert(settings_load(&t,argv[1]));
+    assert(!memcmp(&s.video,&t.video,sizeof s.video) && t.pgxp_depth && t.extras && t.automap);
+    char text[64];
+    assert(!strcmp(action_label(&t,ACT_RELOAD,0,SDL_GAMEPAD_TYPE_UNKNOWN,text,sizeof text),"Wheel Up"));
+    assert(!strcmp(action_label(&t,ACT_INTERACT,2,SDL_GAMEPAD_TYPE_XBOXONE,text,sizeof text),"A"));
+    assert(!strcmp(action_label(&t,ACT_INTERACT,2,SDL_GAMEPAD_TYPE_PS5,text,sizeof text),"Cross"));
+    InputState in;
+    assert(SDL_Init(0));
+    input_wheel(1);
+    input_read(&t,NULL,0,&in);
+    assert(in.held[ACT_RELOAD] && !in.buttons);
+    input_read(&t,NULL,0,&in);
+    assert(!in.held[ACT_RELOAD]);
+    settings_preset(&t,PRESET_VANILLA);
+    assert(settings_profile(&t) == PRESET_VANILLA && !t.pgxp && !t.extras && !t.automap);
+    assert(t.key[ACT_RELOAD][0] == BIND_WHEEL_UP && t.video.msaa == 0);
+    SDL_Quit();
+    return 0;
+}

@@ -17,15 +17,26 @@ def main():
     parser.add_argument("movie", type=Path)
     parser.add_argument("route", type=Path)
     parser.add_argument("work", type=Path)
+    parser.add_argument("--demo", action="store_true", help="use 75 seconds after menu Play")
+    parser.add_argument("--film", action="store_true", help="match opening film at refresh 1800")
     args = parser.parse_args()
     args.work.mkdir(exist_ok=False)
     cap = cv2.VideoCapture(str(args.movie))
     fps = cap.get(cv2.CAP_PROP_FPS)
-    play = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) - 45*fps)
-    for frame in [815, 2622, 2698, 2808, 2840, 2868, 2896, 2925, 2960, 3002, 3050]:
+    play = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) - (75 if args.demo else 45)*fps)
+    frames = [815, 2622, 2698, 2808, 2840, 2868, 2896, 2925, 2960, 3002, 3050]
+    if args.demo:
+        frames = [3300, 3600, 3900, 4200, 4500]
+    if args.film:
+        frames = [1800]
+    for frame in frames:
         query = norm(cv2.imread(str(args.route / f"{frame}.png")))
         center = play + frame - 626
-        radius = 45 if frame < 2810 else 10
+        radius = 45 if args.demo or frame < 2810 else 10
+        if args.film:
+            # First movie sector around 23 s after capture starts on fast boot.
+            center = int(23*fps) + frame - 1225
+            radius = 120
         cap.set(cv2.CAP_PROP_POS_FRAMES, center-radius)
         best = -2
         for i in range(center-radius, center+radius+1):

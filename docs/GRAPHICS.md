@@ -1,0 +1,60 @@
+# Graphics preview
+
+Use Settings in the launcher to choose a preset. Vanilla remains the first-run
+default. Legacy preview starts with conservative enhancements on the hardware
+renderer. For a one-time run, pass `--profile vanilla` or `--profile legacy`
+before other switches. The preset resets gameplay modifiers, skip intro, custom
+projection, optional camera controls and quick saves. It keeps device bindings.
+A manual change outside a preset produces a Custom configuration. Extras are
+excluded unless explicitly enabled. Older modifier values are read but stay
+inactive until the Extras switch is turned on. A command-line modifier such as
+`--automap` enables that option for the run.
+
+## Choosing a configuration
+
+For more detail at a distance, try this command from the Windows package.
+
+```powershell
+.\AlienResurrectionLE.exe --profile legacy --scale 4 --texture-filter mmpx2 --anisotropy 8 --msaa 2 --downsample lanczos
+```
+
+| Control | Command-line values | Scope |
+| --- | --- | --- |
+| Internal resolution | `--scale 1` through `--scale 8` | Colour and depth memory grow with the square of the multiplier. |
+| Projection | `--aspect 16:9 --fov 80` | Optional wide view. Weapon framing stays at the original distance. |
+| Geometry | `--pgxp --pgxp-cpu --pgxp-cull` | Subpixel projection, CPU tracking and precise winding. |
+| Recovery | `--pgxp-cache --pgxp-tolerance 2` | Same-frame unambiguous projections. Tolerance accepts 0 to 16 pixels. Zero disables the check. |
+| Depth | `--pgxp-depth` | Experimental. Only fully tracked scene triangles participate. Blended samples do not write depth. |
+| Edge coverage | `--msaa off/2/4/8` | Uses the highest supported count up to the request. |
+| Supersampling | `--downsample off/box/lanczos` | Select a higher internal resolution than the displayed image. |
+| Shading | `--true-color` or `--dither` | 8-bit channels or PS1 matrix dithering on eligible 15-bit draws. |
+| Presentation | `--scaler` and `--fmv-scaler` | Independent nearest, bilinear, bicubic and lanczos filters. |
+| 3D surfaces | `--texture-filter nearest/bilinear/mmpx2/mmpx4/jinc2` | Atlas-clamped regions. MMPX runs on cache upload. JINC2 filters magnification. |
+| Surface cache | `--texture-cache --mipmaps --anisotropy off/2/4/8/16` | Filtering activates the cache. Anisotropy enables mipmaps. |
+| Backend | `--gpu-driver vulkan` or `--gpu-driver direct3d12` | Windows. Check the log for actual sample count and device. |
+
+Choose a single value wherever slashes separate alternatives. F2 exposes the
+same graphics options during play. Changes requiring new render targets,
+samplers or shader settings are marked for next start. The discrete mode
+selector is available in the launcher. Settings are persisted in `config.ini`.
+The launcher's optional upstream CPU boost changes game timing. Leave it off
+for comparisons.
+
+## Reproducing the tests
+
+Use a fresh destination for each command. Supply a local executable and USA CUE.
+The route includes synthetic input, a skip to the menu and 3230 VBlanks. It
+defaults to basic PGXP at 4×. Later flags override those defaults.
+
+```text
+python -B tools/check_vanilla.py EXE CUE SMOKE_DIR
+python -B tools/compare_timing.py --check
+python -B tools/validation/graphics_route.py EXE CUE ROUTE_DIR --profile legacy --skip-intro --gpu-driver vulkan
+python -B tools/validation/graphics_route.py EXE CUE WIDE_DIR --aspect 16:9 --fov 80 --pgxp-cpu --pgxp-cull --pgxp-depth --gpu-driver direct3d12
+```
+
+[Research, reproduction commands and measurements](research/2026-12-26-renderer.md)
+describe the independent DuckStation reference and limitations. Original game
+files, firmware, screenshots and recordings stay local. Run
+`python -B tools/compile_shaders.py` after changing GLSL. Commit the generated
+header together with the sources.
