@@ -130,3 +130,154 @@ the two section totals on L07S08 and L07S09. They can differ in guest
 cycle scheduling, so only compare like engines. Reused the identical
 generated game and ImGui static libraries for repeated local builds.
 No extracted code, saves, screenshots or raw traces belong in Git.
+
+## Results of the paired section scans
+
+The overlap of concurrent workers makes their timing columns unsuitable
+for FPS claims. Retain the workload and state comparisons.
+
+* [All refreshes](2026-12-26-streaming-full.csv) covers the menu and
+  load from refresh 2 through the final complete perf record for all
+  75 sections plus five earlier movement tests. The two versions matched
+  on 230,140 game rows, 92,648 actor rows, 132,627 inventory rows and
+  230,140 AV rows. This checks audio timing and counters, not PCM.
+  Peak uploads across the runs fell from 544 to 64 per refresh. Across
+  75 unique sections, 62 exceeded 64 at least once before, zero after.
+  There were 22,629 uploads before and 19,621 after. No evictions in
+  either set. The guard against cyclic eviction was tested separately.
+  231 refreshes had at least one deferral. The longest sequence was
+  nine refreshes. A sequence can involve several independent surfaces.
+* [Movement windows](2026-12-26-streaming-sections.csv) show 352 to 60
+  for the standard 2200–2919 interval. The extra 1600–2259 interval
+  peaked at 415 before and 63 after. A narrow window can include more
+  uploads after moving work past its start. L09S09 uploads went from
+  25 to 168 inside that window and 288 to 262 over the full run.
+* In four routes actors killed the player before the movement command
+  and a fifth barely advanced. Repeat both versions with
+  `3.4 6.4 11.4 9.8 9.9 --early --stop 2260 --jobs 2`. These use full
+  forward from 1610 and a turning input from 1700 for 75 refreshes.
+  All five moved, with 94–564 unique positions. One validation call
+  accidentally compared the interpreter package to the recompiled
+  control and correctly failed on instruction scale and audio sample
+  batching. Repeated both probe-to-probe and package-to-package. All
+  five pairs passed in each case. Each engine agreed on the peak counts.
+* To reproduce the complete table, run
+  `python -B tools/validation/compare_streaming.py OLD NEW OLD_EARLY NEW_EARLY`
+  with the four probe output folders. Its output matched the independently
+  collected table. The test only covers short routes at each entry. It
+  does not walk through every room, event, camera angle or transition.
+
+## Packaged Windows verification
+
+Release interpreter fc1bd5bed892, all 12 package files checked. EXE
+SHA-256 `d88c747ce42d85b2dc2975ee9c764c634f29637ced7a193145dd0d576f53282c`.
+`python -B tools/check_vanilla.py EXE game.cue build-sweep/van` passed,
+including intro (6677 refreshes, 3248 interior swaps, zero single-refresh
+gaps), card protection, level entry, save and restore.
+`python -B tools/compare_timing.py --check` passed against stored
+references. No new DuckStation capture was used for this host issue.
+
+For the private L01S03 state at 32867, use the same common graphics and
+trace options as the runner. Omit the destination changes, Cross at 1920
+and R2 presses. Add --show-fps --load-state 750:../later.state
+--stick 32880:570:128:0:128:128. End at 33100 for image checks and
+33150 for paced runs. The later save replaced the earlier 19391 state
+during normal play. Only test copies were read by the test executable.
+The first candidate reduced the 32888 burst from 168 to two uploads.
+In separate unpaced tests under contention there were still 113 and
+131 over-budget frames respectively out of 698. These cannot isolate
+the texture cost from unrelated load.
+
+[Image checks](2026-12-26-streaming-images.csv) use separate --shot
+F:frameF.png captures, with F from the table. Use the same scripted
+section commands through four refreshes after the last requested shot
+for L01S03 and L07S09. For L07S08 stop at 2420. The comparison uses the
+production interpreter code, including the final package for the later
+save. Compared RGB pixels at 2133×1200. All eight later-save and ten
+L07S08 images matched exactly. Five of ten L01S03 entry images and
+nine of fourteen L07S09 images matched. The remaining ten had maximum
+per-channel deviation 16/255, at most 29,644 differing pixels in one
+image, mean absolute channel error below 0.017/255. All four replay
+pairs matched on game, actor, inventory and AV traces. Temporary
+filtering differences are possible while a surface is being prepared.
+
+## Timed Vulkan and WASAPI checks
+
+The [timing table](2026-12-26-streaming-paced.csv) includes each test
+and its whole measurement window. The [event samples](2026-12-26-streaming-events.csv)
+include 10 refreshes on either side of the control spike, the slowest
+refresh, minimum queue observations and all costs above 16.715 ms.
+A burst cost is the measured time on the same numbered refresh as the
+old upload spike. A maximum is the worst cost anywhere in that window.
+
+Use the [silent test patch](2026-12-26-stalls-silent.patch) on separate
+copies of e2807fb and fc1bd5b, interpreted, with SDL_AUDIO_DRIVER=wasapi,
+--play replacing --headless and --show-fps. The patch sets only the
+test stream's gain to zero and hides the non-focusable window. The
+released package is unpatched and has normal sound. One run at a time
+after the census. No global inputs, volume or settings changes.
+Cost includes host work and presentation waits, excluding limiter sleep.
+Queue depth is sampled in stereo sample frames divided by 44.1 for ms.
+This test measures buffer headroom and game cadence. It cannot certify
+what a listener hears or rule out underruns between samples.
+
+* room uses the later player save. At 32888 the cost fell from 19.59
+  to 7.92 ms with 168 vs two uploads. Whole-window median rose from
+  6.02 to 6.27 ms. Each version had one late frame and a minimum queue
+  of 33.38 ms. The candidate's longest frame was 18.59 ms at 33098.
+* early uses L03S04 with the earlier movement flags, stopping at
+  1890. At 1625 the cost fell from 81.44 to 21.61 ms. The minimum
+  queue rose from 6.96 to 36.92 ms. Over-budget count fell from nine
+  to three in 290 refreshes.
+* ambush also enters L03S04 but omit the second Cross and stick input.
+  Stop at 2220. The encounter occurs at 1945 with 550 uploads in the
+  control, distinct from 1982 with 544 on the normal probe route.
+  Cost at 1945 went from 88.51 to 27.00 ms with 60 uploads. The control
+  also waited 143.75 ms in presentation two refreshes later. Its
+  longest total frame was 167.87 ms. The first second spanning the
+  burst improved from 46 fps at 77% speed to 59 fps at 99%. The total
+  count above budget increased from 15 to 25 and the minimum queue
+  was only 7.78 ms after the change. The runtime varies CPU scale under
+  pressure. Only the scale column of the game trace differed for the
+  last 70 refreshes, starting at 2151. Player and actor data matched.
+* soldiers enters L07S08 on the standard route, stopping at 2580.
+  At 2365 the first pair took 50.00 vs 19.70 ms, with 352 vs 56 uploads.
+  The candidate also suffered 210.57 and 57.16 ms at 2326 and 2558,
+  both dominated by host work with zero uploads. The queue briefly
+  fell to 0.16 ms. In an immediate repeat the same two stalls did
+  not recur. A different slow interval included 92.18 ms at 2372
+  with 79.72 ms spent in presentation. A one-second reading reached
+  48 fps at 79% speed. No root cause established for these intermittent
+  pauses. A single desktop GPU counter snapshot before a reverse-order
+  retest showed no other 3D load above 3%.
+  In the reverse-order retest the new build took 20.03 ms at 2365,
+  the previous build took 49.21 ms. Maxima across the full window
+  were 23.81 and 49.21 ms, and minimum queues were 40.52 and 19.50 ms.
+  Both reported 60 fps at 100% in the one-second samples. The new
+  version had three frames over budget versus one in the old version.
+
+The cap addresses peak texture work across levels. It does not bound
+whole frame latency. If stutters persist, distinguish waits in swapchain
+acquisition and fence completion from long CPU intervals on a foreground
+replay. A blank GPU counter sample cannot rule out competing processes
+or driver stalls. No timing claims for unvisited rooms or other platforms.
+
+## Preservation
+
+Verified the tracked code, probe and comparison scripts, complete-route
+and interval CSVs, event samples, image hashes and this report. The
+complete comparison tool regenerated the 80 rows exactly. The standalone
+local section chart uses the complete-route results. Its ten selectors
+cover all 75 sections. The current save hash still matches our private
+copy. Preserved the original Windows folders and profiles. Before
+cleanup, build-sweep held 1,663 disposable files totalling 1,421,160,228
+bytes. C/D/E free bytes 24,662,159,360 / 215,957,917,696 / 41,470,246,912.
+Two Python bytecode files under tools/psx predate the work. Test-only
+copies of the runtime, private generated code, state copies, logs,
+readbacks and binaries are confined to build-sweep.
+
+All test processes exited. Verified the expected path, no links, no
+tracked files and exact sizes before deleting build-sweep. Confirmed
+its absence and the unchanged delivery hash. Free C/D/E bytes after
+cleanup 24,662,151,168 / 215,849,762,816 / 42,890,276,864. No outstanding
+test artifacts on the PC.
