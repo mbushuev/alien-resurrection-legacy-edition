@@ -27,6 +27,22 @@ def hx(v):
     return f"0x{v & 0xFFFFFFFF:08X}u"
 
 
+# Read the runtime's site list so generated code and the interpreter use
+# identical operations. The game word must match the verified USA site.
+def legacy_sites():
+    path = os.path.join(os.path.dirname(__file__), "../src/runtime/legacy_sites.inc")
+    sites = {}
+    with open(path, encoding="utf-8") as src:
+        for line in src:
+            if line.startswith("SITE("):
+                name, pc, word = line.split("(", 1)[1].split(")")[0].split(",")
+                sites[int(pc, 16)] = (int(word, 16), name.strip())
+    return sites
+
+
+LEGACY_SITES = legacy_sites()
+
+
 class FuncEmitter:
     def __init__(self, rc, f):
         self.rc = rc
@@ -48,7 +64,14 @@ class FuncEmitter:
         return decode(self.exe.word(pc), pc)
 
     # ---------------------------------------------------------------
+    def legacy_result(self, i, expr):
+        site = LEGACY_SITES.get(i.pc & 0x1fffffff)
+        if site and self.rc.prefix == "ALIEN" and site[0] == i.word:
+            return f"legacy_result(c, SITE_{site[1]}, {expr})"
+        return expr
+
     def traced_alu(self, i, dst, expr):
+        expr = self.legacy_result(i, expr)
         if not dst:
             return self.W(dst, expr)
         # Read both operands before a write to either source register.
@@ -143,6 +166,7 @@ class FuncEmitter:
                   "lhu": "(uint32_t)MEM_R16",
                   "lw": "MEM_R32"}
             expr = (f"{fn[m]}(a_)" if m in fn else f"mem_{m}({R(rt)}, a_)")
+            expr = self.legacy_result(i, expr)
             return (f"{{ uint32_t a_ = {ea}; {dst(rt, expr)} "
                     f"{load_shadow('a_')} }}")
         if k == "store":
@@ -552,7 +576,8 @@ class Recompiler:
                         nm = self.func_name(e)
                         lines = [ln.replace(f"void {nm}(CPU *c)", f"void {nm}__orig(CPU *c)")
                                    .replace(f"FUNC_ENTER({hx(e)}, {nm});",
-                                            f"FUNC_ENTER({hx(e)}, {nm}__orig);")
+                                            f"if (interpret_original(c, {hx(e)})) return;\n"
+                                            f"    FUNC_ENTER({hx(e)}, {nm}__orig);")
                                  for ln in lines]
                     o.write("\n".join(lines))
                     o.write("\n")

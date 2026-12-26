@@ -231,6 +231,13 @@ void interp_run(CPU *c, uint32_t pc, uint32_t stop_ra) {
         default: hle_invalid(c, pc, w);
         }
 
+        if (unlikely(g_legacy_active && p < 0x80000u && g_legacy_sites[p >> 2])) {
+            LegacySite site = (LegacySite)g_legacy_sites[p >> 2];
+            if (legacy_site_word(site) == w) {
+                if (pend.reg) pend.val = legacy_result(c, site, pend.val);
+                else if (wr_reg) wr_val = legacy_result(c, site, wr_val);
+            }
+        }
         if (g_pgxp) {
             if (pend.reg)
                 pend.shadow = pgxp_load_word(w, RS + simm,

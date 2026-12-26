@@ -76,6 +76,7 @@ const char *module_func_name(uint32_t addr);
  * the executables are read from the player's disc and interpreted
  * (interp.c), so a release can be distributed without any of the game. */
 extern bool g_interp_only;
+void cpu_select_runtime(void);
 /* Boosted and recompiled execution retain the original instruction budget. */
 static inline bool guest_timing(void) { return g_interp_only && g_cycle_scale >= 32; }
 
@@ -261,6 +262,9 @@ extern int g_sprint_pct;   /* player movement speed while sprinting, percent */
 extern bool g_infinite_flashlight; /* flashlight battery never runs down */
 /* adaptive CPU budget (native.c): the player's setting and the host's time */
 void cpu_budget_configure(uint32_t scale);
+void legacy_configure(bool fps60, bool balance, uint32_t scale);
+void legacy_vblank(void);
+uint32_t legacy_site_word(LegacySite site);
 void cpu_budget_host_time(uint64_t ns);
 
 #include "camera.h"

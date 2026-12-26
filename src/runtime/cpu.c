@@ -178,6 +178,12 @@ RecompFunc native_lookup(uint32_t addr) {
     return NULL;
 }
 
+bool interpret_original(CPU *c, uint32_t usa_pc) {
+    if (!g_interp_only) return false;
+    interp_call(c, rg(usa_pc));
+    return true;
+}
+
 void call_indirect(CPU *c, uint32_t addr) {
     uint32_t p = addr & 0x1FFFFFFFu;
     if (p == 0xA0) { bios_call_A0(c); return; }

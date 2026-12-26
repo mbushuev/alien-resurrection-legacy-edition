@@ -67,6 +67,7 @@ typedef struct Settings {
     bool show_fps;
     char gpu_driver[16];     /* Windows: "auto", "vulkan" or "direct3d12" */
     /* gameplay */
+    bool legacy_60, legacy_balance;
     bool extras;
     bool extra_ammo;         /* upstream pickup amounts */
     bool limit_flashes;      /* upstream accessibility option */

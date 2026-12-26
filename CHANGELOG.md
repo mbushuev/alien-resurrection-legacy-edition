@@ -1,5 +1,11 @@
 # Alien Resurrection: Legacy Edition changelog
 
+## v0.1.0-dev — Gameplay timing preview
+
+- Added a USA gameplay-only 60 FPS target to Legacy with corrections for hazards, animation rounding, object and AI timers. Kept stock timing for Vanilla and attract mode.
+- Added an independent, opt-in balance experiment for the pistol, two pickups and eight spawn points. Both presets restore original balance.
+- Added private USA recompilation, including identification of the BIOS interrupt return point, plus repeatable guest and movement tests. See [coverage and limitations](docs/LEGACY.md).
+
 ## v0.1.0-dev — Isolation and graphics preview
 
 - Kept Vanilla as the reference and added the Legacy graphics preview. Moved upstream modifiers behind an Extras switch with a balance and stability warning.

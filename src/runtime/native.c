@@ -8,6 +8,7 @@
 #include "camera.h"
 #include "enemy_damage.h"
 #include "pgxp.h"
+#include "legacy.h"
 #include "psx.h"
 #include "savestate.h"
 #include "automap.h"
@@ -60,7 +61,18 @@ static int64_t g_frame_work_start = -1;
 static uint32_t g_peak_work;
 static int g_calm_frames, g_host_over, g_host_calm;
 
+/* Compiled blocks approximate stalls. Keep the interpreter for the
+ * stock budget (including the film, menus and attract sequences) and
+ * dispatch into private recompiled functions for accelerated gameplay.
+ * --interpret and non-USA discs always stay interpreted. */
+static bool dynamic_dispatch;
+void cpu_select_runtime(void) {
+    dynamic_dispatch = !g_interp_only && !g_verify_count;
+    if (dynamic_dispatch) g_interp_only = g_base_scale >= NO_BOOST_SCALE;
+}
+
 void cpu_budget_configure(uint32_t scale) {
+    if (dynamic_dispatch) g_interp_only = scale >= NO_BOOST_SCALE;
     g_base_scale = g_cycle_scale = scale;
     g_fastest_scale = MIN_CYCLE_SCALE;
     g_peak_work = 0;
@@ -116,9 +128,54 @@ void cpu_budget_host_time(uint64_t ns) {
     }
 }
 
+/* Legacy's automatic budget is confined to the gameplay frame loop.
+ * Return to the configured stock budget on level exit or demo playback. */
+static uint32_t configured_scale = NO_BOOST_SCALE;
+
+void legacy_configure(bool fps60, bool balance, uint32_t scale) {
+    g_legacy_60 = fps60;
+    g_legacy_balance = balance;
+    g_legacy_active = false;
+    configured_scale = scale;
+    cpu_budget_configure(scale);
+    g_frame_work_start = -1;
+}
+
+/* Selecting New Game changes the level bytes before the menu object
+ * is released. Do not start a level on that outgoing object. */
+static uint32_t menu_player;
+static void legacy_frame(bool start) {
+    if (!(g_legacy_60 || g_legacy_balance)) return;
+    bool active = (start || g_legacy_active) && legacy_gameplay() &&
+                  mem_r32(rg(0x800A49E8u)) != menu_player;
+    if (active == g_legacy_active) return;
+    g_legacy_active = active;
+    uint32_t scale = active && g_legacy_60 ? 8 : configured_scale;
+    cpu_budget_configure(scale);
+    g_frame_work_start = -1;
+    LOGI("legacy", "playing=%u target60=%u balance=%u scale=%u engine=%s",
+         active, g_legacy_60, g_legacy_balance, scale, g_interp_only ? "interp" : "recompiled");
+}
+
+void legacy_vblank(void) {
+    if (!(g_legacy_60 || g_legacy_balance) || g_region != REGION_USA) return;
+    uint32_t player = mem_r32(rg(0x800A49E8u));
+    if (!player || mem_r8(rg(0x800A4612u)) == 30) menu_player = player;
+    if (g_legacy_active) legacy_frame(false);
+}
+
+/* This call dispatches only continuous liquid/gas effects. Other callers
+ * of the breath helper include one-shot pickups and damage messages. */
+void ALIEN_8003DA88__orig(CPU *c);
+void ALIEN_8003DA88(CPU *c) {
+    if (!legacy_skip_contact()) ALIEN_8003DA88__orig(c);
+}
+
 void ALIEN_80030E68__orig(CPU *c);
 void ALIEN_80030E68(CPU *c) {
-    bool frame = (c->r[31] & 0x1FFFFFFFu) == FRAME_WAIT_RA && g_base_scale < NO_BOOST_SCALE;
+    bool gameplay_wait = (c->r[31] & 0x1FFFFFFFu) == FRAME_WAIT_RA;
+    if (gameplay_wait) legacy_frame(true);
+    bool frame = gameplay_wait && g_base_scale < NO_BOOST_SCALE;
     if (frame && g_frame_work_start >= 0)
         cpu_budget_frame_done(c->cycles - g_frame_work_start);
     ALIEN_80030E68__orig(c);
@@ -139,7 +196,7 @@ void ALIEN_80082AD4__orig(CPU *c);
 void ALIEN_80082AD4(CPU *c) {
     state_safe_point(c);
     if (g_base_scale < NO_BOOST_SCALE && (c->r[31] & 0x1FFFFFFFu) == SECTION_LOAD_CAP_RA &&
-        (int32_t)c->r[4] == 3)
+        !mem_r32(rg(0x800A48C4u)) && (int32_t)c->r[4] == 3)
         c->r[4] = (uint32_t)-1;
     ALIEN_80082AD4__orig(c);
 }
@@ -778,10 +835,12 @@ void ALIEN_80080FE4(CPU *c) {
 /* Use canonical addresses here. cpu.c translates the selected entries for
  * the disc region only after matching the option to its original wrapper. */
 bool native_enabled(uint32_t addr) {
-    bool boost = g_base_scale < NO_BOOST_SCALE;
+    bool boost = g_base_scale < NO_BOOST_SCALE || g_legacy_60;
     switch (addr) {
     case 0x80082C4C: case 0x800163D4: case 0x80082AD4: return true;
-    case 0x80030E68: case 0x80050730: return boost;
+    case 0x80030E68: return boost || g_legacy_balance;
+    case 0x8003DA88: return g_legacy_60;
+    case 0x80050730: return boost;
     case 0x80080FE4: return boost || g_limit_flashes;
     case 0x800A81BC: return g_pgxp;
     case 0x8005E8E8: return g_sprint_enabled;

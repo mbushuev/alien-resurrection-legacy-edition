@@ -29,7 +29,13 @@ int main(int argc, char **argv) {
     s.pad[ACT_INTERACT] = SDL_GAMEPAD_BUTTON_SOUTH;
     settings_preset(&s,PRESET_LEGACY);
     assert(settings_profile(&s) == PRESET_LEGACY && s.pgxp_cpu && !s.extras);
+    assert(s.legacy_60 && !s.legacy_balance);
+    s.legacy_balance = true;
+    assert(settings_profile(&s) == PRESET_CUSTOM);
     s.extras = s.automap = s.pgxp_depth = true;
+    s.cpu_pct = 400;
+    settings_gate_extras(&s);
+    assert(s.cpu_pct == 100);
     s.video.msaa = 4;
     s.video.anisotropy = 16;
     s.video.texture_filter = TEX_MMPX4;
@@ -39,6 +45,7 @@ int main(int argc, char **argv) {
     settings_defaults(&t);
     assert(settings_load(&t,argv[1]));
     assert(!memcmp(&s.video,&t.video,sizeof s.video) && t.pgxp_depth && t.extras && t.automap);
+    assert(t.legacy_60 && t.legacy_balance);
     char text[64];
     assert(!strcmp(action_label(&t,ACT_RELOAD,0,SDL_GAMEPAD_TYPE_UNKNOWN,text,sizeof text),"Wheel Up"));
     assert(!strcmp(action_label(&t,ACT_INTERACT,2,SDL_GAMEPAD_TYPE_XBOXONE,text,sizeof text),"A"));
@@ -53,6 +60,7 @@ int main(int argc, char **argv) {
     settings_preset(&t,PRESET_VANILLA);
     assert(settings_profile(&t) == PRESET_VANILLA && !t.pgxp && !t.extras && !t.automap);
     assert(t.key[ACT_RELOAD][0] == BIND_WHEEL_UP && t.video.msaa == 0);
+    assert(!t.legacy_60 && !t.legacy_balance);
     SDL_Quit();
     return 0;
 }

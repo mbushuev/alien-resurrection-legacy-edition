@@ -42,6 +42,22 @@ typedef struct CPU {
     GTE gte;
 } CPU;
 
+/* Read-only substitutions for specific USA gameplay operations. Keep
+ * these on the instruction result, outside the shared RAM and IRQ state. */
+typedef enum LegacySite {
+    SITE_NONE,
+#define SITE(name, pc, word) SITE_##name,
+#include "legacy_sites.inc"
+#undef SITE
+    SITE_COUNT
+} LegacySite;
+/* A private build keeps the measured interpreter path for stock timing.
+ * A wrapped original must follow that choice too, including PAL remaps. */
+bool interpret_original(CPU *c, uint32_t usa_pc);
+extern bool g_legacy_active;
+extern const uint8_t g_legacy_sites[0x80000 / 4];
+uint32_t legacy_result(const CPU *c, LegacySite site, uint32_t value);
+
 typedef void (*RecompFunc)(CPU *c);
 typedef struct FuncEntry {
     uint32_t addr;

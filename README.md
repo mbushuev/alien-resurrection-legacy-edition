@@ -17,17 +17,19 @@ Development takes place on [`vanilla-restoration`](https://github.com/mbushuev/a
 
 ## Current development milestone
 
-**Feature isolation and graphics preview · v0.1.0-dev**
+**Stage 3 · USA gameplay timing preview · v0.1.0-dev**
 
 Choose a preset in **Settings → Play profile** before starting. Individual changes are marked Custom. Both presets turn off Extras. Your disc selection, bindings, window and graphics API remain available.
 
 | Selection | What it does |
 | --- | --- |
 | Vanilla | Default and permanent preservation reference. Original CPU budget, 4:3, 1×, integer geometry and unfiltered textures. |
-| Legacy preview | First graphics preview of the main project mode. Uses 2×, PGXP CPU and culling, true colour, bilinear filtering and Lanczos video. Game timing stays at 100%. |
+| Legacy preview | Targets 60 FPS in USA gameplay with 2×, PGXP CPU and culling, true colour, bilinear filtering and Lanczos video. Original balance. Menus and demos keep stock timing. |
 | Extras | Separate, disabled group of experimental upstream options. Changes to ammo, damage, battery, movement and CPU speed can affect balance and stability. |
 
-F2 opens the in-game settings. Some graphics changes apply at next start. [Graphics options and tests](docs/GRAPHICS.md) cover custom profiles, hardware limits and validation. The [roadmap](docs/PROJECT.md) describes the work still ahead, including 60 FPS and modern controls.
+**Settings → Gameplay** has independent switches for Legacy 60 FPS and Legacy balance. Both presets reset balance to original. Pick Legacy again to upgrade an old custom profile. See the [timing and balance preview](docs/LEGACY.md) for what changes, save implications and test coverage.
+
+F2 opens the in-game settings. Some graphics changes apply at next start. [Graphics options and tests](docs/GRAPHICS.md) cover custom profiles, hardware limits and validation. The [roadmap](docs/PROJECT.md) describes the work still ahead, including later-level validation and modern controls.
 
 Alien Resurrection LE (ARLE) is in development. Initial testing covers the USA disc, the opening movies, menu, attract mode and the beginning of level one. Timing and gameplay parity remain under investigation. See the [Windows research log](docs/research/2026-12-26-windows.md), [post-intro timing comparison](docs/research/2026-12-26-timing.md), [audio sync and first-room measurements](docs/research/2026-12-26-av.md) and [validation plan](docs/VANILLA.md).
 

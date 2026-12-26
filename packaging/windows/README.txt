@@ -25,8 +25,11 @@ F2 opens the host settings. F11 toggles fullscreen. Use a controller
 or WASD and arrows, Space to accept and Backspace to cancel.
 Settings opens with a play profile selector. Vanilla is the default.
 Legacy preview enables 2x rendering, precision geometry, true colour,
-bilinear texture filtering and Lanczos video. F2 opens individual
-options in game. Restart for options marked "applies on next start".
+bilinear texture filtering, Lanczos video and a 60 FPS target during
+USA gameplay. Both presets keep original balance. Settings > Gameplay
+lets you turn off Legacy 60 FPS or try optional Legacy balance. Changes
+to collected items and completed waves persist in saves.
+F2 opens individual options in game. Restart for options marked "applies on next start".
 Extras contains upstream experiments that may affect balance and
 stability. The original contains flashing lights. The optional Extras
 limiter affects some level lights. Movies and demos are unaffected.

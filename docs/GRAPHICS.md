@@ -2,7 +2,8 @@
 
 Use Settings in the launcher to choose a preset. Vanilla remains the first-run
 default. Legacy preview starts with conservative enhancements on the hardware
-renderer. For a one-time run, pass `--profile vanilla` or `--profile legacy`
+renderer. It also selects the [USA gameplay clock](LEGACY.md). Use
+`--profile legacy --original-rate` to isolate graphics. For a one-time run, pass `--profile vanilla` or `--profile legacy`
 before other switches. The preset resets gameplay modifiers, skip intro, custom
 projection, optional camera controls and quick saves. It keeps device bindings.
 A manual change outside a preset produces a Custom configuration. Extras are

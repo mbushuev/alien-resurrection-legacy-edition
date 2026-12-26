@@ -804,7 +804,7 @@ void draw_settings(ImDrawList *dl) {
         static const char *const modes[] = {"Vanilla", "Legacy preview", "Custom"};
         int mode = settings_profile(c);
         if (choice("Preset", &mode, modes, mode == PRESET_CUSTOM ? 3 : 2,
-                   "Vanilla restores the reference. Legacy previews graphics only. Both reset gameplay modifiers.")) {
+                   "Vanilla restores the reference. Legacy targets 60 FPS in USA gameplay. Both reset Extras and balance.")) {
             settings_preset(c, mode);
             settings_preset(L.saved, mode);
             L.dirty = true;
@@ -993,6 +993,15 @@ void draw_settings(ImDrawList *dl) {
         mark(&c->show_fps);
 
     section("GAMEPLAY");
+    if (toggle("Legacy 60 FPS", &c->legacy_60,
+               "Target 60 FPS during USA gameplay with timing corrections. Menus and demos keep their original pace.")) {
+        if (c->legacy_60) c->cpu_pct = 100;
+        mark(&c->legacy_60);
+    }
+    if (toggle("Legacy balance", &c->legacy_balance,
+               "Optional USA changes to pistol damage, late ammo pickups and selected enemy waves. "
+               "Off keeps original values. Completed waves and collected ammo persist in saves."))
+        mark(&c->legacy_balance);
     if (toggle("Quick save", &c->quick_save,
                "Save the game anywhere with F5 and return to that moment with F9 (keys in "
                "Controls; also in the pause menu). One slot, kept apart from the memory card "
@@ -1043,12 +1052,14 @@ void draw_settings(ImDrawList *dl) {
     for (int i = 0; i < 5; i++)
         if (c->cpu_pct == cpv[i])
             ci = i;
+    ImGui::BeginDisabled(c->legacy_60);
     if (choice("Frame rate boost", &ci, cpus, 5,
                "100% uses a fixed CPU budget. Higher settings enable adaptive boost and "
                "change timing, including the frame cap during section loads.")) {
         c->cpu_pct = cpv[ci];
         mark(&c->cpu_pct);
     }
+    ImGui::EndDisabled();
 
     section("ENEMY DAMAGE");
     float ed = (float)c->enemy_damage_pct;

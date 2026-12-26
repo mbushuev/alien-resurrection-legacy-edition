@@ -156,6 +156,7 @@ void settings_defaults(Settings *s) {
 /* Modes are derived from effective values, so a custom configuration
  * cannot claim to be the clean control just by changing a name. */
 void settings_gate_extras(Settings *s) {
+    if (s->legacy_60) s->cpu_pct = 100;
     if (s->extras) return;
     s->extra_ammo = s->limit_flashes = s->sprint = false;
     s->automap = s->infinite_flashlight = false;
@@ -165,6 +166,8 @@ void settings_gate_extras(Settings *s) {
 
 void settings_preset(Settings *s, int preset) {
     if (preset != PRESET_VANILLA && preset != PRESET_LEGACY) return;
+    s->legacy_60 = preset == PRESET_LEGACY;
+    s->legacy_balance = false;
     s->extras = false;
     settings_gate_extras(s);
     s->skip_intro = s->widescreen = s->hd_textures = s->smooth = false;
@@ -191,7 +194,8 @@ int settings_profile(const Settings *s) {
     int preset = s->pgxp ? PRESET_LEGACY : PRESET_VANILLA;
     Settings expected = {0};
     settings_preset(&expected, preset);
-    if (s->internal_scale != expected.internal_scale || s->pgxp_cpu != expected.pgxp_cpu ||
+    if (s->legacy_60 != expected.legacy_60 || s->legacy_balance ||
+        s->internal_scale != expected.internal_scale || s->pgxp_cpu != expected.pgxp_cpu ||
         s->pgxp_cull != expected.pgxp_cull || memcmp(&s->video,&expected.video,sizeof s->video))
         return PRESET_CUSTOM;
     return preset;
@@ -437,6 +441,8 @@ bool settings_load(Settings *s, const char *path) {
                 snprintf(s->gpu_driver, sizeof s->gpu_driver, "%s", v);
         } else if (!strcmp(sect, "gameplay") || !strcmp(sect, "extras")) {
             if (!strcmp(sect, "extras") && !strcmp(k,"enabled")) s->extras = parse_bool(v);
+            else if (!strcmp(k, "legacy_60")) s->legacy_60 = parse_bool(v);
+            else if (!strcmp(k, "legacy_balance")) s->legacy_balance = parse_bool(v);
             else if (!strcmp(k, "extra_ammo")) s->extra_ammo = parse_bool(v);
             else if (!strcmp(k, "limit_flashes")) s->limit_flashes = parse_bool(v);
             else if (!strcmp(k, "automap")) s->automap = parse_bool(v);
@@ -516,7 +522,8 @@ bool settings_save(const Settings *s, const char *path) {
             scaler_names[v->scaler], scaler_names[v->fmv_scaler]);
     fprintf(f, "texture_cache = %s\ntexture_filter = %s\nmipmaps = %s\nanisotropy = %d\n\n",
             tf[v->texture_cache], texture_names[v->texture_filter], tf[v->mipmaps], v->anisotropy);
-    fprintf(f, "[gameplay]\nquick_save = %s\n\n", tf[s->quick_save]);
+    fprintf(f, "[gameplay]\nquick_save = %s\nlegacy_60 = %s\nlegacy_balance = %s\n\n",
+            tf[s->quick_save], tf[s->legacy_60], tf[s->legacy_balance]);
     fprintf(f, "# Noncanonical upstream modifiers can affect stability and balance.\n"
                "[extras]\nenabled = %s\n", tf[s->extras]);
     fprintf(f, "extra_ammo = %s\nlimit_flashes = %s\nautomap = %s\n",

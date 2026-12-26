@@ -241,6 +241,11 @@ Retain the five boundaries for future work.
 - Route device bindings and the displayed button names through the same action table.
 - Keep requested FOV, aspect, projection distances and observed transforms in CameraState.
 
-Later work includes a verified 60 FPS simulation path, modern controls and rumble,
-dynamic HD prompts, a unified menu, balance fixes, lighting, materials and OpenXR.
-The legacy CPU speed modifier changes timing and is outside that frame-rate goal.
+Stage 3 is in progress. The [gameplay preview](LEGACY.md) targets the NTSC
+refresh rate during live USA gameplay. Keep the original difficulty available
+independently of timing and graphics. Verify hazards, combat and scripted
+progression across later levels before considering either feature complete.
+The global CPU speed modifier in Extras remains a separate experiment.
+
+Later work includes modern controls and rumble, dynamic HD prompts, a unified
+menu, lighting, materials and OpenXR.

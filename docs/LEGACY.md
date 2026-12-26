@@ -1,0 +1,69 @@
+# USA gameplay preview
+
+Select **Legacy preview** in Settings to use 2× graphics and a gameplay target
+of one update per NTSC refresh (about 59.83 Hz on SLUS-00633). Vanilla remains
+the first-run profile. Select either preset to restore original balance.
+Previously saved custom settings keep their existing frame-rate choice.
+
+Under **Gameplay** you can change **Legacy 60 FPS** and **Legacy balance**
+independently. These changes apply on the next gameplay update. To compare
+graphics without changing the gameplay rate, use `--profile legacy --original-rate`.
+For the original graphics with the timing experiment, use `--profile vanilla --legacy-60`.
+The European release stays on its existing path.
+
+## Timing
+
+The extra CPU budget starts at the gameplay frame wait with a live player.
+The original clock remains in the film, menu and recorded attract sequence.
+Automatic timing and the global CPU speed option in Extras are mutually
+exclusive. On the command line the last rate option wins.
+
+Updates that already use elapsed refreshes retain that clock. Selected counters
+that advanced with every call now use a nominal 30 Hz reference. This includes
+periodic acid and fire checks, two AI checks, a slow animation rounding case,
+oscillating and pulsing objects, barrier phase, object and spawn cooldowns,
+and continuous water or gas contact. Individual breath changes still run
+immediately. The original game could slow below 30 FPS, so a fixed reference
+does not reproduce every slowdown. The target depends on scene and host load.
+
+## Optional balance
+
+Use `--legacy-balance` to try the following adjustments on the USA disc.
+`--original-balance` disables them. The changes do not require Extras.
+
+| Situation | Original | Experiment |
+| --- | --- | --- |
+| Pistol base damage | 255 | 256 |
+| Shotgun and pulse rifle pickups in levels 6–9 | 4 and 60 | 6 and 70 |
+| Level 7 section 4, two waves | 15 each | 8 each |
+| Level 7 section 8, two marine waves | 65535 each, active limit 10, delay field 0 | 6 each, limit 4, delay field 4 |
+| Level 7 section 9, two waves | 20 each | 8 each |
+| Level 8 section 4, two waves | 10 each | 6 each |
+
+Extra ammo overrides the pickup adjustment. Starting inventory, infinite ammo,
+other spawn points and the level 5 chase retain their usual rules. The game
+keeps collected ammo and completed waves in saves. For a clean comparison
+start from a save before the encounter and keep the same settings throughout.
+The wave caps are experimental. Late-game progression and encounter difficulty
+still need playtesting.
+
+## Validation
+
+Use private working directories with a local USA disc. From the repository
+root, with SDL3 available, run the following for either build. Substitute
+the relevant executable paths. The optional target verifies the instruction
+sites on Track 1 and calls the USA pickup, contact and breath functions
+with test objects. No save file is used.
+
+```sh
+cmake --build build-local/rc --target legacy_guest_test -j 8
+build-local/rc/legacy_guest_test "../ISO/Alien Resurrection (USA) (Track 1).bin"
+python -B tools/validation/check_gameplay.py build-local/rc/AlienResurrectionLE "../ISO/Alien Resurrection (USA).cue" build-local/room
+```
+
+The second check uses Vulkan. It writes local screenshots, logs and a numeric
+summary. Pass `--duck PATH/duckstation.log` from `capture_duck.py --gpu` for
+the CD timing comparison. The first-room route has no usable firearm. It
+measures movement, section loading and audio generation. It cannot certify
+weapon handling, projectile damage, all collisions or later story triggers.
+See the [stage 3 measurements](research/2026-12-26-stage3.md).

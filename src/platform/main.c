@@ -71,7 +71,7 @@ static struct {
     float aspect;
     bool no_vsync;
     bool show_fps;
-    bool trace_av;
+    bool trace_av, trace_game;
     bool no_pgxp;
     const char *save_dir;
     const char *import_card;
@@ -657,8 +657,9 @@ static void apply_live(void) {
                           c->enemy_damage_group_pct[g]);
         LOGI("overlay", "enemy damage: %s", buf);
     }
-    if (c->cpu_pct != a->cpu_pct) {
-        cpu_budget_configure(cycle_scale_for(c->cpu_pct));
+    if (c->cpu_pct != a->cpu_pct || c->legacy_60 != a->legacy_60 ||
+        c->legacy_balance != a->legacy_balance) {
+        legacy_configure(c->legacy_60, c->legacy_balance, cycle_scale_for(c->cpu_pct));
         LOGI("overlay", "emulated CPU speed %d%%", c->cpu_pct);
     }
     if (c->mouse_look != a->mouse_look || c->mouse_sens != a->mouse_sens) {
@@ -957,6 +958,20 @@ void platform_vblank(void) {
     g_frame++;
     if (opt.show_fps)
         fps_tick();
+    legacy_vblank();
+    if (opt.trace_game && g_region == REGION_USA) {
+        uint32_t obj = mem_r32(0x800A49E8u) & 0x1fffffu;
+        bool valid = obj >= 0x10000 && obj <= 0x1ffe00;
+        LOGI("game", "%ld %u %u %u %u %u %u %u %u %d %d %d %d %d",
+             g_frame, g_cycle_scale, mem_r32(0x800A48C4u), mem_r32(0x800A86A4u),
+             mem_r32(0x800A49C0u), mem_r32(0x800A49C4u),
+             mem_r8(0x800A4612u), mem_r8(0x800A4613u), valid ? obj : 0u,
+             valid ? (int16_t)mem_r16(obj + 0x148) : 0,
+             valid ? (int16_t)mem_r16(obj + 0x15a) : 0,
+             valid ? (int32_t)mem_r32(obj + 0x30) : 0,
+             valid ? (int32_t)mem_r32(obj + 0x34) : 0,
+             valid ? (int32_t)mem_r32(obj + 0x38) : 0);
+    }
     if (opt.trace_av) {
         int bytes = g_audio ? SDL_GetAudioStreamQueued(g_audio) : -1;
         LOGI("av", "%ld %llu %llu %d %llu", g_frame,
@@ -1183,6 +1198,9 @@ static void parse_args(int argc, char **argv) {
                    "  --texture-cache --texture-filter nearest|bilinear|mmpx2|mmpx4|jinc2\n"
                    "  --mipmaps --anisotropy off|2|4|8|16\n"
                    "  --trace-pgxp   report GPU precision coverage and CPU provenance per refresh\n"
+                   "  --legacy-60, --original-rate     USA gameplay target, independent of graphics\n"
+                   "  --legacy-balance, --original-balance  optional USA balance changes\n"
+                   "  --trace-game    sample USA gameplay clocks and player state each refresh\n"
                    "  --trace-av      log refresh, flips, mixed, queued and dropped audio frames\n"
                    "  --trace-cd      log drive commands with guest vblank numbers\n"
                    "  --show-fps      show the game's frame rate in the window title\n"
@@ -1280,6 +1298,7 @@ static void parse_args(int argc, char **argv) {
         } else if (!strcmp(a, "--cpu-speed") && v) {
             /* percent of the original CPU throughput */
             int pct = atoi(v);
+            g_cfg.legacy_60 = false;
             g_cfg.cpu_pct = pct < 50 ? 50 : pct > 800 ? 800 : pct;
             i++;
         } else if (!strcmp(a, "--sprint-speed") && v) {
@@ -1411,6 +1430,13 @@ static void parse_args(int argc, char **argv) {
             i++;
         } else if (!strcmp(a, "--trace-pgxp")) {
             g_trace_pgxp = true;
+        } else if (!strcmp(a, "--legacy-60") || !strcmp(a, "--original-rate")) {
+            g_cfg.legacy_60 = !strcmp(a, "--legacy-60");
+            g_cfg.cpu_pct = 100;
+        } else if (!strcmp(a, "--legacy-balance") || !strcmp(a, "--original-balance")) {
+            g_cfg.legacy_balance = !strcmp(a, "--legacy-balance");
+        } else if (!strcmp(a, "--trace-game")) {
+            opt.trace_game = true;
         } else if (!strcmp(a, "--trace-av")) {
             opt.trace_av = true;
         } else if (!strcmp(a, "--trace-cd")) {
@@ -1538,7 +1564,7 @@ static void apply_settings(const Settings *c) {
     g_infinite_flashlight = c->infinite_flashlight;
     camera_set_fov(c->fov);
     g_view_distance_pct = c->view_distance;
-    cpu_budget_configure(cycle_scale_for(c->cpu_pct));
+    legacy_configure(c->legacy_60, c->legacy_balance, cycle_scale_for(c->cpu_pct));
     g_enemy_damage_pct = c->enemy_damage_pct;
     memcpy(g_enemy_damage_group_pct, c->enemy_damage_group_pct, sizeof g_enemy_damage_group_pct);
     apply_camera(c);
@@ -1549,6 +1575,10 @@ static void apply_settings(const Settings *c) {
 }
 
 int main(int argc, char **argv) {
+#ifdef ARLE_TEST_GUEST
+    extern int legacy_guest_test(int, char **);
+    return legacy_guest_test(argc, argv);
+#endif
     /* settings: defaults, then config.ini (interactive runs only, so test
      * runs are reproducible), then command-line overrides */
     SDL_SetAppMetadata(ARLE_TITLE, ARLE_BUILD, "org.alien-resurrection-legacy-edition.AlienResurrectionLE");
@@ -1663,6 +1693,7 @@ int main(int argc, char **argv) {
             g_interp_only = true;
         }
     }
+    cpu_select_runtime();
     if (!opt.exe)
         opt.exe = region_boot_exe();
 

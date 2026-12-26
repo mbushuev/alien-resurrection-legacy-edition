@@ -18,8 +18,8 @@ Use an interpreted build for distribution. Local static recompilation requires y
 The CMake option `GAME_CODE` decides how the game's code runs:
 
 * `recompiled` (the default when `src/gen` exists): the C that
-  `tools/regen.sh` translated from your disc is compiled in. Fastest, and
-  what development uses. Such a binary contains the game's code, so it is
+  `tools/generate_local.py` or `tools/regen.sh` translated from your disc is
+  compiled in. Such a binary contains the game's code, so it is
   for your own use only.
 * `interpreted` (the default otherwise): no game code in the binary. The
   game's executables are read from the player's disc image when they play
@@ -29,7 +29,25 @@ The CMake option `GAME_CODE` decides how the game's code runs:
   on an Apple M1.
 
 `--interpret` runs a recompiled build through the interpreter, for
-comparison.
+comparison. A private USA build uses interpreted execution at the original CPU
+budget and dispatches to recompiled code under boost. This keeps the measured
+timing model for the intro, menus, demos and Vanilla. Regenerate older local
+sources after changes to overrides, the recompiler or `legacy_sites.inc`.
+
+With the same dependencies as an interpreted build, run these commands from
+the repository root. Add the SDL3 prefix and compiler options for your system.
+
+```sh
+python -B tools/generate_local.py "../ISO/Alien Resurrection (USA) (Track 1).bin" build-local/gen
+cmake -S . -B build-local/rc -G Ninja -DCMAKE_BUILD_TYPE=Release -DGAME_CODE=recompiled -DGAME_GEN_DIR="$PWD/build-local/gen"
+cmake --build build-local/rc --target AlienResurrectionLE -j 8
+```
+
+Use a new generated directory. The tool reads two programs from Track 1,
+locates the BIOS setjmp calls and removes the temporary executable files.
+Keep the entire build local. On Windows place the matching SDL3.dll beside
+the executable or have it on PATH. The Windows packaging script always selects
+interpreted mode. See [validation](LEGACY.md) for the optional test target.
 
 ## macOS
 
@@ -168,6 +186,9 @@ Options override `config.ini` for one run; most are for testing.
 | `--original-stick` | both sticks through the game's own input handling (delay, 38% dead zone) |
 | `--save-dir DIR` | folder for memory cards, `config.ini` and the quick save |
 | `--renderer sw` | use the software rasterizer (pixel-accurate reference) |
+| `--legacy-60` / `--original-rate` | USA gameplay target or original rate. Resets manual CPU speed. |
+| `--legacy-balance` / `--original-balance` | Enable or disable specific USA balance changes |
+| `--trace-game` | USA per-refresh timing, level and player diagnostics |
 | `--interpret` | run a recompiled build's game code through the interpreter |
 | `--headless --frames N --shot F:file.png` | run without a window, write screenshots (ignores `config.ini`) |
 | `--record F:N:STEP:PREFIX` | write N screenshots, one every STEP frames from frame F, as `PREFIX_0000.png`… |
