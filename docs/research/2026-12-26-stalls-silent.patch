@@ -1,0 +1,34 @@
+--- a/src/platform/main.c
++++ b/src/platform/main.c
+@@ -557,6 +557,7 @@
+         snprintf(t, sizeof t, ARLE_TITLE " - %.0f fps (%.0f%% speed)",
+                  fps, 100.0 * frames / (seconds * FRAME_HZ));
+         SDL_SetWindowTitle(g_win, t);
++        LOGI("test", "%ld %s", g_frame, t);
+     }
+ }
+
+@@ -1725,7 +1726,7 @@
+                                         : 4.0f / 3.0f;
+         g_win = SDL_CreateWindow(ARLE_TITLE, (int)(240 * opt.scale * aspect),
+                                  (int)(240 * opt.scale), SDL_WINDOW_RESIZABLE |
+-                                 SDL_WINDOW_HIGH_PIXEL_DENSITY);
++                                 SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_HIDDEN | SDL_WINDOW_NOT_FOCUSABLE);
+         if (!g_win) {
+             fprintf(stderr, "window: %s\n", SDL_GetError());
+             return 1;
+@@ -1808,10 +1809,10 @@
+         SDL_AudioSpec spec = {SDL_AUDIO_S16, 2, 44100};
+         g_audio = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK,
+                                             &spec, NULL, NULL);
+-        if (g_audio)
+-            SDL_ResumeAudioStreamDevice(g_audio);
+-        else
+-            LOGW("main", "no audio: %s", SDL_GetError());
++        if (!g_audio || !SDL_SetAudioStreamGain(g_audio, 0) || SDL_GetAudioStreamGain(g_audio)!=0)
++            fatal("silent device unavailable");
++        LOGI("test", "driver=%s stream gain=0", SDL_GetCurrentAudioDriver());
++        if (!SDL_ResumeAudioStreamDevice(g_audio)) fatal("audio resume failed");
+         /* a controller that was already connected sends no "added" event */
+         int n = 0;
+         SDL_JoystickID *pads = SDL_GetGamepads(&n);
