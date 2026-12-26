@@ -103,7 +103,7 @@ def walk(args, route):
             starts = [(t, a) for (t, a), (_, prev) in zip(actions[1:], actions)
                       if a != prev and 9 <= a <= 15]
             require([a for _, a in starts[:3]] == [14, 14, 10]
-                    and abs(starts[2][0]-1272) <= 14, name+" warrior sequence")
+                    and abs(starts[2][0]-1272) <= 10, name+" warrior sequence")
             # DuckStation gave 32/168. At one decrement per refresh
             # the range check had almost expired (43/16).
             ai = next((r for r in records(lines, "mind") if r[1:3] == (7, 21)
@@ -121,8 +121,9 @@ def walk(args, route):
                       if r[0] in ticks and r[11] == 12]
             leaps = [t for i, (t, state) in enumerate(runner)
                      if state == 6 and (not i or runner[i-1][1] != 6)]
-            require(len(leaps) >= 4 and all(abs(t-ref) <= 4 for t, ref in
-                    zip(leaps, (1435, 1615, 1815, 2015))), name+" attack sequence")
+            reference = (1435, 1615, 1815, 2015, 2215)
+            require(len(leaps) >= len(reference) and all(abs(t-ref) <= 4 for t, ref in
+                    zip(leaps, reference)), name+" attack sequence")
             high = max((r[5] for r in actors if r[1:3] == (12, 19)
                         and 1430 <= ticks.get(r[0], 0) <= 1500), default=0)
             require(abs(high/4096-351) < 3, name+" survivor leap")
@@ -142,7 +143,7 @@ def walk(args, route):
                 for (f, d), ref in zip(hits, (1151, 1217))), name+" melee damage")
     if level == 8:
         if mode != "stock":
-            reference = (1494, 1624, 1683, 1876, 2076)
+            reference = (1494, 1624, 1683, 1876, 2076, 2276)
             require(len(hits) >= len(reference) and all(abs(ticks.get(f, 0)-ref) <= 5
                     for (f, _), ref in zip(hits, reference)), name+" contact timing")
         require(hits and hits[0][1] == (410 if mode == "balance" else 491), name+" contact damage")

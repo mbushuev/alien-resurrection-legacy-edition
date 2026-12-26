@@ -87,6 +87,11 @@ static SDL_Window *g_win;
 static bool g_gpu_ok;
 static SDL_AudioStream *g_audio;
 static bool g_refill_audio;
+/* The SPU emits blocks of 32 stereo frames. Amortise the stream
+ * lock over up to eight blocks in Legacy gameplay. Never carry a
+ * partial group beyond VBlank or into a restored state. */
+static int16_t g_pending_audio[256 * 2];
+static int g_pending_frames;
 static SDL_Gamepad *g_pad;
 static uint64_t g_next_frame_ns;
 static uint64_t g_frame_end_ns; /* when the last frame was presented and paced */
@@ -153,6 +158,7 @@ static uint64_t g_fps_flips, g_fps_ns;
 static long g_fps_frame;
 
 void platform_state_loaded(void) {
+    g_pending_frames = 0;
     /* sound queued from before the load, the pacing clock and mouse motion
      * belong to the old moment */
     if (g_audio) {
@@ -441,6 +447,22 @@ static void wav_close(void) {
     }
 }
 
+static void queue_audio(const int16_t *stereo, int frames) {
+    /* keep latency bounded: drop if more than ~150 ms queued */
+    if (SDL_GetAudioStreamQueued(g_audio) > 44100 * 4 * 15 / 100 ||
+        !SDL_PutAudioStreamData(g_audio, stereo, frames * 4)) {
+        if (opt.trace_av)
+            g_dropped_frames += (unsigned)frames;
+    }
+}
+
+static void flush_audio(void) {
+    if (g_pending_frames) {
+        queue_audio(g_pending_audio, g_pending_frames);
+        g_pending_frames = 0;
+    }
+}
+
 void platform_audio_push(const int16_t *stereo, int frames) {
     if (opt.trace_av)
         g_mixed_frames += (unsigned)frames;
@@ -450,12 +472,17 @@ void platform_audio_push(const int16_t *stereo, int frames) {
     }
     if (!g_audio || g_turbo)
         return;
-    /* keep latency bounded: drop if more than ~150 ms queued */
-    if (SDL_GetAudioStreamQueued(g_audio) > 44100 * 4 * 15 / 100 ||
-        !SDL_PutAudioStreamData(g_audio, stereo, frames * 4)) {
-        if (opt.trace_av)
-            g_dropped_frames += (unsigned)frames;
+    if (!g_legacy_60 || !g_legacy_active || frames >= 256) {
+        flush_audio();
+        queue_audio(stereo, frames);
+        return;
     }
+    if (g_pending_frames + frames > 256)
+        flush_audio();
+    memcpy(g_pending_audio + 2 * g_pending_frames, stereo, (size_t)frames * 4);
+    g_pending_frames += frames;
+    if (g_pending_frames == 256)
+        flush_audio();
 }
 
 /* Keep the audio queue near a target latency by nudging the playback rate.
@@ -1116,6 +1143,11 @@ static void timed_present(void) {
         g_next_frame_ns = now;
     } else if (g_next_frame_ns > now) {
         SDL_DelayNS(g_next_frame_ns - now);
+    } else if (g_legacy_active && g_legacy_60 && now - g_next_frame_ns > g_frame_ns) {
+        /* After a host stall, leave at most half a refresh of debt.
+         * Bursting several presents in a row makes both mouse motion
+         * and the audio queue jump. Do not skip any guest updates. */
+        g_next_frame_ns = now - g_frame_ns / 2;
     } else if (now - g_next_frame_ns > 100000000ull) {
         g_next_frame_ns = now; /* fell behind: resync */
     }
@@ -1129,6 +1161,7 @@ static void timed_present(void) {
 }
 
 void platform_vblank(void) {
+    flush_audio();
     if (opt.trace_perf) g_vblank_ns = SDL_GetTicksNS();
     g_frame++;
     if (opt.show_fps)
@@ -1781,10 +1814,14 @@ int main(int argc, char **argv) {
      * runs are reproducible), then command-line overrides */
     SDL_SetAppMetadata(ARLE_TITLE, ARLE_BUILD, "org.alien-resurrection-legacy-edition.AlienResurrectionLE");
     settings_defaults(&g_cfg);
-    bool headless = false;
+    bool headless = false, window_test = false, tracing = false;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--headless"))
             headless = true;
+        else if (!strcmp(argv[i], "--window-test"))
+            window_test = true;
+        else if (!strncmp(argv[i], "--trace-", 8))
+            tracing = true;
         else if (!strcmp(argv[i], "--save-dir") && i + 1 < argc)
             opt.save_dir = argv[++i];
     }
@@ -1797,6 +1834,12 @@ int main(int argc, char **argv) {
         win32_setup_console(platform_data_dir());
     }
 #endif
+    /* Actor/performance traces can generate dozens of writes inside
+     * one refresh. Batch them only in noninteractive test runs. */
+    if (tracing && (headless || window_test)) {
+        static char trace_buffer[65536];
+        setvbuf(stderr, trace_buffer, _IOFBF, sizeof trace_buffer);
+    }
     LOGI("ARLE", "%s %s", ARLE_TITLE, ARLE_BUILD);
     SDL_SetLogOutputFunction(sdl_log_output, NULL);
     SDL_SetLogPriority(SDL_LOG_CATEGORY_GPU, SDL_LOG_PRIORITY_INFO);

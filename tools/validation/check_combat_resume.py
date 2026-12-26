@@ -68,7 +68,6 @@ def main():
         starts = [(f, a) for (_, prev), (f, a) in zip(actions, actions[1:])
                   if prev != a and 9 <= a <= 15]
         require([a for f, a in starts[:3]] == [14, 14, 10], "missing third attack in control")
-        third = starts[2][0]
         require(any(r[8] == 2130 for r in control["game"]), "missing second hit in control")
     legacy_header(args.out / "control")
     for name, exe, at, state in (("live", local, 2380, "quick.state"), ("menu", local, 800, "quick.state"),
@@ -76,26 +75,13 @@ def main():
                                  ("old-menu", local, 800, "old.state"), ("old-release", release, 800, "old.state")):
         result = walk(exe, cue, args.out / name, at, state, stop)
         for tag, rows in result.items():
+            # Compare the whole room, including later path replies and
+            # random cursors after the third attack decision.
             expected = control[tag]
-            if args.through_attacks and exe == release and tag != "game":
-                # All actors and RNG must match through the third decision.
-                # Continue checking both warriors through the follow-through.
-                # Report any later divergence in the rest of the room.
-                def encounter(data):
-                    for row in data:
-                        if row[0] <= third:
-                            yield row
-                        elif row[1:3] in ((6, 21), (7, 21)):
-                            # mind[8] is the shared random cursor, not AI state.
-                            yield row[:8]+row[9:] if tag == "mind" else row
-                require(list(encounter(rows)) == list(encounter(expected)),
-                        f"{name} {tag} diverged during the encounter")
-                if rows != expected:
-                    difference = next((min(a[0], b[0]) for a, b in zip(rows, expected) if a != b),
-                                      "length")
-                    print(f"{name} {tag} post-decision divergence at {difference}", flush=True)
-            else:
-                require(rows == expected, f"{name} {tag} diverged after reload")
+            if rows != expected:
+                frame = next((min(a[0], b[0]) for a, b in zip(rows, expected) if a != b),
+                             "length")
+                require(False, f"{name} {tag} diverged after reload at {frame}")
         print(name, {tag: len(rows) for tag, rows in result.items()}, flush=True)
 
 

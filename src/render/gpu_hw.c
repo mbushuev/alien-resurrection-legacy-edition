@@ -953,7 +953,11 @@ static void hw_triangle(const GpuState *s, const GVtx v[3], uint32_t flags,
              (clut == 28416 && v[0].uv_rect == 0x3ff720f0u))) {
             float direction = (hv[0].y - hv[1].y) * (hv[0].v - hv[1].v) +
                               (hv[1].y - hv[2].y) * (hv[1].v - hv[2].v);
-            float slope = direction > 0 ? 0.00016f : -0.00016f;
+            /* At a grazing angle the narrow return face needs up
+             * to half a percent separation at the ends. Keep the
+             * existing quarter percent on the broad face. */
+            float amount = clut == 28416 ? 0.00032f : 0.00016f;
+            float slope = direction > 0 ? amount : -amount;
             for (int k = 0; k < 3; k++)
                 hv[k].w *= 1.0f + (hv[k].v - 47.5f) * slope;
         }

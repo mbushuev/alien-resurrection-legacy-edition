@@ -255,7 +255,23 @@ void ALIEN_80082AD4(CPU *c) {
     if (g_base_scale < NO_BOOST_SCALE && (c->r[31] & 0x1FFFFFFFu) == SECTION_LOAD_CAP_RA &&
         !mem_r32(rg(0x800A48C4u)) && (int32_t)c->r[4] == 3)
         c->r[4] = (uint32_t)-1;
+    /* The USA path search stops after ten scanlines. The per-node
+     * cost otherwise changes with the CPU backend and adaptive scale,
+     * changing the next waypoint after a load. Use one scanline for
+     * each expansion. For alien paths also count continuing callbacks
+     * but not the final reply. Leave VSync bookkeeping untouched. */
+    bool search = (c->r[31] & 0x1fffffffu) == 0x4a140 && c->r[4] == 1 &&
+                  g_legacy_60 && g_legacy_active && legacy_gameplay() &&
+                  mem_r32(0xa86a4) == 1;
     ALIEN_80082AD4__orig(c);
+    if (search) {
+        uint32_t path = c->r[16], obj = mem_r32(path + 96);
+        uint16_t kind = obj ? mem_r16(obj + 322) : 0;
+        if (mem_r8(path + 238) == 6)
+            c->r[2] = c->r[19] + 1;
+        else if (kind == 19 || kind == 21)
+            c->r[2] = c->r[19] + (c->r[17] != 0);
+    }
 }
 
 /* The game subdivides a GT4 in screen space, interpolating colour and

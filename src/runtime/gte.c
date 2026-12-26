@@ -66,13 +66,20 @@ void pgxp_weapon_matrix(const CPU *c, uint32_t pc) {
          * fading out before larger authored rotations. Keep checking
          * the real (unlocked) basis against the guest at both stages. */
         uint32_t movement = mem_r32(0xa49ec) & 0x1fffffffu;
-        bool still = movement >= 0x10000 && movement <= 0x1fff9c &&
+        /* During a crawl the authored sway crosses the idle lock's
+         * envelope twice a cycle. The +96 action phase stays zero
+         * through the entire crawl. Preserve the composed pose even
+         * as it passes through the centre. */
+        uint32_t player = mem_r32(0xa49e8) & 0x1fffffffu;
+        bool crawling = player >= 0x10000 && player <= 0x1ffe00 &&
+                        mem_r8(player + 0x171) == 1;
+        bool still = !crawling && movement >= 0x10000 && movement <= 0x1fff9c &&
                      !(mem_r32(movement + 96) & 4095);
         gun.lock = still ? fmin(1.0, fmax(0.0, (0.50 - residual) / 0.25)) : 0;
         for (int i = 0; i < 3; i++) {
             double t = i == 2 ? 256.0 : 0;
             for (int j = 0; j < 3; j++) {
-                if (residual <= 0.010) gun.basis[i][j] = i == j ? scale[i] : 0;
+                if (!crawling && residual <= 0.010) gun.basis[i][j] = i == j ? scale[i] : 0;
                 t += gun.basis[i][j] * gun.local[j];
             }
             if (fabs(t - gun.base[i]) > 24) {

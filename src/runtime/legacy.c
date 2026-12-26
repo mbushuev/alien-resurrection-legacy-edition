@@ -278,11 +278,21 @@ uint32_t legacy_result(const CPU *c, LegacySite site, uint32_t original) {
         int reference = site == SITE_PURSUIT ? 3 : 2;
         if (site == SITE_PURSUIT) {
             uint16_t kind = mem_r16(c->r[17] + 0x142);
-            /* After implantation the surviving facehugger needs the
-             * full single-tick stride to close on the player. */
-            if (kind == 19 && delta == 1 &&
-                (mem_r32(mem_r32(0xa49e8) + 40) & 0x20000000u))
-                return original;
+            /* After implantation the survivor needs a full stride on
+             * approach. Inside half the close attack radius it can
+             * cross the target between steering checks. Blend the
+             * single- and two-tick strides (1 and 3/4) here only.
+             * Leave the leap and the actual contact test alone. */
+            if (kind == 19 && delta == 1) {
+                uint32_t obj = c->r[17], player = mem_r32(0xa49e8);
+                if (mem_r32(player + 40) & 0x20000000u) {
+                    int32_t dx = (int32_t)(mem_r32(player + 48) - mem_r32(obj + 48)) / 4096;
+                    int32_t dz = (int32_t)(mem_r32(player + 56) - mem_r32(obj + 56)) / 4096;
+                    if ((int64_t)dx * dx + (int64_t)dz * dz <= 32 * 32 && legacy_hatched(obj))
+                        return (uint32_t)((int64_t)(int32_t)original * 7 / 8);
+                    return original;
+                }
+            }
             /* Keep one stride during the approach. In the close run
              * with flag 0x10000 the original takes four substeps over
              * three refreshes, including the last collision check. */

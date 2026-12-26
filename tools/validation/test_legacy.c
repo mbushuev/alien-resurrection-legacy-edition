@@ -181,6 +181,13 @@ static void encounters(void) {
         assert(result(SITE_PURSUIT,15120)*(d+1)==20160*d);
         word(0x100028,0x20000000);
         assert(result(SITE_PURSUIT,15120)*(d+1)==(d==1?30240u:20160*d));
+        word(0x1200b0,0x6e22c);
+        word(0x120030,32u << 12);
+        assert((int32_t)result(SITE_PURSUIT,-15120)*(int)(d+1)==(d==1?-26460:-20160*(int)d));
+        word(0x120030,33u << 12);
+        assert(result(SITE_PURSUIT,15120)*(d+1)==(d==1?30240u:20160*d));
+        word(0x120030,0);
+        word(0x1200b0,0);
         word(0x100028,0);
     }
     cpu.r[17]=0;

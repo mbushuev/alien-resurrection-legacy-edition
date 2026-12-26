@@ -1,4 +1,4 @@
-"""Report first attack decisions, poses and HP losses from two live USA walks."""
+"""Report first attack decisions, poses and HP losses from live USA walks."""
 import argparse
 import csv
 from pathlib import Path
@@ -32,6 +32,16 @@ def events(path, section):
                 if 1060 <= tick[r[0]] <= 1250 and r[15] == 6 and pose != 6:
                     result.append((tick[r[0]], 29, "pose", 6))
                 pose = r[15]
+    if section == 9:
+        # Measure the second warrior before contact. Record the actual
+        # nearest observation so that a multi-tick step stays visible.
+        path6 = [r for r in records(lines, "actor") if r[0] in tick and r[1:3] == (6, 21)]
+        if not path6:
+            raise ValueError(f"No second warrior in {path}")
+        for when in (975, 1032, 1050, 1085, 1118):
+            row = min(path6, key=lambda r: abs(tick[r[0]]-when))
+            for axis, pos in zip(("x", "z"), (row[4], row[6])):
+                result.append((tick[row[0]], 6, axis, round(pos / 4096, 2)))
     losses = [(b[5], "player", "loss", a[9]-b[9]) for a, b in zip(game, game[1:])
               if b[5] >= 1000 and a[9] > b[9]]
     if not result or not losses:
@@ -39,10 +49,25 @@ def events(path, section):
     return sorted(result + losses[:4], key=lambda row: row[0])
 
 
+def face_contacts(path):
+    lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    game = [r for r in records(lines, "game") if r[6:9] == (8, 4, 0x10d4d8)]
+    tick = {r[0]: r[5] for r in game}
+    states = [(tick[r[0]], r[3]) for r in records(lines, "face") if r[0] in tick and r[11] == 12]
+    leaps = [(t, 12, "leap", state) for i, (t, state) in enumerate(states)
+             if state == 6 and (not i or states[i-1][1] != 6)]
+    hits = [(b[5], "player", "loss", a[9]-b[9]) for a, b in zip(game, game[1:])
+            if b[5] >= 1000 and a[9] > b[9]]
+    if not leaps or not hits or game[-1][5] < 2500:
+        raise ValueError(f"Incomplete facehugger encounter in {path}")
+    return sorted(leaps[:7] + hits[:8], key=lambda row: row[0])
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("duck", type=Path, help="duck_encounters.py output for 78 79")
     parser.add_argument("motion", type=Path, help="check_motion.py output")
+    parser.add_argument("--face", action="store_true", help="include the 8.4 survivor and HP trace")
     args = parser.parse_args()
     writer = csv.writer(sys.stdout, lineterminator="\n")
     writer.writerow(["engine", "section", "tick", "slot", "event", "value"])
@@ -51,6 +76,11 @@ def main():
                              ("Legacy", args.motion / f"L7S{section}-legacy" / "run.log")):
             for row in events(path, section):
                 writer.writerow([engine, f"7.{section}", *row])
+    if args.face:
+        for engine, path in (("DuckStation", args.duck / "84.log"),
+                             ("Legacy", args.motion / "L8S4-legacy" / "run.log")):
+            for row in face_contacts(path):
+                writer.writerow([engine, "8.4", *row])
 
 
 if __name__ == "__main__":
