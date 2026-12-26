@@ -228,3 +228,70 @@ soldier distance (15120) did not divide exactly for step 7. Corrected
 the fixture to 30240 and verified both slide directions and axes,
 guards, sound and pursuit for steps 1 through 8. Normal balance stays
 the default. No change to the original-rate or PAL simulation.
+
+[All 50 endpoint checks](2026-12-26-encounters-panels.csv) passed in
+both port modes. Trip start and arrival are refreshes relative to R2.
+Arrival differed by at most four refreshes, at 0805-07. The minimum
+distinct X/Z count in Legacy was 103. The extended L11S09 exit gave
+205 positions and 3114 HP. The two-stop save/load checks, starting in
+19 and 20, both arrived at host refreshes 2494 and 2935 in Legacy,
+with and without reload. Stock reached 2496 then 2937 or 2936.
+No persistent control lock was observed in these windows. The separate
+18 weapon runs passed. Stock, balance and exhausted waves reached
+10, 4 and 2 live bodies, with both final counters at zero.
+
+To tabulate a fresh comparison after the commands above use
+
+```sh
+python -B tools/validation/compare_encounters.py OUT/duck OUT/motion OUT/results --screens PORTABLE/screenshots --views OUT/views
+```
+
+With a fresh folder, capture walls last. Omit both optional paths for
+combat alone. Use --previous with a previous motion folder if available.
+Image metrics require Pillow, NumPy and OpenCV. Compared the extracted
+rows with the first study, then ran again on the second portable capture.
+In that repeat L7S8 slot 28 itself changed from pose 6 at 1036 to 3
+at 1040 on DuckStation. Slot 29 retained 6. L7S4 second damage shifted
+to 2835. The second reference ends the combat log just before zero HP
+and therefore has blanks for death. The same two depth seams remained.
+Further work should trace the second soldier's crowd avoidance and
+later contact periods with repeated starts. Check other tight corridors
+in motion and test story progression from ordinary saves before
+considering Stage 3 complete.
+
+## Windows package and cleanup
+
+Built 33c1b168027c with tools/build_windows.ps1 in Release mode and
+retained the separate AlienResurrectionLE-0.1.0-dev-33c1b16-windows-x64
+directory next to the repository. SHA-256 of AlienResurrectionLE.exe
+
+```
+9789EE64E99A6E21A69A956039F7787A2222A3E1871BEA62FA40D88D96548B0C
+```
+
+On the packaged interpreter, tools/check_vanilla.py passed boot,
+slot protection, import, checksum, state and option checks. Film 6677
+refreshes, 3248 interior swaps and zero single-refresh gaps. Menu and
+sound bank gaps 10 and 65. All four original-rate runs exactly matched
+the previous 8104236 actor and player traces, 4600 frames per run.
+The package repeated the [nine routes](2026-12-26-encounters-routes.csv)
+and 14 controlled cases byte for byte. The routes CSV uses host refreshes
+for first_loss and the combat CSV uses level ticks.
+
+A local offline ARLE-DuckStation-33c1b16.html outside Git retains four
+unmodified pairs (views 4, 5, 9 and 11) and a comparison slider. Verified
+the embedded PNGs, 1280x960 dimensions, JS syntax, view switches and
+slider logic with Node. No game images or private RAM are distributed.
+All test processes exited. The disposable build-encounter directory
+contains 2049 files (1,626,249,263 bytes), including earlier script
+iterations replaced by the validation tools, local RAM and private
+builds. All inputs were directed at test instances. No Steam Deck work.
+Free bytes C/D/E immediately before removal were 23,498,477,568 /
+206,632,910,848 / 48,707,313,664. Other workloads share these drives.
+
+Verified the notes and all four numeric tables outside build-encounter.
+The directory was untracked, private to this experiment, free of links
+and no longer in use. Removed it, confirmed absence, rechecked the EXE
+hash and left the pre-existing Python cache and older packages in place.
+Final free bytes C/D/E were 23,498,178,560 / 206,632,910,848 /
+50,337,828,864.
