@@ -25,7 +25,7 @@ def capture(args, name, flags):
     work = args.work / name
     work.mkdir()
     cmd = [args.exe, "--disc", args.cue, "--headless", "--save-dir", ".", "--profile", "legacy",
-           "--gpu-driver", "vulkan", "--skip-intro", "--trace-game", "--trace-av", "--trace-cd",
+           "--renderer", "hw", "--gpu-driver", "vulkan", "--skip-intro", "--trace-game", "--trace-av", "--trace-cd",
            "--show-fps", "--frames", str(FRAMES), "--press", "865:cross:8", "--press", "2690:r1:24",
            "--stick", "2810:120:128:0:128:128", "--press", "2989:up:120",
            "--stick", "3130:240:128:0:128:128", "--shot", "2800:room.png", "--shot", "3220:door.png",
@@ -35,6 +35,8 @@ def capture(args, name, flags):
         subprocess.run(cmd, cwd=work, stdout=log, stderr=subprocess.STDOUT, check=True, timeout=300)
     seconds = time.monotonic()-start
     lines = (work / "run.log").read_text(errors="replace").splitlines()
+    if not any("hardware renderer" in line and "vulkan" in line.lower() for line in lines):
+        raise ValueError("Expected the Vulkan hardware path")
     if not any(f"reached frame limit {FRAMES}" in line for line in lines):
         raise ValueError("Incomplete run")
 
