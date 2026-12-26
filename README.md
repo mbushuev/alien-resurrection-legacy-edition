@@ -9,6 +9,12 @@ Built upon the technical foundation of [AlienReRecomp](https://github.com/DiegoD
 A legally obtained original copy of Alien Resurrection is required.
 No original game assets are distributed with this project.
 
+## Independent preservation fork
+
+[Alien Resurrection: Legacy Edition](https://github.com/mbushuev/alien-resurrection-legacy-edition) is a separately maintained version of [Diego de Dios' AlienReRecomp](https://github.com/DiegoDeDios/AlienReRecomp). Our goal is to preserve the original PlayStation experience, including its pacing, difficulty, artwork and sound. Changes to gameplay and presentation are opt-in. The original disc stays untouched.
+
+Development takes place on [`vanilla-restoration`](https://github.com/mbushuev/alien-resurrection-legacy-edition/tree/vanilla-restoration). The [`main` branch](https://github.com/mbushuev/alien-resurrection-legacy-edition/tree/main) preserves the unmodified upstream starting point. See [Credits](CREDITS.md) for the original developers and upstream contributions.
+
 ## Current development milestone
 
 **Vanilla Restoration · v0.1.0-dev**
