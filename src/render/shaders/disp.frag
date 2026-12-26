@@ -1,27 +1,82 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
-// Display area of VRAM to the window: 15-bit (filtered) or 24-bit (MDEC
-// movies, reassembled from raw VRAM bytes).
 layout(location = 0) in vec2 v_uv;
 layout(location = 0) out vec4 o_col;
 layout(set = 2, binding = 0) uniform sampler2D vram;
-layout(set = 3, binding = 0) uniform DUni { vec4 rect; float scale; uint rgb24; float pad0; float pad1; } u;
+layout(set = 3, binding = 0) uniform DUni {
+    vec4 rect;
+    float scale; uint rgb24; uint filter_id; uint downsample;
+    vec2 output_size; vec2 pad;
+} u;
 #include "common.glsl"
 
+// Decode packed RGB24 before filtering. Keep every tap inside the visible
+// rectangle so neither a neighboring framebuffer nor padding can bleed in.
+vec3 pixel(ivec2 p, ivec2 extent) {
+    p = clamp(p, ivec2(0), extent - ivec2(1));
+    if (u.rgb24 == 0u)
+        return texelFetch(vram, ivec2(u.rect.xy * u.scale) + p, 0).rgb;
+    uint bo = uint(u.rect.x)*2u + uint(p.x)*3u;
+    uint y = (uint(u.rect.y)+uint(p.y)) & 511u;
+    uint lo = vram16(vram, uvec2((bo/2u)&1023u, y), u.scale);
+    uint hi = vram16(vram, uvec2((bo/2u+1u)&1023u, y), u.scale);
+    uint v = (lo | (hi << 16)) >> ((bo & 1u)*8u);
+    return vec3(uvec3(v, v >> 8, v >> 16) & 255u)/255.0;
+}
+
+float kernel(float x, uint mode) {
+    x = abs(x);
+    if (mode == 1u) return max(0.0, 1.0-x);
+    if (mode == 2u) {
+        if (x < 1.0) return 1.0 + x*x*(1.5*x-2.5);
+        return x < 2.0 ? 2.0 + x*(-4.0+x*(2.5-0.5*x)) : 0.0;
+    }
+    if (x < 0.0001) return 1.0;
+    if (x >= 2.0) return 0.0;
+    float a = x*3.14159265;
+    return sin(a)*sin(a*0.5)*2.0/(a*a);
+}
+
 void main() {
-    if (u.rgb24 != 0u) {
-        uint px = uint(v_uv.x * u.rect.z), py = uint(v_uv.y * u.rect.w);
-        uint bo = uint(u.rect.x) * 2u + px * 3u;
-        uint y = uint(u.rect.y) + py;
-        uint w0 = vram16(vram, uvec2(bo / 2u, y), u.scale);
-        uint w1 = vram16(vram, uvec2(bo / 2u + 1u, y), u.scale);
-        uint v = w0 | (w1 << 16);
-        uint sh = (bo & 1u) * 8u;
-        o_col = vec4(float((v >> sh) & 255u), float((v >> (sh + 8u)) & 255u),
-                     float((v >> (sh + 16u)) & 255u), 255.0) / 255.0;
+    vec2 size = u.rect.zw*(u.rgb24 != 0u ? 1.0 : u.scale);
+    ivec2 extent = ivec2(size);
+    vec2 pos = v_uv*size;
+    vec2 ratio = size / max(u.output_size, vec2(1));
+    bool down = u.downsample != 0u && max(ratio.x, ratio.y) > 1.001;
+    uint mode = down ? 3u : u.filter_id;
+    if (mode == 0u) {
+        o_col = vec4(pixel(ivec2(pos), extent), 1.0);
         return;
     }
-    vec2 p = (u.rect.xy + v_uv * u.rect.zw) / vec2(1024.0, 512.0);
-    vec4 c = texture(vram, p);
-    o_col = vec4(c.rgb, 1.0);
+    if (down && u.downsample == 1u) {
+        ivec2 n = ivec2(clamp(ceil(ratio), vec2(1), vec2(8)));
+        vec3 result = vec3(0);
+        for (int j=0; j<n.y; j++)
+            for (int i=0; i<n.x; i++) {
+                vec2 d = ((vec2(i,j)+0.5)/vec2(n)-0.5)*ratio;
+                result += pixel(ivec2(floor(pos+d)), extent);
+            }
+        o_col = vec4(result/float(n.x*n.y), 1.0);
+        return;
+    }
+    // Factored 2D filter. Scale the support for high-resolution sources.
+    vec2 width = down ? clamp(ratio, vec2(1), vec2(3)) : vec2(1);
+    ivec2 radius = ivec2(ceil(width * (mode == 1u ? 1.0 : 2.0)));
+    pos -= 0.5;
+    ivec2 base = ivec2(floor(pos));
+    vec2 f = fract(pos);
+    float wx[12];
+    for (int x=1-radius.x; x<=radius.x; x++)
+        wx[x+5] = kernel((float(x)-f.x)/width.x, mode);
+    vec3 sum = vec3(0);
+    float total = 0.0;
+    for (int y=1-radius.y; y<=radius.y; y++) {
+        float wy = kernel((float(y)-f.y)/width.y, mode);
+        for (int x=1-radius.x; x<=radius.x; x++) {
+            float weight = wx[x+5]*wy;
+            sum += pixel(base+ivec2(x,y), extent)*weight;
+            total += weight;
+        }
+    }
+    o_col = vec4(clamp(sum/max(total,0.00001),0.0,1.0),1.0);
 }

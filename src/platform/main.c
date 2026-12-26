@@ -1275,6 +1275,25 @@ static void parse_args(int argc, char **argv) {
             /* development: run the game code in the interpreter even in a
              * recompiled build (as interpreted release builds do) */
             g_interp_only = true;
+        } else if (!strcmp(a, "--msaa") && v) {
+            g_cfg.video.msaa = atoi(v);
+            i++;
+        } else if (!strcmp(a, "--true-color")) {
+            g_cfg.video.true_color = true;
+        } else if (!strcmp(a, "--dither")) {
+            g_cfg.video.dithering = true;
+        } else if (!strcmp(a, "--downsample") && v) {
+            g_cfg.video.downsample = !strcmp(v,"lanczos") ? DOWN_LANCZOS :
+                !strcmp(v, "box") ? DOWN_BOX : DOWN_OFF;
+            i++;
+        } else if ((!strcmp(a, "--scaler") || !strcmp(a, "--fmv-scaler")) && v) {
+            int m = !strcmp(v,"lanczos") ? SCALE_LANCZOS : !strcmp(v,"bicubic") ? SCALE_CUBIC :
+                    !strcmp(v,"bilinear") ? SCALE_LINEAR : SCALE_NEAREST;
+            if (!strcmp(a, "--fmv-scaler"))
+                g_cfg.video.fmv_scaler = m;
+            else
+                g_cfg.video.scaler = m;
+            i++;
         } else if (!strcmp(a, "--pgxp-cpu")) {
             g_cfg.pgxp = g_pgxp_cpu = true;
         } else if (!strcmp(a, "--pgxp-cache")) {
@@ -1638,7 +1657,7 @@ int main(int argc, char **argv) {
              g_vsync_paced ? "vsync paced" : "timer paced, vsync presentation");
     }
     if (want_gpu) {
-        RenderConfig rc = {.scale = opt.render_scale, .software = opt.software,
+        RenderConfig rc = {.video = g_cfg.video, .scale = opt.render_scale, .software = opt.software,
                            .headless = opt.headless, .smooth = opt.smooth,
                            .vsync = !opt.no_vsync, .vsync_paced = g_vsync_paced};
         static char driver[16]; /* the API this run uses (the overlay compares) */

@@ -110,6 +110,7 @@ def main():
     parser.add_argument("portable", type=Path, help="unused disposable DuckStation runtime with BIOS")
     parser.add_argument("cue", type=Path)
     parser.add_argument("--gpu", action="store_true", help="Vulkan 4x with PGXP CPU mode")
+    parser.add_argument("--wide", action="store_true", help="16:9 GPU projection in a private profile")
     args = parser.parse_args()
     root = args.portable.resolve(strict=True)
     cue = args.cue.resolve(strict=True)
@@ -128,6 +129,11 @@ def main():
                   .replace(b"VideoWidth = 640", b"VideoWidth = 1280")
                   .replace(b"VideoHeight = 480", b"VideoHeight = 960")
                   .replace(b"VideoBitrate = 6000", b"VideoBitrate = 16000"))
+    if args.wide:
+        if not args.gpu:
+            parser.error("--wide requires --gpu")
+        config = (config.replace(b"[GPU]", b"[Display]\nAspectRatio = 16:9\n[GPU]\nWidescreenHack = true")
+                  .replace(b"VideoWidth = 1280", b"VideoWidth = 1712"))
     with (root / "settings.ini").open("xb") as out:
         out.write(config)
     capture(exe, cue)

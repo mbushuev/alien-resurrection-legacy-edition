@@ -8,6 +8,7 @@
 #include <stdint.h>
 
 #include "../runtime/enemy_damage.h"
+#include "../render/video_options.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -53,6 +54,7 @@ typedef struct Settings {
     int fov;                 /* horizontal field of view in degrees, 0 = original */
     int view_distance;       /* fade-to-black distance, % of the game's (100 = original) */
     int internal_scale;      /* GPU internal resolution multiplier */
+    VideoOptions video;
     bool pgxp;
     bool hd_textures;        /* texture pack: high resolution replacements */
     bool vsync;

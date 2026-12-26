@@ -65,7 +65,10 @@ static struct {
     SDL_Window *win;
     RenderConfig cfg;
     int S;
-    SDL_GPUTexture *depth;
+    SDL_GPUTexture *msaa, *depth;
+    SDL_GPUSampleCount samples;
+    int tmp_w, tmp_h;
+    Uint32 dl_bytes;
     bool depth_clear;
     uint64_t depth_frame;
     SDL_GPUTexture *vram, *vram_read, *upload, *tmp, *offscreen;
@@ -171,6 +174,7 @@ static SDL_GPUGraphicsPipeline *make_draw_pipeline(SDL_GPUShader *vs, SDL_GPUSha
     SDL_GPUGraphicsPipelineCreateInfo ci = {
         .vertex_shader = vs,
         .fragment_shader = fs,
+        .multisample_state = {.sample_count = H.samples},
         .vertex_input_state = {&vbd, 1, attrs, 5},
         .primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST,
         .rasterizer_state = {.fill_mode = SDL_GPU_FILLMODE_FILL,
@@ -208,6 +212,7 @@ static SDL_GPUGraphicsPipeline *make_blit_pipeline(void) {
     SDL_GPUGraphicsPipelineCreateInfo ci = {
         .vertex_shader = vs,
         .fragment_shader = fs,
+        .multisample_state = {.sample_count = H.samples},
         .vertex_input_state = {&vbd, 1, attrs, 2},
         .primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST,
         .rasterizer_state = {.cull_mode = SDL_GPU_CULLMODE_NONE},
@@ -256,6 +261,29 @@ static SDL_GPUTexture *make_texture(int w, int h, SDL_GPUTextureUsageFlags usage
     if (!t)
         fatal("texture %dx%d: %s", w, h, SDL_GetError());
     return t;
+}
+
+/* Keep the multisample surface between passes. Every reader (including
+ * VRAM self-copies) uses its resolved single-sample counterpart. */
+static SDL_GPUColorTargetInfo vram_target(void) {
+    return (SDL_GPUColorTargetInfo){
+        .texture = H.msaa ? H.msaa : H.vram, .load_op = SDL_GPU_LOADOP_LOAD,
+        .resolve_texture = H.msaa ? H.vram : NULL,
+        .store_op = H.msaa ? SDL_GPU_STOREOP_RESOLVE_AND_STORE : SDL_GPU_STOREOP_STORE};
+}
+
+static void ensure_download(int w, int h) {
+    Uint32 bytes = (Uint32)w * (Uint32)h * 4;
+    if (bytes <= H.dl_bytes)
+        return;
+    if (H.dl_tb)
+        SDL_ReleaseGPUTransferBuffer(H.dev, H.dl_tb);
+    SDL_GPUTransferBufferCreateInfo info = {.usage = SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD,
+                                             .size = bytes};
+    H.dl_tb = SDL_CreateGPUTransferBuffer(H.dev, &info);
+    if (!H.dl_tb)
+        fatal("readback buffer: %s", SDL_GetError());
+    H.dl_bytes = bytes;
 }
 
 static void ensure_cmd(void) {
@@ -354,9 +382,7 @@ static void flush_draws(void) {
     SDL_UploadToGPUBuffer(cp, &src, &dst, cycle);
     SDL_EndGPUCopyPass(cp);
 
-    SDL_GPUColorTargetInfo ct = {.texture = H.vram,
-                                 .load_op = SDL_GPU_LOADOP_LOAD,
-                                 .store_op = SDL_GPU_STOREOP_STORE};
+    SDL_GPUColorTargetInfo ct = vram_target();
     SDL_GPUDepthStencilTargetInfo dt = {
         .texture = H.depth, .clear_depth = 0.0f,
         .load_op = H.depth_clear ? SDL_GPU_LOADOP_CLEAR : SDL_GPU_LOADOP_LOAD,
@@ -489,6 +515,10 @@ static uint32_t make_info0(uint16_t tpage, uint32_t flags, const GpuState *s) {
     if (flags & PRIM_RAW) f |= 2;
     if (flags & PRIM_SEMI) f |= 4;
     if (s->set_mask) f |= 8;
+    if (s->check_mask) f |= 16;
+    if (s->dither && H.cfg.video.dithering && (flags & (PRIM_SHADED | PRIM_TEXTURED)) &&
+        !(flags & PRIM_RAW)) f |= 32;
+    if (H.cfg.video.true_color) f |= 64;
     return (tpage & 0x1FFu) | (f << 16);
 }
 
@@ -501,6 +531,8 @@ static uint32_t texwin(const GpuState *s) {
  * semi-transparency passes. */
 static void emit(const HwVertex *v, int n, uint32_t flags, uint16_t tpage,
                  const GpuState *s) {
+    if (s->check_mask)
+        refresh_read();
     bool depth = H.depth && g_pgxp && (flags & PRIM_WORLD) &&
                  !(flags & (PRIM_WS_2D | PRIM_WS_SPRITE | PRIM_WS_FULL));
     if (depth && H.depth_frame != g_gpu_flip_counter) {
@@ -817,7 +849,7 @@ extern const GpuBackend g_gpu_sw;
 
 /* draw a native-resolution rectangle of the upload texture into vram and
  * mirror it into vram_read */
-static void blit_upload(int x, int y, int w, int h, bool setmask) {
+static void blit_upload(int x, int y, int w, int h, bool setmask, bool from_copy) {
     ensure_cmd();
     BlitVertex q[6];
     float x0 = (float)x, y0 = (float)y, x1 = (float)(x + w), y1 = (float)(y + h);
@@ -826,8 +858,8 @@ static void blit_upload(int x, int y, int w, int h, bool setmask) {
     for (int i = 0; i < 6; i++) {
         q[i].x = px[i];
         q[i].y = py[i];
-        q[i].u = px[i];
-        q[i].v = py[i];
+        q[i].u = from_copy ? (px[i] - x0) * (float)H.S : px[i];
+        q[i].v = from_copy ? (py[i] - y0) * (float)H.S : py[i];
     }
     uint32_t at;
     bool cycle;
@@ -840,14 +872,12 @@ static void blit_upload(int x, int y, int w, int h, bool setmask) {
     SDL_UploadToGPUBuffer(cp, &src, &dst, cycle);
     SDL_EndGPUCopyPass(cp);
 
-    SDL_GPUColorTargetInfo ct = {.texture = H.vram,
-                                 .load_op = SDL_GPU_LOADOP_LOAD,
-                                 .store_op = SDL_GPU_STOREOP_STORE};
+    SDL_GPUColorTargetInfo ct = vram_target();
     SDL_GPURenderPass *rp = SDL_BeginGPURenderPass(H.cmd, &ct, 1, NULL);
     SDL_BindGPUGraphicsPipeline(rp, H.blit_pipe);
     SDL_GPUBufferBinding vb = {H.vbuf, at};
     SDL_BindGPUVertexBuffers(rp, 0, &vb, 1);
-    SDL_GPUTextureSamplerBinding ts = {H.upload, H.nearest};
+    SDL_GPUTextureSamplerBinding ts = {from_copy ? H.tmp : H.upload, H.nearest};
     SDL_BindGPUFragmentSamplers(rp, 0, &ts, 1);
     float vuni[4] = {1024.0f, 512.0f, 0, 0};
     SDL_PushGPUVertexUniformData(H.cmd, 0, vuni, sizeof vuni);
@@ -886,7 +916,7 @@ static void upload_rect(int x, int y, int w, int h, bool setmask) {
                               .w = (Uint32)w, .h = (Uint32)h, .d = 1};
     SDL_UploadToGPUTexture(cp, &ti, &r, false);
     SDL_EndGPUCopyPass(cp);
-    blit_upload(x, y, w, h, setmask);
+    blit_upload(x, y, w, h, setmask, false);
 }
 
 static void upload_wrapped(int x, int y, int w, int h, bool setmask) {
@@ -902,9 +932,13 @@ static void upload_wrapped(int x, int y, int w, int h, bool setmask) {
     }
 }
 
+static void hw_vram_sync(int x, int y, int w, int h);
+
 static void hw_vram_write(const GpuState *s, int x, int y, int w, int h,
                           const uint16_t *data) {
     flush_draws();
+    if (s->check_mask)
+        hw_vram_sync(0, 0, VRAM_W, VRAM_H);
     /* keep the CPU shadow current, then upload from it */
     g_gpu_sw.vram_write(s, x, y, w, h, data);
     upload_wrapped(x, y, w, h, false);
@@ -951,20 +985,33 @@ static void hw_fill(int x, int y, int w, int h, uint16_t color) {
 
 static void hw_vram_copy(const GpuState *s, int sx, int sy, int dx, int dy,
                          int w, int h) {
-    g_gpu_sw.vram_copy(s, sx, sy, dx, dy, w, h);
     flush_draws();
-    if (sx + w > VRAM_W || sy + h > VRAM_H || dx + w > VRAM_W ||
-        dy + h > VRAM_H) {
-        /* wrapping copies: fall back to the CPU shadow (rendered content in
-         * the source is lost) */
+    bool wrapped = sx + w > VRAM_W || sy + h > VRAM_H ||
+                   dx + w > VRAM_W || dy + h > VRAM_H;
+    if (wrapped || s->check_mask)
+        hw_vram_sync(0, 0, VRAM_W, VRAM_H);
+    g_gpu_sw.vram_copy(s, sx, sy, dx, dy, w, h);
+    if (wrapped || s->check_mask) {
         upload_wrapped(dx, dy, w, h, false);
         return;
+    }
+    if (w > H.tmp_w || h > H.tmp_h) {
+        if (H.tmp)
+            SDL_ReleaseGPUTexture(H.dev, H.tmp);
+        if (w > H.tmp_w) H.tmp_w = w;
+        if (h > H.tmp_h) H.tmp_h = h;
+        H.tmp = make_texture(H.tmp_w * H.S, H.tmp_h * H.S, SDL_GPU_TEXTUREUSAGE_SAMPLER);
     }
     ensure_cmd();
     SDL_GPUCopyPass *cp = SDL_BeginGPUCopyPass(H.cmd);
     SDL_GPUTextureLocation a = {.texture = H.vram, .x = (Uint32)(sx * H.S), .y = (Uint32)(sy * H.S)};
     SDL_GPUTextureLocation t = {.texture = H.tmp, .x = 0, .y = 0};
     SDL_CopyGPUTextureToTexture(cp, &a, &t, (Uint32)(w * H.S), (Uint32)(h * H.S), 1, false);
+    if (H.msaa || s->set_mask) {
+        SDL_EndGPUCopyPass(cp);
+        blit_upload(dx, dy, w, h, s->set_mask, true);
+        return;
+    }
     SDL_GPUTextureLocation d = {.texture = H.vram, .x = (Uint32)(dx * H.S), .y = (Uint32)(dy * H.S)};
     SDL_CopyGPUTextureToTexture(cp, &t, &d, (Uint32)(w * H.S), (Uint32)(h * H.S), 1, false);
     SDL_GPUTextureLocation r = {.texture = H.vram_read, .x = (Uint32)(dx * H.S), .y = (Uint32)(dy * H.S)};
@@ -977,6 +1024,19 @@ static void hw_vram_sync(int x, int y, int w, int h) {
     flush_draws();
     if (x + w > VRAM_W) w = VRAM_W - x;
     if (y + h > VRAM_H) h = VRAM_H - y;
+    if (w <= 0 || h <= 0)
+        return;
+    /* Bound transient readback even at 8x. */
+    int rows = (16 * 1024 * 1024) / (4 * w * H.S * H.S);
+    if (h > rows) {
+        while (h > 0) {
+            hw_vram_sync(x, y, w, h < rows ? h : rows);
+            y += rows;
+            h -= rows;
+        }
+        return;
+    }
+    ensure_download(w * H.S, h * H.S);
     ensure_cmd();
     SDL_GPUCopyPass *cp = SDL_BeginGPUCopyPass(H.cmd);
     SDL_GPUTextureRegion r = {.texture = H.vram, .x = (Uint32)(x * H.S), .y = (Uint32)(y * H.S),
@@ -1001,6 +1061,7 @@ static void hw_vram_sync(int x, int y, int w, int h) {
 static void hw_vram_reload(void) {
     H.ndraws = 0;
     H.nverts = 0;
+    H.depth_clear = true;
     upload_rect(0, 0, VRAM_W, VRAM_H, false);
     H.dirty = false;
 }
@@ -1108,9 +1169,13 @@ static void display_pass(SDL_GPUTexture *target, SDL_GPUGraphicsPipeline *pipe,
         SDL_GPUTextureSamplerBinding ts = {H.vram,
                                            H.cfg.smooth ? H.linear : H.nearest};
         SDL_BindGPUFragmentSamplers(rp, 0, &ts, 1);
-        struct { float rect[4]; float scale; uint32_t rgb24; float pad[2]; } u = {
+        int mode = d.rgb24 ? H.cfg.video.fmv_scaler : H.cfg.video.scaler;
+        if (!d.rgb24 && !mode && H.cfg.smooth)
+            mode = SCALE_LINEAR;
+        struct { float rect[4]; float scale; uint32_t rgb24, filter, down; float size[4]; } u = {
             {(float)d.x, (float)d.y, (float)d.w, (float)d.h},
-            (float)H.S, d.rgb24 ? 1u : 0u, {0, 0}};
+            (float)H.S, d.rgb24 ? 1u : 0u, (unsigned)mode, (unsigned)H.cfg.video.downsample,
+            {dw, dh, 0, 0}};
         SDL_PushGPUFragmentUniformData(H.cmd, 0, &u, sizeof u);
         SDL_DrawGPUPrimitives(rp, 3, 1, 0, 0);
     }
@@ -1176,6 +1241,7 @@ void render_present(void) {
                                                  SDL_GPU_TEXTUREUSAGE_SAMPLER);
             H.off_w = w, H.off_h = h;
         }
+        ensure_download(w, h);
         display_pass(H.offscreen, H.disp_off_pipe, w, h);
         SDL_GPUCopyPass *cp = SDL_BeginGPUCopyPass(H.cmd);
         SDL_GPUTextureRegion r = {.texture = H.offscreen, .w = (Uint32)w, .h = (Uint32)h, .d = 1};
@@ -1347,11 +1413,32 @@ bool render_init(SDL_Window *win, const RenderConfig *cfg) {
              cfg->vsync_paced ? " (paced by display refresh)" : "");
     }
     int W = 1024 * H.S, Ht = 512 * H.S;
+    int requested = cfg->software ? 1 : cfg->video.msaa;
+    for (int power = 3; power >= 1; power--) {
+        SDL_GPUSampleCount count = (SDL_GPUSampleCount)power;
+        if ((1 << power) <= requested &&
+            SDL_GPUTextureSupportsSampleCount(H.dev, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, count) &&
+            (!(g_pgxp && g_pgxp_depth) ||
+             SDL_GPUTextureSupportsSampleCount(H.dev, SDL_GPU_TEXTUREFORMAT_D32_FLOAT, count))) {
+            SDL_GPUTextureCreateInfo multi = {.type = SDL_GPU_TEXTURETYPE_2D,
+                .format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM,
+                .usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET, .width = (Uint32)W,
+                .height = (Uint32)Ht, .layer_count_or_depth = 1, .num_levels = 1,
+                .sample_count = count};
+            H.msaa = SDL_CreateGPUTexture(H.dev, &multi);
+            if (H.msaa) {
+                H.samples = count;
+                break;
+            }
+        }
+    }
+    LOGI("render", "MSAA %dx requested %dx", 1 << H.samples, requested > 0 ? requested : 1);
     if (g_pgxp && g_pgxp_depth) {
         SDL_GPUTextureCreateInfo dt = {.type = SDL_GPU_TEXTURETYPE_2D,
             .format = SDL_GPU_TEXTUREFORMAT_D32_FLOAT,
             .usage = SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET, .width = (Uint32)W,
-            .height = (Uint32)Ht, .layer_count_or_depth = 1, .num_levels = 1};
+            .height = (Uint32)Ht, .layer_count_or_depth = 1, .num_levels = 1,
+            .sample_count = H.samples};
         H.depth = SDL_CreateGPUTexture(H.dev, &dt);
         if (!H.depth)
             fatal("PGXP depth: %s", SDL_GetError());
@@ -1359,7 +1446,6 @@ bool render_init(SDL_Window *win, const RenderConfig *cfg) {
     }
     H.vram = make_texture(W, Ht, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER);
     H.vram_read = make_texture(W, Ht, SDL_GPU_TEXTUREUSAGE_SAMPLER | SDL_GPU_TEXTUREUSAGE_COLOR_TARGET);
-    H.tmp = make_texture(W, Ht, SDL_GPU_TEXTUREUSAGE_SAMPLER | SDL_GPU_TEXTUREUSAGE_COLOR_TARGET);
     H.upload = make_texture(1024, 512, SDL_GPU_TEXTUREUSAGE_SAMPLER);
 
     SDL_GPUBufferCreateInfo bci = {.usage = SDL_GPU_BUFFERUSAGE_VERTEX, .size = VTB_SIZE};
@@ -1369,10 +1455,7 @@ bool render_init(SDL_Window *win, const RenderConfig *cfg) {
     H.vtb = SDL_CreateGPUTransferBuffer(H.dev, &tci);
     tci.size = TEX_TB_SIZE;
     H.tex_tb = SDL_CreateGPUTransferBuffer(H.dev, &tci);
-    SDL_GPUTransferBufferCreateInfo dci = {.usage = SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD,
-                                           .size = (Uint32)(W * Ht * 4)};
-    H.dl_tb = SDL_CreateGPUTransferBuffer(H.dev, &dci);
-    if (!H.vbuf || !H.vtb || !H.tex_tb || !H.dl_tb)
+    if (!H.vbuf || !H.vtb || !H.tex_tb)
         fatal("gpu buffers: %s", SDL_GetError());
 
     SDL_GPUSamplerCreateInfo sn = {
@@ -1405,8 +1488,8 @@ bool render_init(SDL_Window *win, const RenderConfig *cfg) {
 
     /* clear VRAM textures */
     ensure_cmd();
-    SDL_GPUTexture *ts[3] = {H.vram, H.vram_read, H.tmp};
-    for (int i = 0; i < 3; i++) {
+    SDL_GPUTexture *ts[3] = {H.vram, H.vram_read, H.msaa};
+    for (int i = 0; i < (H.msaa ? 3 : 2); i++) {
         SDL_GPUColorTargetInfo ct = {.texture = ts[i], .clear_color = {0, 0, 0, 0},
                                      .load_op = SDL_GPU_LOADOP_CLEAR,
                                      .store_op = SDL_GPU_STOREOP_STORE};

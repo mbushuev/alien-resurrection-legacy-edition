@@ -14,6 +14,8 @@ void main() {
     uint flags = v_info.x >> 16;
     bool textured = (flags & 1u) != 0u, raw = (flags & 2u) != 0u,
          semi = (flags & 4u) != 0u, setmask = (flags & 8u) != 0u;
+    if ((flags & 16u) != 0u && texelFetch(vram, ivec2(gl_FragCoord.xy), 0).a > 0.5)
+        discard;
     vec3 rgb = v_col.rgb;
     float mask = setmask ? 1.0 : 0.0;
     if (textured) {
@@ -47,6 +49,12 @@ void main() {
         vec3 t = vec3(float(texel & 31u), float((texel >> 5) & 31u), float((texel >> 10) & 31u)) / 31.0;
         rgb = raw ? t : min(t * v_col.rgb * (255.0 / 128.0), vec3(1.0));
         mask = (stp || setmask) ? 1.0 : 0.0;
+    }
+    if ((flags & 64u) == 0u) {
+        const int psx[16] = int[16](-4,0,-3,1, 2,-2,3,-1, -3,1,-4,0, 3,-1,2,-2);
+        ivec2 p = ivec2(gl_FragCoord.xy / u.scale) & 3;
+        float d = (flags & 32u) != 0u ? float(psx[p.x + p.y*4]) : 0.0;
+        rgb = floor(clamp(rgb*255.0 + d, 0.0, 255.0)/8.0)/31.0;
     }
     o_col = vec4(rgb, mask);
 }

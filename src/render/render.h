@@ -8,6 +8,7 @@
 #include <stdint.h>
 
 #include "shader_blob.h"
+#include "video_options.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -27,6 +28,7 @@ bool render_hlsl_available(void);
 void *render_compile_hlsl(const char *src, const char *profile, size_t *size);
 
 typedef struct RenderConfig {
+    VideoOptions video;
     int scale;          /* internal resolution multiplier (1 = native) */
     bool software;      /* use the software rasterizer, GPU only presents */
     bool headless;      /* no window: render offscreen (screenshots) */
