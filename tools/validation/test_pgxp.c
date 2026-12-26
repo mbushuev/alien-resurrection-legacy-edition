@@ -112,6 +112,12 @@ int main(void) {
     assert(!pgxp_cached(a, &p));
     PgxpWord saved[32];
     pgxp_save_gpr(saved);
+    /* Untagged ALU operands must invalidate a reused destination
+     * even if the integer result matches the previous projection. */
+    pgxp_alu((2u << 21) | (3u << 16) | (8u << 11) | 0x21u, 0x280000, 10, 0x28000a);
+    pgxp_sw(0x128, 8);
+    assert(!pgxp_lookup(0x128, 0x28000a, &p));
+    pgxp_restore_gpr(saved);
     pgxp_commit(8, (PgxpWord){0});
     pgxp_sw(0x128, 8);
     assert(!pgxp_lookup(0x128, 0x28000a, &p));

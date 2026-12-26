@@ -106,6 +106,7 @@ typedef struct {
     int64_t drive_ready;
     uint32_t icache[256];
     uint32_t card_scanned;
+    uint32_t budget; /* Former tail padding. Used only in save files. */
 } TimingState;
 extern TimingState g_timing;
 

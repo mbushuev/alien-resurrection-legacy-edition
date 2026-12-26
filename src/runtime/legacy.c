@@ -40,6 +40,15 @@ bool legacy_gameplay(void) {
 static uint32_t elapsed(void) { return mem_r32(rg(0x800A49C4u)); }
 static uint32_t step(void) { return mem_r32(rg(0x800A86A4u)); }
 
+/* The egg callback creates a facehugger without a level template.
+ * Only its post-implantation combat runs at single-refresh speed.
+ * Placed facehuggers still use the ordinary two-refresh leap. */
+bool legacy_hatched(uint32_t obj) {
+    return mem_r16(obj + 322) == 19 && !mem_r32(obj + 124) &&
+           (mem_r32(obj + 176) == 0x6e22c || mem_r32(obj + 180) == 0x6e22c) &&
+           (mem_r32(mem_r32(0xa49e8) + 40) & 0x20000000u);
+}
+
 bool legacy_skip_contact(void) {
     return g_legacy_active && g_legacy_60 && playing() && step() == 1 && (elapsed() & 1);
 }
@@ -152,18 +161,54 @@ uint32_t legacy_result(const CPU *c, LegacySite site, uint32_t original) {
             return original;
         return original - (uint32_t)(offset + (offset > 0 ? 1 : -1));
     }
+    case SITE_EGG_READY: {
+        /* The egg advances its opening animation in elapsed ticks, but
+         * polls its callback only once every eight updates. During the
+         * scripted ejection a missed poll can allow a second attacker
+         * to leap at the player. Keep earlier polls and also check as
+         * the open pose enters its second quarter. The guest still
+         * checks availability and consumes the callback only on success. */
+        uint32_t egg = c->r[18], state = c->r[16], player = mem_r32(0xa49e8);
+        if (original && mem_r16(egg + 322) == 18 && mem_r8(egg + 369) == 3 &&
+            mem_r32(state) == 0x8011c && mem_r16(state + 22) == 1024 &&
+            mem_r8(player + 371) == 15 && !mem_r8(player + 369) &&
+            mem_r16(state + 20) / 1024 == 1) return 0;
+        return original;
+    }
+    case SITE_FACE_SCAN: {
+        /* During pre-attachment pursuit the target countdown advances
+         * once per update. Keep its two-tick reference. Otherwise a
+         * scan can fall inside player immunity and the runner waits
+         * an entire idle animation before moving. */
+        uint32_t player = mem_r32(0xa49e8);
+        if (delta == 1 && (now & 1) && mem_r16(c->r[16] + 10) == 3 &&
+            mem_r8(player + 371) == 15 && !mem_r8(player + 369))
+            return original + 1;
+        return original;
+    }
     /* The facehugger's steering helper already iterates once per
      * elapsed tick. The caller also multiplies its angular limit by
      * the step. Use the two-tick reference only for the limit. */
     case SITE_FACE_TURN:
+        if (legacy_hatched(c->r[17])) return original;
         return delta == 1 ? 2 : original;
     case SITE_FACE_SOUND:
         /* Countdown for the running sound. Each emission also makes
          * two random draws shared with the attack animation selector. */
         if (delta == 1 && (now & 1) && (c->r[31] & 0x1fffffff) == 0x6e318 &&
-            original < 0xff) return original + 1;
+            original < 0xff && !legacy_hatched(c->r[16])) return original + 1;
         return original;
-    case SITE_FACE_CONTACT: return crossed(now, delta, 16) ? 0 : 1;
+    case SITE_FACE_CONTACT: {
+        uint32_t obj = c->r[21];
+        if (!legacy_hatched(obj)) return crossed(now, delta, 16) ? 0 : 1;
+        /* An eight-update poll can miss the entire landing at 30 Hz.
+         * While rising, allow the extra hit only within the guest's
+         * close-attack radius (64 units). On descent the original
+         * head contact test already enforces the full reach. */
+        if ((int32_t)mem_r32(obj + 72) > 0 && mem_r32(c->r[19] + 24) >= (64u << 12))
+            return 1;
+        return crossed(now, delta, 8) ? 0 : 1;
+    }
     case SITE_AI_ACTION: return crossed(now, delta, 10) ? 0 : 1;
     case SITE_BOB_EVENT: return crossed(now, delta, 12) ? 0 : 1;
     case SITE_BARRIER: return now >> 1;
@@ -190,10 +235,17 @@ uint32_t legacy_result(const CPU *c, LegacySite site, uint32_t original) {
                 return original;
             /* The warrior's close run divides a signed move by step
              * and executes step+1 pieces. Distribute one move across
-             * those pieces. Soldiers use a four-tick reference. */
+             * those pieces. */
             if (kind == 21)
                 return (uint32_t)((int64_t)(int32_t)original * delta / (delta + 1));
-            if (kind == 15) reference = 4;
+            if (kind == 15) {
+                /* Soldiers use the shorter three-tick stride when
+                 * closing (action 6). Entering attack range too late
+                 * can select a different transition at the next poll. */
+                uint32_t state = mem_r32(c->r[17] + 100) & 0x1fffffffu;
+                if (state < 0x10000 || state > 0x1ffff8 || mem_r16(state + 6) != 6)
+                    reference = 4;
+            }
         }
         int64_t distance = (int64_t)(int32_t)original * (reference + 1) * delta;
         return (uint32_t)(distance / (reference * (delta + 1)));

@@ -617,6 +617,13 @@ static void emit(const HwVertex *v, int n, uint32_t flags, uint16_t tpage,
             H.verts[first + (uint32_t)i].info[0] |= 1u << 23 |
                 (H.cfg.video.texture_filter == TEX_JINC ? 1u << 24 : 0u);
     }
+    if (depth && (flags & PRIM_SEMI) && g_pgxp_world && !g_pgxp_depth) {
+        /* Decals can lie on a subdivided wall or floor. Give them a
+         * small reverse-Z bias without changing screen coordinates or
+         * the ratios of the perspective weights. Blended texels test
+         * against solid geometry but never write depth themselves. */
+        for (int i = 0; i < n; i++) H.verts[first + (uint32_t)i].w *= 1023.0f / 1024.0f;
+    }
     H.nverts += (uint32_t)n;
     int mode = (tpage >> 5) & 3;
     if (!(flags & PRIM_SEMI)) {
@@ -819,9 +826,16 @@ static void hw_triangle(const GpuState *s, const GVtx v[3], uint32_t flags,
     uint32_t tw = texwin(s);
     /* Independently packed sprite axes can have an estimated Z.
      * Only the opt-in experimental path should write that into depth. */
-    bool surface = g_pgxp_world && (flags & PRIM_WORLD) && !(flags & (PRIM_SEMI | PRIM_WS_SPRITE));
+    bool surface = g_pgxp_world && (flags & PRIM_WORLD) && !(flags & PRIM_WS_SPRITE);
     for (int i = 0; i < 3 && surface; i++)
         surface = v[i].view_pos[3] || v[i].grid;
+    if (g_trace_pgxp && (flags & PRIM_SEMI) && (flags & PRIM_WORLD)) {
+        g_pgxp_stats.semi++;
+        if (all_tracked && surface) {
+            g_pgxp_stats.semi_surface++;
+            if (flags & PRIM_TEXTURED) g_pgxp_stats.semi_tex++;
+        }
+    }
     if (all_tracked && (g_pgxp_depth || surface))
         flags |= PRIM_DEPTH_OK;
     if (all_tracked && !all_precise) {

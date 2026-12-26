@@ -80,6 +80,8 @@ extern bool g_trace_pgxp;
 typedef struct {
     unsigned precise[4], span, nclip, nonpositive, corrected, clipped, recovered;
     unsigned tracked[4], behind, distant, tolerance, near_world, world, grid, depth;
+    unsigned semi, semi_surface, semi_tex;
+    unsigned weapon_vertices, weapon_children, weapon_input, weapon_view;
 } PgxpStats;
 extern PgxpStats g_pgxp_stats;
 void pgxp_trace_frame(void);

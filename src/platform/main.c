@@ -1012,6 +1012,23 @@ static void trace_actors(void) {
                  mem_r8(0xa4a08), mem_r8(0xa88e4));
         }
         if (type < 9 || type > 39) continue;
+        uint32_t state = mem_r32(o+100) & 0x1fffffffu;
+        if (state >= 0x10000 && state <= 0x1fff80) {
+            if (type == 18)
+                LOGI("egg", "%ld %u %u %u %u %u %u %u", g_frame, i, mem_r8(o+369),
+                     mem_r16(o+342), mem_r16(state+20), mem_r16(state+22),
+                     mem_r16(state+16), mem_r32(0xa489c));
+            if (i == 6 || i == 7 || i == 28 || i == 29)
+                LOGI("mind", "%ld %u %u %u %u %u %u %u %u %u %u %u %u", g_frame, i, type,
+                     mem_r8(state+2), mem_r8(state+3), mem_r32(state+44),
+                     mem_r32(state+72), mem_r16(state+14), mem_r32(0xa489c), mem_r16(state+6),
+                     mem_r16(state+8), mem_r16(state+16), mem_r32(state+28));
+            if (type == 19 && (i == 12 || i == 13))
+                LOGI("face", "%ld %u %u %u %u %u %u %u %u %u %u %u %u %u", g_frame,
+                     mem_r8(state+1), mem_r8(state+3), mem_r16(state+8), mem_r16(state+10),
+                     mem_r16(state+12), mem_r16(state+14), mem_r16(state+16), mem_r16(state+18),
+                     mem_r32(state+24), mem_r32(state+32), i, mem_r32(0xa489c), mem_r8(state+2));
+        }
         uint32_t a = mem_r32(o + 0x60) & 0x1fffffffu;
         if (a < 0x10000 || a > 0x1ffbd8) continue;
         LOGI("actor", "%ld %u %u %d %d %d %d %d %d %d %d %d %d %d %u %u %u %u %u %u %u",

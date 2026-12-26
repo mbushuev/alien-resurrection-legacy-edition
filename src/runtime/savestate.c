@@ -23,6 +23,7 @@
 #include <stdlib.h>
 
 #include "identity.h"
+#include "legacy.h"
 #include <SDL3/SDL_filesystem.h>
 #include "pgxp.h"
 #include "psx.h"
@@ -119,9 +120,18 @@ static void serialize(StateIO *s) {
         g_timing.card_scanned = 3;
     } else {
         state_section(s, "TIME");
-        STATE(s, g_timing);
+        _Static_assert(sizeof(TimingState) == 1048, "Unexpected TIME payload size");
+        TimingState saved = g_timing;
+        if (!s->loading) legacy_save_budget(&saved.card_scanned, &saved.budget);
+        STATE(s, saved);
+        if (s->loading && !s->error) g_timing = saved;
     }
     state_section(s, "END ");
+    if (s->loading && !s->error) {
+        legacy_load_budget(g_timing.card_scanned, g_timing.budget);
+        g_timing.card_scanned &= 3;
+        g_timing.budget = 0;
+    }
 }
 
 /* ------------------------------------------------------------------ */

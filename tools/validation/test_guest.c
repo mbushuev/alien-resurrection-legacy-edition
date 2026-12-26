@@ -2,6 +2,9 @@
  * Optional motion cases use local snapshots created by check_motion.py. */
 #include "psx.h"
 #include "legacy.h"
+#include "gpu.h"
+#include "pgxp.h"
+#include "../render/render.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdint.h>
@@ -133,7 +136,10 @@ static int motion(const char *file, unsigned slot, const char *mode) {
     unsigned compared=0, final=0, moving=0, between=0;
     CHECK(slot < 96);
     uint32_t obj=0x10d1d0 + 388*slot;
-    for (unsigned step=2; step; --step) {
+    bool single = !strcmp(mode,"hatch");
+    if (single) leap = true;
+    for (unsigned pass=2; pass; --pass) {
+        unsigned step = single ? 1 : pass;
         FILE *f=fopen(file,"rb");
         CHECK(f);
         CHECK(fread(g_ram,1,sizeof g_ram,f)==sizeof g_ram && fgetc(f)==EOF);
@@ -152,7 +158,13 @@ static int motion(const char *file, unsigned slot, const char *mode) {
         cpu.r[28]=0x800a4574;
         cpu.r[29]=0x801fff00;
         cpu.next_event=INT64_MAX;
-        g_legacy_active=step==1;
+        /* Compare the survivor against the actual single-tick guest
+         * impulse. Disable the manual boost shim on the reference run. */
+        if (single) {
+            CHECK(legacy_hatched(obj));
+            cpu_budget_configure(pass == 2 ? 32 : 8);
+        }
+        g_legacy_active=pass==1;
         uint32_t elapsed=mem_r32(0xa49c4);
         mem_w32(0xa86a4,step);
         if (pounce) {
@@ -233,7 +245,7 @@ static int motion(const char *file, unsigned slot, const char *mode) {
                 }
             }
             printf("actor %u %u %d %d %d %d %d %d %u %u %u %u %u\n",
-                   step,t,(int32_t)mem_r32(obj+48),(int32_t)mem_r32(obj+52),
+                   pass,t,(int32_t)mem_r32(obj+48),(int32_t)mem_r32(obj+52),
                    (int32_t)mem_r32(obj+56),(int32_t)mem_r32(obj+68),
                    (int32_t)mem_r32(obj+72),(int32_t)mem_r32(obj+76),
                    mem_r16(anim+1018),mem_r16(anim+1020),mem_r16(anim+1022),
@@ -252,7 +264,67 @@ static int motion(const char *file, unsigned slot, const char *mode) {
     return 0;
 }
 
+/* Offscreen regression for the real hardware backend. Each 64-pixel
+ * column is independent. A near and a far sample of the same sloping
+ * triangle must change order against a flat wall. */
+static void layer(int column, unsigned flags, float left, float right, unsigned rgb) {
+    GpuState s = {.area_x2 = VRAM_W-1, .area_y2 = VRAM_H-1};
+    GVtx v[3] = {0};
+    for (int i = 0; i < 3; i++) {
+        v[i].fx = (float)(64*column + (i == 1 ? 64 : 0));
+        v[i].fy = i == 2 ? 64 : 0;
+        v[i].fz = i == 1 ? right : left;
+        v[i].tracked = v[i].precise = true;
+        v[i].view_pos[3] = 1;
+        v[i].r = (uint8_t)(rgb >> 16);
+        v[i].g = (uint8_t)(rgb >> 8);
+        v[i].b = (uint8_t)rgb;
+        v[i].u = column == 6;
+    }
+    g_gpu_backend->triangle(&s, v, flags | PRIM_WORLD, 0, 0x10a);
+}
+
+static int depth_test(void) {
+    CHECK(SDL_Init(SDL_INIT_VIDEO));
+    RenderConfig cfg = {.headless = true, .scale = 2, .video = {.msaa = 1}};
+    g_pgxp = g_pgxp_cpu = g_pgxp_world = true;
+    g_pgxp_depth = false;
+    g_render_driver = "vulkan";
+    CHECK(render_init(NULL, &cfg));
+    GpuState s = {0};
+    const uint16_t green[2] = {0x83e0, 0x03e0};
+    g_gpu_backend->vram_write(&s, 640, 0, 2, 1, green);
+    const unsigned red = 0xf80000, blue = 0xf8, semi = PRIM_SEMI;
+    for (int i = 0; i <= 6; i++)
+        layer(i, 0, 256, 256, red);
+    layer(0, 0, 128, 2048, blue);
+    layer(1, semi, 128, 2048, blue);
+    layer(2, semi, 256.125f, 256.125f, blue);
+    layer(3, semi | PRIM_WS_SPRITE, 512, 512, blue);
+    layer(4, semi, 128, 128, blue);
+    layer(4, 0, 192, 192, blue);
+    for (int i = 5; i <= 6; i++) {
+        layer(i, semi | PRIM_TEXTURED | PRIM_RAW, 128, 128, 0);
+        layer(i, 0, 192, 192, blue);
+    }
+    g_gpu_backend->vram_sync(0, 0, 448, 16);
+    unsigned near[7], far[7];
+    for (int i = 0; i <= 6; i++) {
+        near[i] = g_vram[8*VRAM_W+64*i+8] & 0x7fff;
+        far[i] = g_vram[8*VRAM_W+64*i+48] & 0x7fff;
+        printf("column %d pixels %04x %04x\n", i, near[i], far[i]);
+    }
+    render_shutdown();
+    SDL_Quit();
+    CHECK(near[0] == 0x7c00 && far[0] == 31);
+    CHECK(near[1] > 31 && (near[1] & 31) && far[1] == 31);
+    CHECK(near[2] == near[1] && near[3] == near[1]);
+    CHECK(near[4] == 0x7c00 && near[5] == 0x7c00 && near[6] == 0x03e0);
+    return 0;
+}
+
 int legacy_guest_test(int argc, char **argv) {
+    if (argc == 2 && !strcmp(argv[1], "--depth")) return depth_test();
     CHECK(argc == 2 || argc == 5);
     FILE *f = fopen(argv[1], "rb");
     CHECK(f);
@@ -278,7 +350,7 @@ int legacy_guest_test(int argc, char **argv) {
     legacy_configure(true,true,8);
     module_activate(module_find_by_exe("ALIEN.BIN"));
     if (argc==5) {
-        CHECK(!strcmp(argv[2],"leap") || !strcmp(argv[2],"animate") ||
+        CHECK(!strcmp(argv[2],"hatch") || !strcmp(argv[2],"leap") || !strcmp(argv[2],"animate") ||
               !strcmp(argv[2],"attack") || !strcmp(argv[2],"pounce"));
         return motion(argv[3],(unsigned)atoi(argv[4]),argv[2]);
     }

@@ -1,6 +1,8 @@
 /* USA instruction sites, verified against SLUS-00633. Both engines use
  * this list. Each correction is local to one instruction result. */
 SITE(ACID,       0x152c8, 0x8c4249c0)
+SITE(FACE_SCAN,   0x6d198, 0x2442ffff)
+SITE(EGG_READY,  0x80650, 0x86420156)
 SITE(FACE_SOUND,  0x5a530, 0x2442ffff)
 SITE(FACE_TURN,   0x6e43c, 0x8cc686a4)
 SITE(FACE_CONTACT, 0x695c8, 0x8c4249c0)

@@ -91,13 +91,17 @@ def run(root, cue, out, routes):
             state = u32(o+100) & 0x1fffff
             if not 0x10000 <= state <= 0x1fff80:
                 continue
+            if kind == 18:
+                print("[I egg  ]", tick, i, ram[o+369], u16(o+342), u16(state+20),
+                      u16(state+22), u16(state+16), u32(0xa489c), file=f)
             if i in (6, 7, 28, 29):
                 print("[I mind ]", tick, i, kind, ram[state+2], ram[state+3], u32(state+44),
-                      u32(state+72), u16(state+14), u32(0xa489c), file=f)
-            if kind == 19 and i == 12:
+                      u32(state+72), u16(state+14), u32(0xa489c), u16(state+6),
+                      u16(state+8), u16(state+16), u32(state+28), file=f)
+            if kind == 19 and i in (12, 13):
                 print("[I face ]", tick, ram[state+1], ram[state+3],
                       *[u16(state+j) for j in (8, 10, 12, 14, 16, 18)],
-                      u32(state+24), u32(state+32), file=f)
+                      u32(state+24), u32(state+32), i, u32(0xa489c), ram[state+2], file=f)
 
     def play(label):
         lift = label in ("lift", "walls")
@@ -136,7 +140,7 @@ def run(root, cue, out, routes):
             schedule = [(anchor-380, "X", 6), (anchor, "I", 1000),
                         (anchor+590, "T", 6), (anchor+930, "T", 6)]
             shots = []
-            limit = 3040 if label == "74" else anchor+1160
+            limit = 3040 if label in ("74", "84") else anchor+1160
         events = sorted((t+dt, k, down) for t, k, length in schedule
                         for dt, down in [(0, True), (length, False)])
         last = None

@@ -38,7 +38,13 @@ def walk(args, slot):
     raw = len({r[1:4] for r in steady})
     local = len({r[4:] for r in steady})
     shot = len({r[4:] for r in poses if 2280 <= r[0] <= 2340})
-    print(slot, len(arms), len(steady), raw, local, shot, flush=True)
+    mesh = [r for r in records("mesh") if 2180 <= r[0] < 2270]
+    require([r[0] for r in mesh] == list(range(2180, 2270)), f"slot {slot} missing weapon pass")
+    require(min(r[1] for r in mesh) > 0, f"slot {slot} empty mesh")
+    require(len({r[1:4] for r in mesh}) == 1, f"slot {slot} mesh changed during turn")
+    views = len({r[4] for r in mesh})
+    print(slot, len(arms), len(steady), raw, local, shot, *mesh[0][1:3], views, flush=True)
+    require(views == 1, f"slot {slot} weapon vertices moved during turn")
     require(len(arms) == 90 and all(r[1] == 48+slot for r in arms), f"slot {slot} not equipped")
     require(len({r[0] for r in steady}) == 90 and raw > 1, f"slot {slot} missing transform or turn")
     require(local == 1, f"slot {slot} idle root moved")
@@ -53,7 +59,7 @@ def main():
     args = parser.parse_args()
     args.exe, args.cue = args.exe.resolve(), args.cue.resolve()
     args.out.mkdir()
-    print("slot frames matrices original_roots corrected_roots firing_roots")
+    print("slot frames matrices original_roots corrected_roots firing_roots vertices child_vertices idle_meshes")
     with ThreadPoolExecutor(args.jobs) as pool:
         list(pool.map(lambda slot: walk(args, slot), range(8)))
 

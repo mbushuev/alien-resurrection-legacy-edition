@@ -512,6 +512,11 @@ void pgxp_trace_frame(void) {
          s->tracked[1], s->tracked[0], s->behind, s->distant, s->tolerance);
     if (s->world || s->grid || s->depth)
         LOGI("world", "%u %u %u %u", frame, s->world, s->grid, s->depth);
+    if (s->weapon_vertices)
+        LOGI("mesh", "%u %u %u %u %u", frame, s->weapon_vertices, s->weapon_children,
+             s->weapon_input, s->weapon_view);
+    if (s->semi)
+        LOGI("trans", "%u %u %u %u", frame, s->semi, s->semi_surface, s->semi_tex);
     if (s->near_world) LOGI("near", "%u %u", frame, s->near_world);
     memset(s, 0, sizeof *s);
     for (unsigned i = 0; i < 1024; i++) {

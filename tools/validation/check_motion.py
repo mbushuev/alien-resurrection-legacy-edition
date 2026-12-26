@@ -22,7 +22,7 @@ CASES = (
     (7, 9, 2721, 7, 21, "pounce"),
     (7, 4, 2533, 9, 19, "leap"),
     (7, 9, 2622, 8, 19, "leap"),
-    (8, 4, 3100, 13, 19, "leap"),
+    (8, 4, 3100, 13, 19, "hatch"),
 )
 
 
@@ -76,6 +76,12 @@ def walk(args, route):
         require(abs(distance-1034) < 6, name+" approach speed")
     if mode != "stock":
         ticks = {r[0]: r[5] for r in game if r[6:8] == (level, section) and r[8] == 0x10d4d8}
+        if (level, section) == (7, 8):
+            # Two independent DuckStation walks gave pose 6 targeting
+            # 13 at tick 1096. Reject the old transition via 3/598.
+            strike = next((r for r in actors if r[1:3] == (29, 15) and
+                           1060 <= ticks.get(r[0], 0) <= 1110 and r[15] < 20), None)
+            require(strike and (strike[15], strike[18]) == (6, 13), name+" soldier opening")
         if (level, section) == (7, 9):
             require(any(r[0] in ticks and r[5] == 1100 and r[13] < 4100*4096 for r in game),
                     name+" player caught on the corner")
@@ -86,11 +92,26 @@ def walk(args, route):
                 peak = max((r[5] for r in actors if r[1:3] == (slot, 19)
                             and 0 < ticks.get(r[0], 0) < 410), default=0)
                 require(abs(peak/4096-651) < 3, name+f" egg launch {slot}")
+            spawn = min(ticks[r[0]] for r in actors if r[0] in ticks and r[1:3] == (13, 19))
+            require(abs(spawn-226) <= 2, name+" second egg timing")
+            runner = [(ticks[r[0]], r[3]) for r in records(lines, "face")
+                      if r[0] in ticks and r[11] == 12]
+            leaps = [t for i, (t, state) in enumerate(runner)
+                     if state == 6 and (not i or runner[i-1][1] != 6)]
+            require(len(leaps) >= 4 and all(abs(t-ref) <= 4 for t, ref in
+                    zip(leaps, (1435, 1615, 1815, 2015))), name+" attack sequence")
+            high = max((r[5] for r in actors if r[1:3] == (12, 19)
+                        and 1430 <= ticks.get(r[0], 0) <= 1500), default=0)
+            require(abs(high/4096-351) < 3, name+" survivor leap")
             positions = [r for r in game if r[0] in ticks and r[5] > 500]
             moving = next((r[5] for r in positions if r[11:14:2] != positions[0][11:14:2]), 0)
             require(abs(moving-1066) <= 10, name+" scripted release")
     hits = [(y[0], x[9]-y[9]) for x, y in zip(game, game[1:]) if y[0] > 2200 and x[9] > y[9]]
     if level == 8:
+        if mode != "stock":
+            reference = (1494, 1624, 1683, 1876, 2076)
+            require(len(hits) >= len(reference) and all(abs(ticks.get(f, 0)-ref) <= 5
+                    for (f, _), ref in zip(hits, reference)), name+" contact timing")
         require(hits and hits[0][1] == (410 if mode == "balance" else 491), name+" contact damage")
     return [name, distance, len(hits), *(hits[0] if hits else ("", "")), game[4209][9],
             game[2599][4]-game[2399][4], av[2599][1]-av[2399][1]]
@@ -140,6 +161,9 @@ def replay(args, case):
         top = next(x[0] for x in a if peak[2]-x[2] <= 64)
         return a[-1][0], top, height, span
 
+    if mode == "hatch":
+        require([r[:7] for r in by_step("actor", 2)] == [r[:7] for r in by_step("actor", 1)],
+                name+" single-tick launch position or velocity")
     end, top, height, span = arc(2)
     end60, top60, height60, span60 = arc(1)
     require(height > 75 and abs(height-height60) <= .25 and abs(top-top60) <= 1, name+" apex")
@@ -176,8 +200,8 @@ def main():
         require(first and current and abs(first-current) <= 20, room+" pursuit timing drift")
     with (args.out / "motion.csv").open("x", newline="") as out:
         writer = csv.writer(out, lineterminator="\n")
-        writer.writerow(["case", "type", "joints", "matched", "events", "ticks_30", "ticks_60",
-                         "height_30", "height_60", "travel_30", "travel_60", "moving", "between"])
+        writer.writerow(["case", "type", "joints", "matched", "events", "ticks_reference", "ticks_60",
+                         "height_reference", "height_60", "travel_reference", "travel_60", "moving", "between"])
         for case in CASES:
             row = replay(args, case)
             writer.writerow(row)

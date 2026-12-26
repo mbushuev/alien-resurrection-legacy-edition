@@ -890,14 +890,14 @@ void draw_settings(ImDrawList *dl) {
         mark(&c->pgxp_cache);
     restart_tag(c->pgxp_world != L.info.running_world);
     if (toggle("World occlusion", &c->pgxp_world,
-               "Depth test opaque surfaces with verified geometry. Requires CPU tracking."))
+               "Depth test verified world surfaces, including transparent ones. Requires CPU tracking."))
         mark(&c->pgxp_world);
     if (slider("Tolerance", &c->pgxp_tolerance, 0, 16, 0.5f, "%.1f px",
                "Reject divergent coordinates. Zero disables the check."))
         mark(&c->pgxp_tolerance);
     ImGui::EndDisabled();
     restart_tag(c->pgxp_depth != L.info.running_depth);
-    if (toggle("Extended depth", &c->pgxp_depth, "Include transparent and estimated geometry. Overrides World occlusion. Experimental."))
+    if (toggle("Extended depth", &c->pgxp_depth, "Include estimated geometry and tracked sprites. Overrides World occlusion. Experimental."))
         mark(&c->pgxp_depth);
     ImGui::EndDisabled();
 

@@ -29,13 +29,21 @@ immediately. The original game could slow below 30 FPS, so a fixed reference
 does not reproduce every slowdown. The target depends on scene and host load.
 
 Scripted routes keep their 30 Hz reference. Most pursuit uses a nominal
-20 Hz stride. Soldiers use a four-tick reference. Warriors spread a single
+20 Hz stride. Soldiers use three ticks in the closing run and four in
+other actions. Warriors spread a single
 move across the collision checks during the close run. Facehuggers keep
 the original egg launch impulse and use separate steering, footstep and
-post-implantation timing.
+post-implantation timing. For a facehugger emerging from an egg,
+the open animation can trigger the launch between two normal polls.
+The survivor uses the single-refresh jump after implantation. The
+60 Hz contact check limits hits on ascent to the close-attack radius.
+This is an approximation of the observed hit windows.
 Legacy keeps the extra poses between reference updates and checks movement
 against the level on every refresh. Leap displacement and momentum are
 calculated separately. A wall or low ceiling can still shift the landing.
+
+Quick saves now include the adaptive gameplay CPU budget and the work
+already spent on the current refresh. Older quick saves still load.
 
 ## Gameplay fixes
 
@@ -53,6 +61,11 @@ without spending a spawn. Switch off both options for the stock routines.
 With Legacy 60 FPS and PGXP CPU enabled, selected world polygons close to
 the camera reach the renderer for clipping. This preserves the depth order.
 It cannot recover geometry behind the camera or repair level collision.
+
+World occlusion tests verified transparent world geometry against solid
+surfaces. Near-coplanar details have a small depth bias. Blended pixels
+leave depth unchanged. Overlapping translucent layers still depend on
+draw order. Extended depth also tests less reliable projections.
 
 ## Optional balance
 
@@ -136,12 +149,20 @@ See the [enemy movement study](research/2026-12-26-motion.md) and
 [follow-up measurements](research/2026-12-26-stability.md).
 The [DuckStation comparison](research/2026-12-26-encounters.md)
 includes live attacks, all 50 lift endpoints and 12 close-up views.
-The second soldier and later attack sequences can still diverge.
+The [next comparison](research/2026-12-26-stagecheck.md) measures the
+two hatches, the opening soldier attack, the remaining differences
+and restores during lift travel. Run the synthetic depth test and all
+USA lift panels with the following commands.
+
+```sh
+build-local/rc/legacy_guest_test --depth
+python -B tools/validation/check_panels.py build-local/rc/AlienResurrectionLE "../ISO/Alien Resurrection (USA).cue" "../ISO/Alien Resurrection (USA) (Track 1).bin" build-local/panels --restore
+```
 
 For the two-stop lift and the first-person mouse turn tests, use a fresh
 directory for each. The lift test checks both starting floors, repeated
 activation, a mid-trip restore, return travel and player movement. The
-weapon test uses Vulkan and tracks the idle root in all eight slots.
+weapon test uses Vulkan and tracks the idle root and transformed vertices in all eight slots.
 
 ```sh
 python -B tools/validation/check_lifts.py build-local/rc/AlienResurrectionLE "../ISO/Alien Resurrection (USA).cue" build-local/lifts --jobs 2

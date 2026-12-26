@@ -146,6 +146,51 @@ void legacy_configure(bool fps60, bool balance, uint32_t scale) {
     g_frame_work_start = -1;
 }
 
+/* VSync can be called midway through the frame. Restore both the peak
+ * estimator and the work already spent on that frame. Keep the host's
+ * own speed limit and the user's current frame rate preference.
+ *
+ * The old TIME record ends with two card bits in a 32-bit word and
+ * four bytes of padding. Keep the layout, including the low two bits.
+ * Store the scale in bits 4..7, cycles + 1 in 8..31 (zero means idle),
+ * peak work in bits 0..24 of the last word and calm frames in 25..30.
+ * Older saves have zero scale, regardless of their padding. */
+#define MAX_FRAME_WORK (8u * PSX_NTSC_FRAME_CYCLES * 16u / MIN_CYCLE_SCALE)
+_Static_assert(MAX_FRAME_WORK < (1u << 25) && STEP_DOWN_FRAMES <= 64,
+               "CPU budget no longer fits in TIME");
+
+void legacy_save_budget(uint32_t *mask, uint32_t *work) {
+    *mask &= 3;
+    *work = 0;
+    if (!g_legacy_active || !g_legacy_60) return;
+    if (g_frame_work_start >= 0 && g_frame_work_start <= now_cycles()) {
+        int64_t elapsed = now_cycles() - g_frame_work_start;
+        if (elapsed <= 8 * PSX_NTSC_FRAME_CYCLES)
+            *mask |= (uint32_t)(elapsed + 1) << 8;
+    }
+    *mask |= g_cycle_scale << 4;
+    *work = g_peak_work | ((uint32_t)g_calm_frames << 25);
+}
+
+void legacy_load_budget(uint32_t mask, uint32_t work) {
+    if (!g_legacy_60 || !g_legacy_active) return;
+    uint32_t scale = (mask >> 4) & 15, used = mask >> 8;
+    uint32_t peak = work & 0x1ffffffu, calm = work >> 25;
+    g_frame_work_start = -1;
+    g_peak_work = 0;
+    g_calm_frames = 0;
+    if (scale >= MIN_CYCLE_SCALE && scale <= g_base_scale &&
+        peak <= MAX_FRAME_WORK && calm < STEP_DOWN_FRAMES) {
+        if (used && used - 1 <= 8 * PSX_NTSC_FRAME_CYCLES && used - 1 <= now_cycles())
+            g_frame_work_start = now_cycles() - (used - 1);
+        g_peak_work = peak;
+        g_calm_frames = (int)calm;
+    } else {
+        scale = g_base_scale;
+    }
+    cpu_budget_set(scale < g_fastest_scale ? g_fastest_scale : scale);
+}
+
 /* Selecting New Game changes the level bytes before the menu object
  * is released. Do not start a level on that outgoing object. */
 static uint32_t menu_player;
@@ -803,10 +848,13 @@ void ALIEN_80050730(CPU *c) {
         return;
     }
     if (g_legacy_active && g_legacy_60 && legacy_gameplay()) {
-        /* The scripted egg ejection uses a one-refresh impulse. The
-         * subsequent combat leap shares this function, but starts
-         * outside the hatch sequence. Keep its two-tick integration. */
+        /* Both the scripted launch and the survivor's subsequent
+         * combat jump use the original single-refresh impulse. */
         uint32_t obj = c->r[4], player = mem_r32(0xa49e8);
+        if (legacy_hatched(obj)) {
+            ALIEN_80050730__orig(c);
+            return;
+        }
         if (mem_r16(obj + 0x142) == 19 && mem_r8(player + 371) == 15 &&
             !mem_r8(player + 369) && mem_r32(obj + 180) == 0x6e22c) {
             uint32_t a = mem_r32(obj + 96) & 0x1fffffffu;

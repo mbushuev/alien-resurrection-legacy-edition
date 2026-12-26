@@ -59,6 +59,10 @@ def run(args, panel):
         cmd += ['--stick', f'{end-350}:90:128:0:128:128', '--stick', f'{end-255}:48:0:128:128:128']
     if returning:
         cmd += ['--press', f'{at+80}:r2:8']
+    if args.restore:
+        # Capture after the call to move starts. Rewind from the far
+        # side, including the second R2 press and any section load.
+        cmd += ['--save-state', f'{use+40}:trip.state', '--load-state', f'{use+365}:trip.state']
     if args.stock:
         cmd.append('--original-rate')
     # Some direct entrances put the player in front of live enemies.
@@ -72,28 +76,53 @@ def run(args, panel):
         cmd += ['--poke', f'{at}:{addr:x}:{value & 0xffffffff:x}:{size}']
     with (work/'run.log').open('xb') as log:
         subprocess.run(cmd, cwd=work, stdout=log, stderr=subprocess.STDOUT, timeout=300, check=True)
-    return measure(work, panel, use, end, extra_hp)
+    return measure(work, panel, use, end, extra_hp, args.restore)
 
 
-def measure(work, panel, use, end, extra_hp):
+def measure(work, panel, use, end, extra_hp, restore=False):
     tag = name(panel)
     lv, sec, room, obj, link, other, dest = panel[:7]
     dst_sec = other if obj == 138 and link >= 0 else sec
     dst_room = room if link < 0 else (dest if obj == 138 else link)
     lines = (work/'run.log').read_text(errors='replace').splitlines()
-    game = records(lines, 'game')
-    lifts = [r for r in records(lines, 'lift') if r[0] >= use and r[3] == r[7]]
+    replay = []
+    if restore:
+        loads = [i for i, line in enumerate(lines) if '[I state] loaded ' in line]
+        require(len(loads) == 1, tag+' missing restore')
+        split = loads[0]
+        before, after = lines[:split], lines[split:]
+        first, second = records(before, 'game'), records(after, 'game')
+        require(first and second, tag+' missing timeline')
+        start, stop = second[0][0], first[-1][0]
+        require(use < start <= use+100 and stop >= use+315, tag+' missed trip')
+        # A restore repeats the same refresh numbers. Compare both
+        # copies, then pass the restored timeline to the arrival checks.
+        fields = []
+        for label in ('game', 'lift', 'arms'):
+            a = [r for r in records(before, label) if r[0] >= start]
+            b = [r for r in records(after, label) if r[0] <= stop]
+            fields.append(int(bool(a) and a == b))
+        replay = [start-use-1, stop-start+1, *fields]
+        game = first[:start-1] + second
+        lift_rows = [r for r in records(before, 'lift') if r[0] < start] + records(after, 'lift')
+    else:
+        game, lift_rows = records(lines, 'game'), records(lines, 'lift')
+    require([r[0] for r in game] == list(range(1, end+1)), tag+' missing frame')
+    lifts = [r for r in lift_rows if r[0] >= use and r[3] == r[7]]
     origin = [r for r in lifts if r[3] == room and r[2] == obj and r[0] < use+260]
     travel = [r[0] for r in origin if r[5] == 4 and r[8]]
     landed = [r[0] for r in lifts if r[3] == dst_room and r[5] == 0 and r[8:10] == (0, 0)
               and game[r[0]-1][6:8] == (lv, dst_sec)]
     arrived = min(landed, default=0)
     moved = len({r[11:14:2] for r in game[-350 if tag == '1109-04' else -200:]})
-    status = (len(game) == end and origin and arrived and game[-1][6:8] == (lv, dst_sec)
+    if restore and link >= 0:
+        # The destination panel can take over while the screen is black.
+        require(any(r[0] == start-1 and r[8] for r in lifts), tag+' save outside travel')
+    status = (all(replay[2:]) and origin and arrived and game[-1][6:8] == (lv, dst_sec)
               and ((link < 0 and not travel) or (travel and max(travel) < arrived))
               and game[-1][9] > 0 and moved > 10 and lifts[-1][8:10] == (0, 0))
     return [tag, obj, dst_sec, dst_room, int(extra_hp), min(travel)-use if travel else '',
-            arrived-use if arrived else '', moved, game[-1][9], 'pass' if status else 'review']
+            arrived-use if arrived else '', moved, game[-1][9], *replay, 'pass' if status else 'review']
 
 
 def main():
@@ -101,6 +130,7 @@ def main():
     for key in ('exe', 'cue', 'track', 'out'):
         parser.add_argument(key, type=Path)
     parser.add_argument('cases', nargs='*', help="e.g. 0804-12")
+    parser.add_argument('--restore', action='store_true', help='rewind and compare the entire transfer')
     parser.add_argument('--stock', action='store_true')
     parser.add_argument('--jobs', type=int, choices=range(1, 5), default=2)
     args = parser.parse_args()
@@ -114,8 +144,9 @@ def main():
     failed = []
     with ThreadPoolExecutor(args.jobs) as pool, (args.out/'panels.csv').open('x', newline='') as out:
         writer = csv.writer(out, lineterminator='\n')
+        extra = ['saved_at', 'replayed', 'same_game', 'same_lift', 'same_arms'] if args.restore else []
         writer.writerow(['panel', 'type', 'expected_section', 'expected_room', 'extra_hp', 'trip_start',
-                         'arrival', 'distinct_xz', 'end_hp', 'status'])
+                         'arrival', 'distinct_xz', 'end_hp', *extra, 'status'])
         for row in pool.map(lambda p: run(args, p), panels):
             if row[-1] != 'pass':
                 failed.append(row[0])

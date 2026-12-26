@@ -130,6 +130,18 @@ static void correct_weapon(const uint32_t *ctrl, int vx, int vy, int vz, double 
         else /* Child bones keep their own animated rotation and offset. */
             pos[i] += gun.translation[i] - gun.root[i];
     }
+    if (g_trace_pgxp) {
+        /* Compare complete weapon passes, including articulated parts.
+         * Hash the input separately to spot mesh changes or clipping. */
+        PgxpStats *s = &g_pgxp_stats;
+        int local[3] = {vx, vy, vz};
+        s->weapon_vertices++;
+        if (!root) s->weapon_children++;
+        for (int i = 0; i < 3; i++) {
+            s->weapon_input = (s->weapon_input ^ (unsigned)local[i]) * 16777619u;
+            s->weapon_view = (s->weapon_view ^ (unsigned)lround(pos[i] * 4096)) * 16777619u;
+        }
+    }
 }
 
 /* Recover the sub-unit part discarded from the world view translation.
