@@ -803,6 +803,22 @@ void ALIEN_80050730(CPU *c) {
         return;
     }
     if (g_legacy_active && g_legacy_60 && legacy_gameplay()) {
+        /* The scripted egg ejection uses a one-refresh impulse. The
+         * subsequent combat leap shares this function, but starts
+         * outside the hatch sequence. Keep its two-tick integration. */
+        uint32_t obj = c->r[4], player = mem_r32(0xa49e8);
+        if (mem_r16(obj + 0x142) == 19 && mem_r8(player + 371) == 15 &&
+            !mem_r8(player + 369) && mem_r32(obj + 180) == 0x6e22c) {
+            uint32_t a = mem_r32(obj + 96) & 0x1fffffffu;
+            if (a >= 0x10000 && a <= 0x1ffbd8) {
+                unsigned pose = mem_r16(a + 0x3fa);
+                /* On the launch tick the current pose is still zero. */
+                if ((!pose && mem_r16(a + 0x3fc) == 60) || (pose >= 60 && pose <= 75)) {
+                    ALIEN_80050730__orig(c);
+                    return;
+                }
+            }
+        }
         legacy_leap(c);
         return;
     }

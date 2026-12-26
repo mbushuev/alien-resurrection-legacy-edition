@@ -1,6 +1,8 @@
 /* USA instruction sites, verified against SLUS-00633. Both engines use
  * this list. Each correction is local to one instruction result. */
 SITE(ACID,       0x152c8, 0x8c4249c0)
+SITE(FACE_SOUND,  0x5a530, 0x2442ffff)
+SITE(FACE_TURN,   0x6e43c, 0x8cc686a4)
 SITE(FACE_CONTACT, 0x695c8, 0x8c4249c0)
 SITE(AI_ACTION,  0x69438, 0x8c8449c0)
 SITE(AI_DECAY,   0x729f4, 0x8c4249c0)
@@ -8,6 +10,8 @@ SITE(BOB_EVENT,  0x68080, 0x8cc649c0)
 SITE(BOB_PHASE,  0x6805c, 0x24420010)
 SITE(BARRIER,    0x739c8, 0x8c6349c0)
 SITE(PULSE,      0x5daa8, 0x00002010)
+SITE(SLIDE_X,     0x60348, 0x8fa70030)
+SITE(SLIDE_Z,     0x603e8, 0x8fa50038)
 SITE(PATH_3D,    0x796d4, 0x02e0a021)
 SITE(PATH_XZ,    0x79bac, 0x02608021)
 SITE(PURSUIT,    0x5b4bc, 0x00e0a821)

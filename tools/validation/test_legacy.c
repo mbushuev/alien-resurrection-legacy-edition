@@ -69,6 +69,63 @@ static void wave(int level, int section, int mask, int wait, int count,
     assert(count==0);
 }
 
+static void encounters(void) {
+    word(0xa49c4,9);
+    word(0xa86a4,1);
+    cpu.r[31]=0x8006e318;
+    assert(result(SITE_FACE_SOUND,3)==4 && result(SITE_FACE_SOUND,UINT32_MAX)==UINT32_MAX);
+    assert(result(SITE_FACE_TURN,1)==2);
+    cpu.r[31]=0;
+    assert(result(SITE_FACE_SOUND,3)==3);
+    cpu.r[31]=0x8006e318;
+    word(0xa49c4,10);
+    assert(result(SITE_FACE_SOUND,3)==3);
+    word(0xa49c4,9);
+    word(0xa86a4,3);
+    assert(result(SITE_FACE_SOUND,3)==3 && result(SITE_FACE_TURN,3)==3);
+    cpu.r[31]=0;
+    cpu.r[17]=0x80120000;
+    for (unsigned d=1; d<=8; d++) {
+        word(0xa86a4,d);
+        half(0x120142,21);
+        assert((int32_t)result(SITE_PURSUIT,-15120)*(int)(d+1)==-15120*(int)d);
+        half(0x120142,15);
+        assert(result(SITE_PURSUIT,30240)*(d+1)==37800*d);
+        half(0x120142,19);
+        assert(result(SITE_PURSUIT,15120)*(d+1)==20160*d);
+        word(0x100028,0x20000000);
+        assert(result(SITE_PURSUIT,15120)*(d+1)==(d==1?30240u:20160*d));
+        word(0x100028,0);
+    }
+    cpu.r[17]=0;
+    word(0xa86a4,1);
+    cpu.r[29]=0x801ff000;
+    for (unsigned axis=0; axis<=8; axis+=8) {
+        LegacySite site=axis?SITE_SLIDE_Z:SITE_SLIDE_X;
+        for (int sign=-1; sign<=1; sign+=2) {
+            uint32_t p=1948*4096+sign*55;
+            word(0x100030+axis,p);
+            word(0x100038-axis,0);
+            word(0x1ff000+32+axis,sign*5000);
+            word(0x1ff000+56-axis,8000);
+            cpu.r[19]=0;
+            assert(result(site,p)==p);
+            cpu.r[19]=0x80100000;
+            assert(result(site,p)==(uint32_t)(1948*4096-sign));
+            assert(result(site,p+1)==p+1);
+            word(0x1ff000+56-axis,512);
+            assert(result(site,p)==p);
+            word(0x1ff000+56-axis,8000);
+            word(0x1ff000+32+axis,-sign*5000);
+            assert(result(site,p)==p);
+            p=1948*4096-sign*65;
+            word(0x100030+axis,p);
+            assert(result(site,p)==p);
+        }
+    }
+    cpu.r[19]=cpu.r[29]=0;
+}
+
 int main(void) {
     word(0xa49e8,0x80100000);
     g_ram[0xa4612]=1;
@@ -79,6 +136,7 @@ int main(void) {
     simulate(1);
     simulate(2);
     simulate(0);
+    encounters();
     word(0xa49c4,9);
     word(0xa86a4,3);
     assert(result(SITE_ACID,9)==0);

@@ -74,6 +74,21 @@ def walk(args, route):
         require(len(warrior) > 72 and warrior[72][0]-warrior[0][0] == 72, name+" discontinuous path")
         distance = round((warrior[72][4]-warrior[0][4])/4096, 3)
         require(abs(distance-1034) < 6, name+" approach speed")
+    if mode != "stock":
+        ticks = {r[0]: r[5] for r in game if r[6:8] == (level, section) and r[8] == 0x10d4d8}
+        if (level, section) == (7, 9):
+            require(any(r[0] in ticks and r[5] == 1100 and r[13] < 4100*4096 for r in game),
+                    name+" player caught on the corner")
+            require(any(1115 <= ticks.get(r[0], 0) <= 1130 and r[1:3] == (7, 21) and r[15] == 352
+                        for r in actors), name+" opening warrior strike")
+        if (level, section) == (8, 4):
+            for slot in (12, 13):
+                peak = max((r[5] for r in actors if r[1:3] == (slot, 19)
+                            and 0 < ticks.get(r[0], 0) < 410), default=0)
+                require(abs(peak/4096-651) < 3, name+f" egg launch {slot}")
+            positions = [r for r in game if r[0] in ticks and r[5] > 500]
+            moving = next((r[5] for r in positions if r[11:14:2] != positions[0][11:14:2]), 0)
+            require(abs(moving-1066) <= 10, name+" scripted release")
     hits = [(y[0], x[9]-y[9]) for x, y in zip(game, game[1:]) if y[0] > 2200 and x[9] > y[9]]
     if level == 8:
         require(hits and hits[0][1] == (410 if mode == "balance" else 491), name+" contact damage")

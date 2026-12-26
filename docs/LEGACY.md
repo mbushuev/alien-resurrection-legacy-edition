@@ -26,13 +26,21 @@ continuous water or gas contact and flamethrower emission and fuel use. Individu
 immediately. The original game could slow below 30 FPS, so a fixed reference
 does not reproduce every slowdown. The target depends on scene and host load.
 
-Scripted routes keep their 30 Hz reference. Pursuit uses a nominal 20 Hz
-stride length, measured in live encounters at the original rate.
+Scripted routes keep their 30 Hz reference. Most pursuit uses a nominal
+20 Hz stride. Soldiers use a four-tick reference. Warriors spread a single
+move across the collision checks during the close run. Facehuggers keep
+the original egg launch impulse and use separate steering, footstep and
+post-implantation timing.
 Legacy keeps the extra poses between reference updates and checks movement
 against the level on every refresh. Leap displacement and momentum are
 calculated separately. A wall or low ceiling can still shift the landing.
 
 ## Gameplay fixes
+
+Legacy 60 FPS corrects a small player collision error at corners. While
+sliding, a stopped axis can end up just inside a wall and catch on the
+next edge. Move that component to the free side of the plane when the
+error is within 1/64 unit and the player is still moving along the wall.
 
 With either USA gameplay option enabled, a reload with an empty magazine
 and no reserve leaves both at zero. Finite ammo pickups stop at 32767 to
@@ -114,6 +122,9 @@ character type, HP, position, velocity, push, animation rate, animation
 pointer, frame pair, blend phase, sequence index, pause and yaw.
 See the [enemy movement study](research/2026-12-26-motion.md) and
 [follow-up measurements](research/2026-12-26-stability.md).
+The [DuckStation comparison](research/2026-12-26-encounters.md)
+includes live attacks, all 50 lift endpoints and 12 close-up views.
+The second soldier and later attack sequences can still diverge.
 
 For the two-stop lift and the first-person mouse turn tests, use a fresh
 directory for each. The lift test checks both starting floors, repeated

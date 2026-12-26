@@ -132,6 +132,37 @@ uint32_t legacy_result(const CPU *c, LegacySite site, uint32_t original) {
     switch (site) {
     /* The consuming instructions test divisibility, not elapsed time. */
     case SITE_ACID: case SITE_AI_DECAY: return crossed(now, delta, 8) ? 0 : 1;
+    case SITE_SLIDE_X: case SITE_SLIDE_Z: {
+        /* A slide can leave the stopped axis a few Q12 units inside
+         * a wall. At the end of the wall the next plane then blocks
+         * both axes. Back out to the free side of the integer plane
+         * only on a clipped component while moving along the other.
+         * Leave the forward component and room selection to the game. */
+        uint32_t player = mem_r32(0xa49e8) & 0x1fffffffu;
+        uint32_t sp = c->r[29] & 0x1fffffffu;
+        if ((c->r[19] & 0x1fffffffu) != player || sp < 0x10000 || sp > 0x1fffc0)
+            return original;
+        unsigned axis = site == SITE_SLIDE_X ? 0 : 8;
+        if (original != mem_r32(player + 48 + axis)) return original;
+        int offset = (int)((original + 2048) & 4095) - 2048;
+        if (!offset || offset < -64 || offset > 64) return original;
+        int32_t push = (int32_t)mem_r32(sp + 32 + axis);
+        int32_t along = (int32_t)(mem_r32(sp + 56 - axis) - mem_r32(player + 56 - axis));
+        if ((int64_t)offset * push <= 0 || (along >= -1024 && along <= 1024))
+            return original;
+        return original - (uint32_t)(offset + (offset > 0 ? 1 : -1));
+    }
+    /* The facehugger's steering helper already iterates once per
+     * elapsed tick. The caller also multiplies its angular limit by
+     * the step. Use the two-tick reference only for the limit. */
+    case SITE_FACE_TURN:
+        return delta == 1 ? 2 : original;
+    case SITE_FACE_SOUND:
+        /* Countdown for the running sound. Each emission also makes
+         * two random draws shared with the attack animation selector. */
+        if (delta == 1 && (now & 1) && (c->r[31] & 0x1fffffff) == 0x6e318 &&
+            original < 0xff) return original + 1;
+        return original;
     case SITE_FACE_CONTACT: return crossed(now, delta, 16) ? 0 : 1;
     case SITE_AI_ACTION: return crossed(now, delta, 10) ? 0 : 1;
     case SITE_BOB_EVENT: return crossed(now, delta, 12) ? 0 : 1;
@@ -150,6 +181,20 @@ uint32_t legacy_result(const CPU *c, LegacySite site, uint32_t original) {
          * Scale only the signed copy. Keep turns, collision, stopping
          * distance and the attack decision on the game's normal path. */
         int reference = site == SITE_PURSUIT ? 3 : 2;
+        if (site == SITE_PURSUIT) {
+            uint16_t kind = mem_r16(c->r[17] + 0x142);
+            /* After implantation the surviving facehugger needs the
+             * full single-tick stride to close on the player. */
+            if (kind == 19 && delta == 1 &&
+                (mem_r32(mem_r32(0xa49e8) + 40) & 0x20000000u))
+                return original;
+            /* The warrior's close run divides a signed move by step
+             * and executes step+1 pieces. Distribute one move across
+             * those pieces. Soldiers use a four-tick reference. */
+            if (kind == 21)
+                return (uint32_t)((int64_t)(int32_t)original * delta / (delta + 1));
+            if (kind == 15) reference = 4;
+        }
         int64_t distance = (int64_t)(int32_t)original * (reference + 1) * delta;
         return (uint32_t)(distance / (reference * (delta + 1)));
     }

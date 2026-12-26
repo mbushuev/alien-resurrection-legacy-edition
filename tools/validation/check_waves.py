@@ -6,7 +6,7 @@ import re
 import struct
 
 
-def scan(track):
+def scan(track, visit=None):
     def read(offset, size):
         out = bytearray()
         while len(out) < size:
@@ -52,6 +52,8 @@ def scan(track):
                         pos += 4
                         for _ in range(amount):
                             obj, _, _, mask, delay, left, alive = struct.unpack_from("<HHhHHHh", buf, pos+36)
+                            if visit is not None:
+                                visit(name, room, buf, pos)
                             if obj == 250:
                                 waves.append((name[:6], room, mask, delay, left, alive))
                             pos += 60

@@ -2,6 +2,9 @@
 
 ## Development build, Stage 3
 
+- Restore both scripted facehugger launches and adjust steering and running sound timing.
+- Correct the warrior and soldier pursuit stride and a player snag while sliding along walls.
+- Add a direct DuckStation comparison, checks for 50 lift panels and a three-mode depth replay.
 - Stabilize first-person weapon placement during mouse turns with USA PGXP CPU tracking.
 - Preserve fractional texture coordinates across GT4 subdivisions and correct world view rounding.
 - Add World occlusion for opaque tracked geometry. Keep extended depth optional.
