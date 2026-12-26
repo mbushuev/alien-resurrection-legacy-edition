@@ -5,6 +5,7 @@ from pathlib import Path
 import subprocess
 
 from check_combat import START, equip, require
+from weapon_routes import LOADOUT
 
 
 def walk(args, slot):
@@ -12,7 +13,7 @@ def walk(args, slot):
     work.mkdir()
     # WADs only load a subset of the eight models. Select a room where
     # the tested slot has a mesh and the player has control.
-    section = ("807", "807", "807", "807", "20b", "706", "302", "209")[slot]
+    section = f"{LOADOUT[slot][0]:x}"
     startup = [a.replace(":807:", ":"+section+":") for a in START]
     # L06S07 begins with the pulse rifle. The inventory fixture
     # already selects the launcher there, so omit the extra cycle.

@@ -22,7 +22,9 @@ Updates that already use elapsed refreshes retain that clock. Selected counters
 that advanced with every call now use a nominal 30 Hz reference. This includes
 periodic acid and facehugger contact checks, two AI checks, a slow animation rounding case,
 oscillating and pulsing objects, barrier phase, object and spawn cooldowns,
-continuous water or gas contact and flamethrower emission and fuel use. Individual breath changes still run
+continuous water or gas contact, flamethrower emission and fuel use, and
+laser energy and hit checks. The beam still draws every refresh.
+Individual breath changes still run
 immediately. The original game could slow below 30 FPS, so a fixed reference
 does not reproduce every slowdown. The target depends on scene and host load.
 
@@ -104,6 +106,16 @@ The optional `--stock` adds original-rate weapon controls. The `arms` rows
 in `--trace-game` contain frame, weapon, magazine, reserve, two action bytes,
 buttons, interaction, active enemies, section status, inventory bits and
 player type. See the [combat measurements](research/2026-12-26-combat.md).
+
+The inventory test above can use fallback actions when a section lacks
+a weapon model. Measure actual consumption with the section-specific
+[ammo checks](research/2026-12-26-ammo.md). Use a new directory.
+Pass `--laser-only` for holds, short presses and a mid-reload restore.
+Add `--beam` for a 2x Vulkan capture with Pillow.
+
+```sh
+python -B tools/validation/check_ammo.py build-local/rc/AlienResurrectionLE "../ISO/Alien Resurrection (USA).cue" build-local/ammo --jobs 3
+```
 
 For enemy motion, use an executable and guest test from the same build.
 Run from the repository root with a local USA disc and a new output directory.

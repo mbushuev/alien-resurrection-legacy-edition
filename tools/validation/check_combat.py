@@ -7,6 +7,8 @@ import struct
 import subprocess
 
 CLIPS = (12, 4, 60, 100, 100, 6, 40, 4)
+# L07S08 only loads the first four first-person models. Later slots
+# exercise the inventory fallback here. Use check_ammo.py for real rates.
 DROPS = (20, 12, 71, 200, 23, 17, 23, 14)
 START = ["--press", "865:cross:8", "--poke", "874:a4612:807:2", "--poke", "874:96bbe:807:2"]
 HOLD = ["--press", "2220:r1:632", "--press", "2900:r2:6"]

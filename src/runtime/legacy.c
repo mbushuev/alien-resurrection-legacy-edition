@@ -202,7 +202,18 @@ uint32_t legacy_result(const CPU *c, LegacySite site, uint32_t original) {
         /* Carry the discarded half for odd speed * step, including
          * speed 1. r3 still holds the unshifted product in its high half. */
         return original + (((c->r[3] >> 16) & 1u) && !(now & 1));
-    case SITE_FLAME_COST:
+    case SITE_LASER_HITS:
+        /* Only the continuous laser call. Keep the obstruction scan
+         * and the beam draw on every refresh. The second loop sends
+         * damage to the targets. Run it on the same ticks as ammo. */
+        if (delta == 1 && (now & 1) && (c->r[31] & 0x1fffffffu) == 0x63808 &&
+            c->r[21] == mem_r32(0xa49e8)) return 0;
+        return original;
+    case SITE_CONTINUOUS_COST:
+        /* The callback above already restored s5 to the weapon slot.
+         * The electric gun has a separate elapsed-time accumulator. */
+        if (c->r[21] == 6 && c->r[19] == mem_r32(0xa49e8))
+            return delta == 1 && (now & 1) ? 0 : original;
         /* On release the guest must still stop the effect immediately.
          * Do not charge a second unit one tick after the previous one. */
         return c->r[21] == 3 && delta == 1 && (now & 1) &&

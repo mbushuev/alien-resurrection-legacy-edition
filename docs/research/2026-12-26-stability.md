@@ -207,7 +207,10 @@ The eight private recompiled test slots yielded 78, 82, 77, 77, 74,
 turns each. The corresponding render count was one per slot. The
 short R1 pulse produced 29, 34, 36, 12, 1, 36, 10 and 55 distinct
 translations in the following window. The short pulse did not discharge
-the laser in this fixture. Longer firing is tested in check_combat.py.
+the laser in this fixture according to the initial interpretation.
+Correction after the [ammo study](2026-12-26-ammo.md) — slot 4 is the
+electric gun and the laser is slot 6. The L07S08 inventory test lacks
+the laser model. Use L02S03 and check_ammo.py for laser consumption.
 The check measures first-person root translations, not the motion of
 every bone or changing lighting. Both engines passed the nine live
 routes and 14 controlled cases. No attempt was made to force identical

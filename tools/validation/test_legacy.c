@@ -126,6 +126,48 @@ static void encounters(void) {
     cpu.r[19]=cpu.r[29]=0;
 }
 
+static void laser(void) {
+    const uint32_t player=0x80100000;
+    word(0xa86a4,1);
+    /* At 557f8 s5 is the shooter. The dispatch restores the slot
+     * number in s5 and uses s3 for the shooter at 63810. */
+    for (unsigned now=1; now<=80; now++) {
+        word(0xa49c4,now);
+        cpu.r[31]=0x80063808u;
+        cpu.r[21]=player;
+        assert(result(SITE_LASER_HITS,3u<<16)==((now&1)?0u:3u<<16));
+        cpu.r[21]=player+388;
+        assert(result(SITE_LASER_HITS,3u<<16)==3u<<16);
+        cpu.r[21]=player;
+        cpu.r[31]=0x8006344cu;
+        assert(result(SITE_LASER_HITS,3u<<16)==3u<<16);
+        cpu.r[19]=player;
+        for (unsigned slot=0; slot<8; slot++) {
+            cpu.r[21]=slot;
+            word(0xbdc18,1);
+            assert(result(SITE_CONTINUOUS_COST,1)==!(slot==6 && (now&1)));
+            word(0xbdc18,0);
+            assert(result(SITE_CONTINUOUS_COST,1)==!((slot==3 || slot==6) && (now&1)));
+        }
+        cpu.r[19]=player+388;
+        cpu.r[21]=6;
+        assert(result(SITE_CONTINUOUS_COST,1)==1);
+    }
+    word(0xa49c4,9);
+    cpu.r[19]=player;
+    cpu.r[31]=0x80063808u;
+    for (unsigned d=1; d<=8; d++) {
+        g_legacy_60=d!=1;
+        word(0xa86a4,d);
+        cpu.r[21]=player;
+        assert(result(SITE_LASER_HITS,1u<<16)==1u<<16);
+        cpu.r[21]=6;
+        assert(result(SITE_CONTINUOUS_COST,1)==1);
+    }
+    g_legacy_60=true;
+    cpu.r[19]=cpu.r[21]=cpu.r[31]=0;
+}
+
 int main(void) {
     word(0xa49e8,0x80100000);
     g_ram[0xa4612]=1;
@@ -137,6 +179,7 @@ int main(void) {
     simulate(2);
     simulate(0);
     encounters();
+    laser();
     word(0xa49c4,9);
     word(0xa86a4,3);
     assert(result(SITE_ACID,9)==0);
@@ -148,9 +191,9 @@ int main(void) {
     assert(result(SITE_FLAME_ACTIVE,1)==1);
     g_ram[0x120034]=1;
     assert(!result(SITE_FLAME_ACTIVE,1) && result(SITE_FLAME_BUSY,0)==1);
-    assert(result(SITE_FLAME_COST,1)==1);
+    assert(result(SITE_CONTINUOUS_COST,1)==1);
     word(0xbdc18,0);
-    assert(result(SITE_FLAME_COST,1)==0);
+    assert(result(SITE_CONTINUOUS_COST,1)==0);
     assert(result(SITE_FLAME_ACTIVE,1)==1 && !result(SITE_FLAME_BUSY,0));
     word(0xbdc18,1);
     word(0xa49c4,10);

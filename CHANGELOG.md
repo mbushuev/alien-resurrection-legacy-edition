@@ -2,6 +2,8 @@
 
 ## Development build, Stage 3
 
+- Fix doubled laser energy use at 60 FPS. Apply hit checks on the same ticks as ammo and keep beam rendering smooth.
+- Test consumption with each weapon model loaded and compare with DuckStation.
 - Restore both scripted facehugger launches and adjust steering and running sound timing.
 - Correct the warrior and soldier pursuit stride and a player snag while sliding along walls.
 - Add a direct DuckStation comparison, checks for 50 lift panels and a three-mode depth replay.

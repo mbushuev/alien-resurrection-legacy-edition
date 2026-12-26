@@ -2,7 +2,8 @@
 
 All game inputs go to the hidden test window. The game's RAM is exported
 by DuckStation. Write the two New Game section fields, then read the live
-clock and actor pool. Only the lift fixtures reposition the player.
+clock and actor pool. Only lift fixtures reposition the player. Weapon
+routes supply a magazine and reserve once before firing.
 """
 import argparse
 import ctypes as C
@@ -15,6 +16,7 @@ import time
 from capture_duck import window, owner, user, W
 from check_motion import require
 from check_occlusion import place, POSES
+from weapon_routes import GUN_ROUTES, LOADOUT, pulses, supply
 
 
 def run(root, cue, out, routes):
@@ -29,8 +31,9 @@ def run(root, cue, out, routes):
                     "PGXPCulling = true\nPGXPTextureCorrection = true")
            .replace("PGXPEnable = false", "PGXPEnable = true")
            .replace("ResolutionScale = 1", "ResolutionScale = 4")
-           .replace("[Pad1]", "[Pad1]\nR2 = Keyboard/T")
+           .replace("[Pad1]", "[Pad1]\nL1 = Keyboard/U\nR2 = Keyboard/T")
            .replace("[Hotkeys]", "[Hotkeys]\nSaveGameState1 = Keyboard/Q\nLoadGameState1 = Keyboard/E"))
+    require("R1 = Keyboard/R" in cfg, "Unexpected trigger key")
     out.mkdir()
     with (root/"settings.ini").open("x") as f:
         f.write(cfg)
@@ -98,8 +101,13 @@ def run(root, cue, out, routes):
 
     def play(label):
         lift = label in ("lift", "walls")
-        lv, sec = (3, 2) if lift else tuple(map(int, label))
-        dest = sec*256 + lv
+        weapon = label in GUN_ROUTES
+        if weapon:
+            slot = int(label[-1])
+            dest, at = LOADOUT[slot]
+        else:
+            lv, sec = (3, 2) if lift else tuple(map(int, label))
+            dest = sec*256 + lv
         require(u16(0xa4612) == 30, "No menu")
         key("X", True)
         wait(lambda: ram[0xa4612] == 1, 3)
@@ -110,7 +118,13 @@ def run(root, cue, out, routes):
         wait(lambda: u16(0xa4612) == dest and (u32(0xa49e8) & 0x1fffff) == 0x10d4d8
              and 0 < elapsed() < 100, 30)
         points = []
-        if lift:
+        supplied = False
+        if weapon:
+            schedule = [(at+50, "U", 6)] if slot not in (0, 5) else []
+            schedule += [(at+370+t, "R", length) for t, length in pulses(label == "tap6")]
+            shots = []
+            limit = at+1150
+        elif lift:
             points = list(range(7 if label == "lift" else len(POSES)))
             shots = [569+i*70 for i in points]
             schedule = [(339, "X", 6)]
@@ -132,12 +146,18 @@ def run(root, cue, out, routes):
                 tick = elapsed()
                 ob = u32(0xa49e8) & 0x1fffff
                 require(0x10000 <= ob <= 0x1ffe00 and u16(0xa4612) == dest, "Lost player or section")
-                if tick >= limit or (tick > 1100 and not u16(ob+328)):
+                # The L06S07 grenade route can kill the shooter before
+                # tick 1100 and stop the level clock.
+                if tick >= limit or (tick > (at+370 if weapon else 1100) and not u16(ob+328)):
                     break
                 if tick == last:
                     time.sleep(.0006)
                     continue
                 last = tick
+                if weapon and not supplied and tick >= at:
+                    require((u32(0xa49f0) & 0x1fffff) == 0x11bcb8, "Unexpected inventory")
+                    supply(ram, slot)
+                    supplied = True
                 if points and tick >= 529+70*points[0]:
                     for a, v, w in place(points.pop(0)):
                         struct.pack_into("<I" if w == 4 else "<H", ram, a, v)
@@ -149,7 +169,14 @@ def run(root, cue, out, routes):
                     shots.pop(0)
                     key("shot", True)
                     key("shot", False)
-                sample(f, tick, ob)
+                if weapon:
+                    weapon_id = ram[ob+368]
+                    base = 0x11bcc4 + 2*slot
+                    state = u32(0xa49ec) & 0x1fffff
+                    print("[I arms ]", tick, weapon_id, u16(base), u16(base+16),
+                          ram[state+54], ram[state+55], u32(0xbdc18), u32(0xa86a4), file=f)
+                else:
+                    sample(f, tick, ob)
                 time.sleep(.0006)
             else:
                 raise RuntimeError("Lost window or clock stalled")
@@ -208,7 +235,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("portable", "cue", "out"):
         parser.add_argument(name, type=Path)
-    parser.add_argument("routes", nargs="+", choices=("84", "79", "78", "74", "lift", "walls"))
+    parser.add_argument("routes", nargs="+", choices=("84", "79", "78", "74", "lift", "walls", *GUN_ROUTES))
     args = parser.parse_args()
     require(len(set(args.routes)) == len(args.routes), "Repeated route")
     run(args.portable.resolve(strict=True), args.cue.resolve(strict=True), args.out, args.routes)
