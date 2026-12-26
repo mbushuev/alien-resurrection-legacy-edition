@@ -13,6 +13,10 @@ static SDL_GPUTexture *upload(const uint16_t *src, int w, int h) {
 }
 static void release(SDL_GPUTexture *image) { assert(image); released++; }
 
+static SDL_GPUTexture *get(uint16_t page, uint16_t clut, uint32_t rect) {
+    return texcache_get(ram, page, clut, rect, true);
+}
+
 int main(void) {
     texcache_init(1, upload, release);
     ram[0] = 0x3210;
@@ -20,22 +24,22 @@ int main(void) {
     ram[1026] = 0x345;
     ram[1027] = 0xabcd;
     uint32_t rect = 3 << 16;
-    SDL_GPUTexture *a = texcache_get(ram,0,64,rect);
+    SDL_GPUTexture *a = get(0,64,rect);
     assert(a && width == 4 && height == 1 && !memcmp(decoded,ram+1024,8));
     texcache_write(0,0,1,1,false);
-    assert(texcache_get(ram,0,64,rect) == a); /* unchanged content */
+    assert(get(0,64,rect) == a); /* unchanged content */
     ram[1025] = 0x1111;
     texcache_write(1,1,1,1,false);
-    assert(texcache_get(ram,0,64,rect) != a && decoded[1] == 0x1111);
+    assert(get(0,64,rect) != a && decoded[1] == 0x1111);
     texcache_write(0,0,1,1,true);
-    assert(!texcache_get(ram,0,64,rect));
+    assert(!get(0,64,rect));
     texcache_copy(0,0,1,1,64,0);
-    assert(!texcache_get(ram,1,64,rect));
+    assert(!get(1,64,rect));
     ram[0] = 0x0201;
     texcache_write(0,0,1,1,false);
-    assert(texcache_get(ram,128,64,1<<16) && decoded[0] == 0x1111 && decoded[1] == 0x345);
-    assert(texcache_get(ram,256,0,0) && decoded[0] == ram[0]);
-    assert(!texcache_get(ram,271,0,255<<16));
+    assert(get(128,64,1<<16) && decoded[0] == 0x1111 && decoded[1] == 0x345);
+    assert(get(256,0,0) && decoded[0] == ram[0]);
+    assert(!get(271,0,255<<16));
     CacheStats stats = texcache_shutdown();
     assert(stats.hits == 1 && stats.fallback == 3 && uploaded == released);
     for (int scale = 2; scale <= 4; scale *= 2) {
@@ -43,11 +47,11 @@ int main(void) {
         memset(ram,0,sizeof ram);
         ram[0] = ram[1] = ram[1024] = 0x8001;
         uint32_t tile = 0x02020000;
-        assert(texcache_get(ram,256,0,tile));
+        assert(get(256,0,tile));
         assert(width == 3*scale && height == width && decoded[0] == 0x8001);
         for (int i = 0; i < width*height; i++)
             assert(decoded[i] == 0 || decoded[i] == 0x8001);
-        assert(texcache_get(ram,256,0,tile));
+        assert(get(256,0,tile));
         stats = texcache_shutdown();
         assert(stats.magnified == 1 && stats.hits == 1 && uploaded == released);
     }
@@ -59,7 +63,7 @@ int main(void) {
         for (unsigned i = 0; i < 900; i++) {
             uint32_t uv = (i%30)*8 + ((i/30)*8 << 8);
             uint32_t box = uv | ((uv + 0x0707u) << 16);
-            SDL_GPUTexture *image = texcache_get(ram, 256, 0, box);
+            SDL_GPUTexture *image = get(256, 0, box);
             assert(image && width == 32 && height == 32);
             if (!pass) images[i] = image;
             else assert(image == images[i]);
@@ -70,19 +74,80 @@ int main(void) {
     /* Invalidate just one region sharing a version tile with others. */
     ram[0] ^= 1;
     texcache_write(0,0,1,1,false);
-    assert(texcache_get(ram,256,0,0x07070000u) != images[0]);
-    assert(texcache_get(ram,256,0,0x070f0008u) == images[1]);
+    assert(get(256,0,0x07070000u) != images[0]);
+    assert(get(256,0,0x070f0008u) == images[1]);
     /* Force slot eviction and reuse. Every handle must be released once. */
     for (unsigned i = 0; i < 3000; i++)
-        assert(texcache_get(ram,256,0,i | (i << 16)));
+        assert(get(256,0,i | (i << 16)));
     stats = texcache_shutdown();
     assert(stats.evictions && stats.peak <= 64u*1024*1024 && uploaded == released);
 
     /* Large regions should still obey the byte cap before slots run out. */
     texcache_init(4,upload,release);
     for (unsigned i = 0; i < 12; i++)
-        assert(texcache_get(ram,256+i,0,0xffff0000u));
+        assert(get(256+i,0,0xffff0000u));
     stats = texcache_shutdown();
     assert(stats.evictions && stats.peak <= 64u*1024*1024 && uploaded == released);
+
+    /* An initial burst should drain on demand, even if a draw initially
+     * used the VRAM shader. Blend mode, unused CLUT bits and direct-colour
+     * CLUT values do not change decoded pixels. */
+    texcache_init(4, upload, release);
+    texcache_frame(true);
+    a = get(256, 0, 0);
+    assert(a && get(256 | 96, 123, 0) == a);
+    for (unsigned i = 1; i < 56; i++)
+        assert(texcache_get(ram, 256, 0, i | (i << 16), false));
+    assert(!texcache_get(ram, 256, 0, 0x00380038u, false));
+    for (unsigned i = 56; i < 64; i++)
+        assert(get(256, 0, i | (i << 16)));
+    assert(!get(256, 0, 0x00400040u));
+    assert(get(256, 0, 0) == a);
+    ram[0] = 0x4321;
+    texcache_write(0,0,1,1,false);
+    assert(!get(256, 0, 0)); /* no stale pixels */
+    assert(texcache_stats().deferred == 3 && texcache_stats().uploads == 64);
+    texcache_frame(true);
+    assert(get(256, 0, 0) != a && decoded[0] == 0x4321);
+    assert(get(256, 0, 0x00400040u));
+    assert(!get(256, 0, 0xffff0000u)); /* pixel budget */
+    texcache_frame(true);
+    assert(get(256, 0, 0xffff0000u)); /* oversized first */
+    texcache_frame(false);
+    assert(get(257, 0, 0xffff0000u));
+    a = get(0, 64, 0);
+    assert(a && get(32, 0x8040, 0) == a);
+    stats = texcache_shutdown();
+    assert(stats.deferred == 4 && uploaded == released);
+
+    /* Adversarial scans over both limits. With 2049 keys, unprotected
+     * LRU evicts all 2048 entries on every subsequent pass. */
+    texcache_init(1, upload, release);
+    for (unsigned i = 0; i < 2048; i++)
+        assert(get(256, 0, i | (i << 16)));
+    for (int pass = 0; pass < 3; pass++) {
+        texcache_frame(true);
+        assert(!get(256, 0, 0x08000800u));
+        for (unsigned i = 0; i < 2048; i++)
+            assert(get(256, 0, i | (i << 16)));
+    }
+    assert(texcache_stats().uploads == 2048 && !texcache_stats().evictions);
+    texcache_frame(true);
+    a = get(256, 0, 0);
+    texcache_frame(true);
+    assert(get(256, 0, 0x08000800u));
+    assert(get(256, 0, 0) == a);
+    stats = texcache_shutdown();
+    assert(stats.evictions == 1 && stats.deferred == 3 && uploaded == released);
+
+    texcache_init(4, upload, release);
+    for (int i = 0; i < 10; i++)
+        assert(get(256+i, 0, 0xffff0000u));
+    texcache_frame(true);
+    assert(!get(266, 0, 0xffff0000u));
+    texcache_frame(true);
+    assert(get(266, 0, 0xffff0000u));
+    stats = texcache_shutdown();
+    assert(stats.evictions == 1 && stats.deferred == 1 && uploaded == released);
     return 0;
 }

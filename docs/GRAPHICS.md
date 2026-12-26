@@ -34,6 +34,13 @@ For more detail at a distance, try this command from the Windows package.
 | Surface cache | `--texture-cache --mipmaps --anisotropy off/2/4/8/16` | Filtering activates the cache. Anisotropy enables mipmaps. |
 | Backend | `--gpu-driver vulkan` or `--gpu-driver direct3d12` | Windows. Check the log for actual sample count and device. |
 
+In USA Legacy 60 Hz gameplay the renderer spreads bursts of new
+textures over multiple refreshes. The weapon and large surfaces have
+priority. Until a region is ready the renderer samples the original
+VRAM, so fine filtering may appear a few frames later. The cache keeps
+active regions within the same 64 MiB payload limit. See the
+[section tests](research/2026-12-26-streaming.md).
+
 Choose a single value wherever slashes separate alternatives. F2 exposes the
 same graphics options during play. Changes requiring new render targets,
 samplers or shader settings are marked for next start. The discrete mode

@@ -42,7 +42,7 @@ void render_shutdown(void);
 /* Draw the current display area to the window (or offscreen target). */
 void render_present(void);
 typedef struct RenderPerf {
-    unsigned passes, draws, uploads, evictions, cache_kb;
+    unsigned passes, draws, uploads, evictions, cache_kb, deferred;
 } RenderPerf;
 RenderPerf render_perf(void);
 /* Read back the last presented display image as RGB24 (caller frees). */

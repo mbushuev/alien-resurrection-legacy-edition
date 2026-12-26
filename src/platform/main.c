@@ -566,12 +566,12 @@ static void trace_perf(uint64_t before) {
     uint64_t after = SDL_GetTicksNS();
     RenderPerf stats = render_perf();
     if (g_frame_end_ns) {
-        LOGI("perf", "%ld %llu %llu %llu %u %u %u %u %u %u %u",
+        LOGI("perf", "%ld %llu %llu %llu %u %u %u %u %u %u %u %u",
              g_frame, (unsigned long long)((before - g_frame_end_ns) / 1000),
              (unsigned long long)((after - before) / 1000),
              (unsigned long long)g_gpu_flip_counter, stats.passes, stats.draws,
              stats.uploads, stats.evictions, stats.cache_kb,
-             g_region == REGION_USA ? mem_r8(0xa488a) : 0, g_cycle_scale);
+             g_region == REGION_USA ? mem_r8(0xa488a) : 0, g_cycle_scale, stats.deferred);
     }
     if (opt.headless) g_frame_end_ns = after;
 }

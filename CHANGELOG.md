@@ -2,6 +2,8 @@
 
 ## v0.1.0-dev — Legacy performance
 
+- Spread first-use texture uploads over multiple refreshes across USA Legacy gameplay. Prioritize visible foreground surfaces and skip draws outside the scissor.
+- Protect active textures when a scene exceeds the cache limits. Add campaign section replay tests.
 - Prevent repeated MMPX texture uploads during the first level explosion by indexing more small regions within the same 64 MiB payload limit.
 - Skip redundant polling between scheduler events in USA Legacy 60 FPS gameplay.
 - Refill the sound queue for three refreshes after a USA Legacy quick load.

@@ -125,7 +125,9 @@ Vulkan to compare unpaced costs on the same machine and inputs. The
 `perf` fields are refresh, host work and presentation time in
 microseconds, cumulative flips, VRAM render passes, queued draws,
 texture uploads, evictions, resident KiB, USA flash intensity and CPU
-cycle scale. The resident estimate excludes driver overhead. Host work
+cycle scale, followed by deferred texture requests. A request counts
+per primitive, so several can refer to one region. The resident
+estimate excludes driver overhead. Host work
 includes emulation and command recording. Presentation includes submission
 and any fence waits. Neither column is a hardware GPU timestamp.
 Headless presentation excludes the window scaler and VSync.

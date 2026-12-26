@@ -25,6 +25,7 @@
 #include <stdlib.h>
 
 #include "../hw/gpu.h"
+#include "../runtime/legacy.h"
 #include "../runtime/pgxp.h"
 #include "../runtime/psx.h"
 #include "../runtime/widescreen.h"
@@ -284,7 +285,8 @@ static SDL_GPUTexture *make_texture(int w, int h, SDL_GPUTextureUsageFlags usage
 RenderPerf render_perf(void) {
     CacheStats current = texcache_stats();
     RenderPerf stats = {H.passes, H.draw_count, current.uploads - H.previous.uploads,
-                        current.evictions - H.previous.evictions, current.bytes / 1024};
+                        current.evictions - H.previous.evictions, current.bytes / 1024,
+                        current.deferred - H.previous.deferred};
     H.previous = current;
     H.passes = H.draw_count = 0;
     return stats;
@@ -599,10 +601,14 @@ static void emit(const HwVertex *v, int n, uint32_t flags, uint16_t tpage,
     if (y1 < s->area_y1) y1 = s->area_y1;
     if (x2 > s->area_x2) x2 = s->area_x2;
     if (y2 > s->area_y2) y2 = s->area_y2;
+    if (x1 > x2 || y1 > y2) return; /* outside the draw scissor */
     SDL_GPUTexture *cached = NULL;
     if ((flags & PRIM_TEXTURED) && (flags & (PRIM_WORLD | PRIM_WEAPON)) &&
-        layer != LAYER_UI_2D && !s->tw_mask_x && !s->tw_mask_y)
-        cached = texcache_get(g_vram, tpage, (uint16_t)v->info[1], v->info[3]);
+        layer != LAYER_UI_2D && !s->tw_mask_x && !s->tw_mask_y) {
+        int w = x2 - x1 + 1, h = y2 - y1 + 1;
+        bool prominent = (flags & PRIM_WEAPON) || w >= 64 || h >= 64 || w*h >= 1024;
+        cached = texcache_get(g_vram, tpage, (uint16_t)v->info[1], v->info[3], prominent);
+    }
     uint32_t first = H.nverts;
     memcpy(&H.verts[H.nverts], v, sizeof(HwVertex) * (size_t)n);
     if (cached) {
@@ -1236,6 +1242,10 @@ int render_add_image(const void *rgba, int w, int h, int pitch) {
     return H.nimages++;
 }
 
+static void hw_end_frame(void) {
+    texcache_frame(g_legacy_60 && legacy_gameplay());
+}
+
 const GpuBackend g_gpu_hw = {
     .name = "hardware",
     .triangle = hw_triangle,
@@ -1245,7 +1255,7 @@ const GpuBackend g_gpu_hw = {
     .vram_write = hw_vram_write,
     .vram_copy = hw_vram_copy,
     .vram_sync = hw_vram_sync,
-    .end_frame = NULL,
+    .end_frame = hw_end_frame,
     .vram_reload = hw_vram_reload,
     .image_quad = hw_image_quad,
 };
@@ -1664,8 +1674,8 @@ void render_shutdown(void) {
             H.layers[LAYER_UI_2D], H.layers[LAYER_FMV], g_camera.view_valid, g_camera.h, g_camera.aspect);
     CacheStats stats = texcache_shutdown();
     if (stats.uploads || stats.fallback)
-        LOGI("render", "Cache hits=%u uploads=%u bypass=%u MMPX=%u evictions=%u peak_bytes=%u",
-            stats.hits, stats.uploads, stats.fallback, stats.magnified, stats.evictions, stats.peak);
+        LOGI("render", "Cache hits=%u uploads=%u bypass=%u MMPX=%u evictions=%u peak_bytes=%u deferred=%u",
+            stats.hits, stats.uploads, stats.fallback, stats.magnified, stats.evictions, stats.peak, stats.deferred);
     SDL_DestroyGPUDevice(H.dev);
     H.dev = NULL;
 }

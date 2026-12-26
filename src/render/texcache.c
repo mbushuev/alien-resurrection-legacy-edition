@@ -12,11 +12,15 @@ typedef struct Entry {
     SDL_GPUTexture *texture;
     uint64_t version, used;
     unsigned bytes;
-    struct Entry *next;
+    struct Entry *next, *older, *newer;
 } Entry;
 
 static struct {
     Entry entry[SLOTS], *buckets[BUCKETS];
+    Entry *available, *oldest, *newest;
+    uint64_t previous, start;
+    unsigned uploads, pixels;
+    bool paced;
     uint64_t clock, version[32][64]; /* 16 by 16 word tiles */
     unsigned char dirty[512][WIDTH];
     CacheStats stats;
@@ -30,6 +34,17 @@ void texcache_init(int scale, CacheUpload upload, CacheRelease release) {
     cache.scale = scale;
     cache.upload = upload;
     cache.release = release;
+    for (int i = 0; i < SLOTS; i++) {
+        cache.entry[i].next = cache.available;
+        cache.available = &cache.entry[i];
+    }
+}
+
+void texcache_frame(bool pace) {
+    cache.previous = cache.start;
+    cache.start = cache.clock;
+    cache.paced = pace;
+    cache.uploads = cache.pixels = 0;
 }
 
 CacheStats texcache_stats(void) { return cache.stats; }
@@ -154,32 +169,63 @@ static Entry **bucket(uint16_t page, uint16_t clut, uint32_t rect) {
     return &cache.buckets[(hash ^ (hash >> 16)) & (BUCKETS - 1)];
 }
 
+/* Keep the eviction order separately from the lookup chains. A burst
+ * of new regions must not scan the full cache once per allocation. */
+static void unlink_entry(Entry *e) {
+    if (e->newer) e->newer->older = e->older;
+    else cache.newest = e->older;
+    if (e->older) e->older->newer = e->newer;
+    else cache.oldest = e->newer;
+}
+
+static void touch(Entry *e) {
+    e->used = ++cache.clock;
+    if (e == cache.newest) return;
+    if (e->newer) unlink_entry(e);
+    e->older = cache.newest;
+    e->newer = NULL;
+    if (cache.newest) cache.newest->newer = e;
+    else cache.oldest = e;
+    cache.newest = e;
+}
+
 static void discard(Entry *e) {
     Entry **p = bucket(e->key.tpage, e->key.clut, e->key.uv_rect);
     while (*p != e) p = &(*p)->next;
     *p = e->next;
+    unlink_entry(e);
     cache.stats.bytes -= e->bytes;
     cache.release(e->texture);
-    *e = (Entry){0};
+    *e = (Entry){.next = cache.available};
+    cache.available = e;
 }
 
-static Entry *reserve(unsigned bytes) {
-    Entry *empty = NULL;
-    for (;;) {
-        Entry *oldest = NULL;
-        for (int i = 0; i < SLOTS; i++) {
-            Entry *e = cache.entry+i;
-            if (!e->texture) empty = e;
-            else if (!oldest || e->used < oldest->used) oldest = e;
-        }
-        if (empty && cache.stats.bytes + bytes <= BUDGET) return empty;
-        if (!oldest) return NULL;
+static bool make_room(unsigned bytes) {
+    while (!cache.available || cache.stats.bytes + bytes > BUDGET) {
+        Entry *e = cache.oldest;
+        /* Replacing a region still in the current or preceding frame
+         * causes a cyclic scan larger than the cache to miss forever. */
+        if (!e || (cache.paced && e->used > cache.previous)) return false;
         cache.stats.evictions++;
-        discard(oldest);
+        discard(e);
     }
+    return true;
 }
 
-SDL_GPUTexture *texcache_get(const uint16_t *vram, uint16_t page, uint16_t clut, uint32_t rect) {
+/* Limit both the number of GPU objects and CPU magnification work.
+ * One large region can always make progress. No queued copies of VRAM:
+ * retry on demand from the current data, including any palette edits. */
+static bool saturated(unsigned pixels, bool prominent) {
+    if (!cache.paced || !cache.uploads) return false;
+    /* Leave part of each allowance for foreground geometry drawn late
+     * in the ordering table, especially doors filling the screen. */
+    unsigned limit = prominent ? 64 : 56;
+    unsigned area = (prominent ? 512u : 384u) * 1024u;
+    return cache.uploads >= limit || cache.pixels + pixels > area;
+}
+
+SDL_GPUTexture *texcache_get(const uint16_t *vram, uint16_t page, uint16_t clut,
+                              uint32_t rect, bool prominent) {
     if (!cache.upload) return NULL;
     int u = rect & 255, v = (rect >> 8) & 255;
     int w = (int)((rect >> 16) & 255) - u + 1, h = (int)(rect >> 24) - v + 1;
@@ -188,6 +234,10 @@ SDL_GPUTexture *texcache_get(const uint16_t *vram, uint16_t page, uint16_t clut,
     int words = base + ((u+w-1) >> shift) + 1 - x;
     int cx = (clut & 63)*16, cy = (clut >> 6) & 511, colors = fmt == 0 ? 16 : fmt == 1 ? 256 : 0;
     if (w <= 0 || h <= 0 || x+words > WIDTH || cx+colors > WIDTH) goto miss;
+    /* Blending belongs to the draw. A direct-colour page has no CLUT. */
+    page &= 0x19fu;
+    clut = colors ? clut & 0x7fffu : 0;
+    unsigned area = (unsigned)(w*h*cache.scale*cache.scale);
     uint64_t stamp = version(x,y,words,h);
     uint64_t pal = colors ? version(cx,cy,colors,1) : 0;
     if (pal > stamp) stamp = pal;
@@ -200,6 +250,7 @@ SDL_GPUTexture *texcache_get(const uint16_t *vram, uint16_t page, uint16_t clut,
             break;
         }
     }
+    if (!match && saturated(area, prominent)) goto defer;
     if (!readable(x,y,words,h) || (colors && !readable(cx,cy,colors,1))) goto miss;
     uint16_t *pixels = malloc((size_t)(w*h)*sizeof *pixels);
     if (!pixels) goto miss;
@@ -219,7 +270,18 @@ SDL_GPUTexture *texcache_get(const uint16_t *vram, uint16_t page, uint16_t clut,
         match->version = stamp;
         goto reuse;
     }
+    if (saturated(area, prominent)) {
+        free(pixels);
+        goto defer;
+    }
     if (match) discard(match);
+    unsigned bytes = area * 6; /* level zero plus mip chain */
+    if (!make_room(bytes)) {
+        free(pixels);
+        goto defer;
+    }
+    cache.uploads++;
+    cache.pixels += area;
     for (int scale = 1; scale < cache.scale; scale *= 2) {
         uint16_t *up = malloc((size_t)(w*h*4)*sizeof *up);
         if (!up) { free(pixels); goto miss; }
@@ -229,12 +291,14 @@ SDL_GPUTexture *texcache_get(const uint16_t *vram, uint16_t page, uint16_t clut,
         w *= 2;
         h *= 2;
     }
-    unsigned bytes = (unsigned)(w*h)*6; /* level zero plus mip chain */
-    match = reserve(bytes);
-    SDL_GPUTexture *texture = match ? cache.upload(pixels,w,h) : NULL;
+    SDL_GPUTexture *texture = cache.upload(pixels,w,h);
     free(pixels);
     if (!texture) goto miss;
-    *match = (Entry){{page,clut,rect,hash},texture,stamp,++cache.clock,bytes,*head};
+    match = cache.available;
+    cache.available = match->next;
+    *match = (Entry){.key = {page,clut,rect,hash}, .texture = texture, .version = stamp,
+                     .bytes = bytes, .next = *head};
+    touch(match);
     *head = match;
     cache.stats.bytes += bytes;
     if (cache.stats.bytes > cache.stats.peak) cache.stats.peak = cache.stats.bytes;
@@ -242,9 +306,11 @@ SDL_GPUTexture *texcache_get(const uint16_t *vram, uint16_t page, uint16_t clut,
     if (cache.scale > 1) cache.stats.magnified++;
     return texture;
 reuse:
-    match->used = ++cache.clock;
+    touch(match);
     cache.stats.hits++;
     return match->texture;
+defer:
+    cache.stats.deferred++;
 miss:
     cache.stats.fallback++;
     return NULL;
