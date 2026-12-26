@@ -81,6 +81,8 @@ static struct {
     RenderConfig cfg;
     int S;
     unsigned layers[LAYER_FMV + 1];
+    unsigned passes, draw_count;
+    CacheStats previous;
     SDL_GPUTexture *msaa, *depth;
     SDL_GPUSampleCount samples;
     int tmp_w, tmp_h;
@@ -279,9 +281,19 @@ static SDL_GPUTexture *make_texture(int w, int h, SDL_GPUTextureUsageFlags usage
     return t;
 }
 
+RenderPerf render_perf(void) {
+    CacheStats current = texcache_stats();
+    RenderPerf stats = {H.passes, H.draw_count, current.uploads - H.previous.uploads,
+                        current.evictions - H.previous.evictions, current.bytes / 1024};
+    H.previous = current;
+    H.passes = H.draw_count = 0;
+    return stats;
+}
+
 /* Keep the multisample surface between passes. Every reader (including
  * VRAM self-copies) uses its resolved single-sample counterpart. */
 static SDL_GPUColorTargetInfo vram_target(void) {
+    H.passes++;
     return (SDL_GPUColorTargetInfo){
         .texture = H.msaa ? H.msaa : H.vram, .load_op = SDL_GPU_LOADOP_LOAD,
         .resolve_texture = H.msaa ? H.vram : NULL,
@@ -387,6 +399,7 @@ static void flush_draws(void) {
         return;
     }
     ensure_cmd();
+    H.draw_count += H.ndraws;
     /* upload vertices */
     uint32_t bytes = H.nverts * (uint32_t)sizeof(HwVertex), at;
     bool cycle;

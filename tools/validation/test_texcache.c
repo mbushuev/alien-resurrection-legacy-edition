@@ -51,5 +51,38 @@ int main(void) {
         stats = texcache_shutdown();
         assert(stats.magnified == 1 && stats.hits == 1 && uploaded == released);
     }
+    /* The L01S02 explosion cycles through more than 512 small regions.
+     * Each one should be uploaded just once, even with 4x magnification. */
+    texcache_init(4, upload, release);
+    SDL_GPUTexture *images[900];
+    for (int pass = 0; pass < 3; pass++) {
+        for (unsigned i = 0; i < 900; i++) {
+            uint32_t uv = (i%30)*8 + ((i/30)*8 << 8);
+            uint32_t box = uv | ((uv + 0x0707u) << 16);
+            SDL_GPUTexture *image = texcache_get(ram, 256, 0, box);
+            assert(image && width == 32 && height == 32);
+            if (!pass) images[i] = image;
+            else assert(image == images[i]);
+        }
+    }
+    stats = texcache_stats();
+    assert(stats.uploads == 900 && stats.hits == 1800 && !stats.evictions);
+    /* Invalidate just one region sharing a version tile with others. */
+    ram[0] ^= 1;
+    texcache_write(0,0,1,1,false);
+    assert(texcache_get(ram,256,0,0x07070000u) != images[0]);
+    assert(texcache_get(ram,256,0,0x070f0008u) == images[1]);
+    /* Force slot eviction and reuse. Every handle must be released once. */
+    for (unsigned i = 0; i < 3000; i++)
+        assert(texcache_get(ram,256,0,i | (i << 16)));
+    stats = texcache_shutdown();
+    assert(stats.evictions && stats.peak <= 64u*1024*1024 && uploaded == released);
+
+    /* Large regions should still obey the byte cap before slots run out. */
+    texcache_init(4,upload,release);
+    for (unsigned i = 0; i < 12; i++)
+        assert(texcache_get(ram,256+i,0,0xffff0000u));
+    stats = texcache_shutdown();
+    assert(stats.evictions && stats.peak <= 64u*1024*1024 && uploaded == released);
     return 0;
 }

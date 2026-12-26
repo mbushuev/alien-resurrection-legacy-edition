@@ -13,6 +13,7 @@
 #include "psx.h"
 #include "savestate.h"
 #include "pgxp.h"
+#include "legacy.h"
 
 /* When true, jal/jalr targets that have recompiled code are executed
  * natively; when false everything is interpreted (verification). */
@@ -45,6 +46,27 @@ static inline void retire_load(CPU *c, const PendingLoad *load) {
     c->r[load->reg] = load->val;
     if (g_pgxp)
         pgxp_commit((unsigned)load->reg, load->shadow);
+}
+
+/* USA gameplay waits for the VBlank handler to clear gp+0x170.
+ * After a taken back edge, sixteen passes of the same lw/nop/beq/nop
+ * loop return to the same load, with identical registers, load delay,
+ * PGXP shadow and 64-instruction phase. Skip only batches strictly
+ * before the next event. The event batch still runs instruction by
+ * instruction, even when the interrupt falls in a delay slot. */
+static void idle_frame_wait(CPU *c) {
+    if (!g_legacy_active || !g_legacy_60 || g_region != REGION_USA ||
+        g_cycle_scale >= 32 || !g_cycle_scale || g_verify_count ||
+        c->r[2] != 1 || c->r[3] != 1 || (c->r[28] & 0x1fffffffu) != 0xa4574 ||
+        mem_r32(0xa46e4) != 1 || mem_r32(0x30e74) != 0x8f820170 ||
+        mem_r32(0x30e78) || mem_r32(0x30e7c) != 0x1043fffd || mem_r32(0x30e80))
+        return;
+    int64_t gap = c->next_event - c->cycles;
+    if (gap <= 0 || gap > PSX_NTSC_FRAME_CYCLES) return;
+    uint32_t cost = (64 * g_cycle_scale) >> 4;
+    uint32_t batches = (uint32_t)(gap - 1) / cost;
+    c->cycles += batches * cost;
+    g_steps += batches * 64;
 }
 
 void interp_run(CPU *c, uint32_t pc, uint32_t stop_ra) {
@@ -270,6 +292,8 @@ void interp_run(CPU *c, uint32_t pc, uint32_t stop_ra) {
                 next_pc = pc + 4;
                 if (g_interp_block_hook)
                     g_interp_block_hook(pc);
+                else if (unlikely((pc & 0x1fffffffu) == 0x30e74 && p == 0x30e80))
+                    idle_frame_wait(c);
                 continue;
             }
             pc = next_pc;

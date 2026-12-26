@@ -189,6 +189,8 @@ Options override `config.ini` for one run; most are for testing.
 | `--legacy-60` / `--original-rate` | USA gameplay target or original rate. Resets manual CPU speed. |
 | `--legacy-balance` / `--original-balance` | Enable or disable specific USA balance changes |
 | `--trace-game` | USA per-refresh timing, level and player diagnostics |
+| `--trace-perf` | Host work and presentation time in microseconds, flips and renderer counters. See [performance testing](LEGACY.md#performance-testing). |
+| `--trace-av` | Per-refresh flip count, mixed sample frames, queue depth and drops |
 | `--interpret` | run a recompiled build's game code through the interpreter |
 | `--headless --frames N --shot F:file.png` | run without a window, write screenshots (ignores `config.ini`) |
 | `--record F:N:STEP:PREFIX` | write N screenshots, one every STEP frames from frame F, as `PREFIX_0000.png`… |

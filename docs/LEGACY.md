@@ -112,3 +112,31 @@ raw logs private. `--trace-actors` includes `--trace-game` and adds per-slot
 character type, HP, position, velocity, push, animation rate, animation
 pointer, frame pair, blend phase, sequence index, pause and yaw.
 See the [enemy movement study](research/2026-12-26-motion.md).
+
+## Performance testing
+
+The FPS readout in a window counts game buffer flips per real second.
+Speed is the guest refresh rate as a percentage of the nominal NTSC
+rate. A 30 FPS menu at 100% speed is playing in real time. Headless
+`--show-fps` still reports flips per emulated second for timing tests.
+
+Use `--trace-perf --trace-game --trace-actors --trace-av` with headless
+Vulkan to compare unpaced costs on the same machine and inputs. The
+`perf` fields are refresh, host work and presentation time in
+microseconds, cumulative flips, VRAM render passes, queued draws,
+texture uploads, evictions, resident KiB, USA flash intensity and CPU
+cycle scale. The resident estimate excludes driver overhead. Host work
+includes emulation and command recording. Presentation includes submission
+and any fence waits. Neither column is a hardware GPU timestamp.
+Headless presentation excludes the window scaler and VSync.
+
+For two matching logs and a half-open refresh interval use
+
+```sh
+python -B tools/validation/compare_perf.py before/run.log after/run.log 19450 19700
+```
+
+This checks player, actor, inventory and audio traces before printing
+host costs. Avoid screenshots inside the measured interval because
+a readback waits on the GPU. Use a separate comparison for screenshots.
+See [first level stutter](research/2026-12-26-stalls.md).

@@ -1,5 +1,13 @@
 # Alien Resurrection: Legacy Edition changelog
 
+## v0.1.0-dev — Legacy performance
+
+- Prevent repeated MMPX texture uploads during the first level explosion by indexing more small regions within the same 64 MiB payload limit.
+- Skip redundant polling between scheduler events in USA Legacy 60 FPS gameplay.
+- Refill the sound queue for three refreshes after a USA Legacy quick load.
+- Measure window FPS and game speed against real time. Keep scripted FPS reports on the guest clock.
+- Add host and texture counters for repeatable stall investigations.
+
 ## v0.1.0-dev — USA enemy movement
 
 - Corrected pursuit speed and two scripted movement loops in Legacy 60 FPS.

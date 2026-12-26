@@ -23,6 +23,7 @@
 #include "../hw/gpu.h"
 #include "../render/render.h"
 #include "../runtime/camera.h"
+#include "../runtime/legacy.h"
 #include "../runtime/psx.h"
 #include "../runtime/memcard.h"
 #include "../runtime/pgxp.h"
@@ -71,7 +72,7 @@ static struct {
     float aspect;
     bool no_vsync;
     bool show_fps;
-    bool trace_av, trace_game, trace_actors;
+    bool trace_av, trace_game, trace_actors, trace_perf;
     bool no_pgxp;
     const char *save_dir;
     const char *import_card;
@@ -85,6 +86,7 @@ static struct {
 static SDL_Window *g_win;
 static bool g_gpu_ok;
 static SDL_AudioStream *g_audio;
+static bool g_refill_audio;
 static SDL_Gamepad *g_pad;
 static uint64_t g_next_frame_ns;
 static uint64_t g_frame_end_ns; /* when the last frame was presented and paced */
@@ -147,15 +149,21 @@ void platform_state_done(bool save, bool ok, const char *message) {
 }
 
 static float g_mouse_dx, g_mouse_dy;
-static uint64_t g_fps_flips;
+static uint64_t g_fps_flips, g_fps_ns;
 static long g_fps_frame;
 
 void platform_state_loaded(void) {
     /* sound queued from before the load, the pacing clock and mouse motion
      * belong to the old moment */
-    if (g_audio)
+    if (g_audio) {
+        /* After a quick load the normal 1% rate correction would need
+         * seconds to rebuild the queue. Let the first three refreshes
+         * fill it before playback while textures warm up. */
+        if (g_legacy_60 && legacy_gameplay() && !g_refill_audio)
+            g_refill_audio = SDL_PauseAudioStreamDevice(g_audio);
         SDL_ClearAudioStream(g_audio);
-    g_next_frame_ns = 0;
+    }
+    g_next_frame_ns = g_frame_end_ns = g_fps_ns = 0;
     g_mouse_dx = g_mouse_dy = 0;
     g_cam_mouse_x = g_cam_mouse_y = 0;
     /* Restoring a state can move either counter in either direction. */
@@ -458,6 +466,13 @@ static void audio_rate_control(void) {
         return;
     const float target = 44100.0f * 4.0f * 0.06f; /* ~60 ms */
     float queued = (float)SDL_GetAudioStreamQueued(g_audio);
+    if (g_refill_audio) {
+        if (queued >= 0 && queued < 44100 * 4 * 45 / 1000)
+            return;
+        g_refill_audio = false;
+        if (!SDL_ResumeAudioStreamDevice(g_audio))
+            LOGW("audio", "could not resume after restore: %s", SDL_GetError());
+    }
     float ratio = 1.0f + (queued - target) / target * 0.01f;
     if (ratio < 0.98f) ratio = 0.98f;
     if (ratio > 1.02f) ratio = 1.02f;
@@ -517,21 +532,48 @@ const char *platform_data_dir(void) {
 
 bool platform_should_quit(void) { return g_quit; }
 
-/* game frame rate = display buffer flips per second of emulated time */
+/* Keep the script log on the guest timebase for reproducible comparisons.
+ * In a window an overloaded machine must not report full speed. */
 static void fps_tick(void) {
-    if (g_frame - g_fps_frame < 60)
+    long frames = g_frame - g_fps_frame;
+    uint64_t now = opt.headless ? 0 : SDL_GetTicksNS();
+    if (!opt.headless && !g_fps_ns) {
+        g_fps_ns = now;
+        g_fps_flips = g_gpu_flip_counter;
+        g_fps_frame = g_frame;
         return;
-    double fps = (double)(g_gpu_flip_counter - g_fps_flips) * FRAME_HZ /
-                 (double)(g_frame - g_fps_frame);
+    }
+    if (opt.headless ? frames < 60 : now - g_fps_ns < 1000000000ull)
+        return;
+    double seconds = opt.headless ? frames / FRAME_HZ : (now - g_fps_ns) * 1e-9;
+    double fps = (double)(g_gpu_flip_counter - g_fps_flips) / seconds;
+    g_fps_ns = now;
     g_fps_flips = g_gpu_flip_counter;
     g_fps_frame = g_frame;
     if (opt.headless) {
         LOGI("fps", "frame %ld: game %.1f fps", g_frame, fps);
     } else {
-        char t[96];
-        snprintf(t, sizeof t, ARLE_TITLE " - %.0f fps", fps);
+        char t[128];
+        snprintf(t, sizeof t, ARLE_TITLE " - %.0f fps (%.0f%% speed)",
+                 fps, 100.0 * frames / (seconds * FRAME_HZ));
         SDL_SetWindowTitle(g_win, t);
     }
+}
+
+/* Microseconds on the host. Include fence waits in presentation.
+ * Never feed the readings back to the guest or pace a headless run. */
+static void trace_perf(uint64_t before) {
+    uint64_t after = SDL_GetTicksNS();
+    RenderPerf stats = render_perf();
+    if (g_frame_end_ns) {
+        LOGI("perf", "%ld %llu %llu %llu %u %u %u %u %u %u %u",
+             g_frame, (unsigned long long)((before - g_frame_end_ns) / 1000),
+             (unsigned long long)((after - before) / 1000),
+             (unsigned long long)g_gpu_flip_counter, stats.passes, stats.draws,
+             stats.uploads, stats.evictions, stats.cache_kb,
+             g_region == REGION_USA ? mem_r8(0xa488a) : 0, g_cycle_scale);
+    }
+    if (opt.headless) g_frame_end_ns = after;
 }
 
 /* ------------------------------------------------------------------ */
@@ -937,7 +979,7 @@ static void run_overlay(void) {
     if (result == OVERLAY_QUICK_SAVE || result == OVERLAY_QUICK_LOAD)
         quick_request(result == OVERLAY_QUICK_LOAD);
     LOGI("overlay", "resumed");
-    if (g_audio)
+    if (g_audio && !g_refill_audio)
         SDL_ResumeAudioStreamDevice(g_audio);
     if (was_captured && g_mouse_look) {
         g_mouse_captured = true;
@@ -951,7 +993,7 @@ static void run_overlay(void) {
         SDL_SetWindowSize(g_win, (int)((float)h * opt.aspect + 0.5f), h);
     }
     g_input_hold = true;
-    g_next_frame_ns = 0; /* no catching up on the paused time */
+    g_next_frame_ns = g_frame_end_ns = g_fps_ns = 0; /* no catching up on the paused time */
 }
 
 /* Observe the live USA object pool at VBlank. Read only the character
@@ -1062,8 +1104,10 @@ void platform_vblank(void) {
          * otherwise one command buffer collects every frame's draws and
          * uploads until the next screenshot, and memory grows without
          * bound (tens of GB on long runs) */
+        uint64_t before = opt.trace_perf ? SDL_GetTicksNS() : 0;
         if (g_gpu_ok)
             render_present();
+        if (opt.trace_perf) trace_perf(before);
         return;
     }
     script_tick();
@@ -1151,6 +1195,7 @@ void platform_vblank(void) {
     if (g_frame_end_ns)
         cpu_budget_host_time(work_end - g_frame_end_ns);
     render_present();
+    if (opt.trace_perf) trace_perf(work_end);
     audio_rate_control();
     /* pacing: a timer caps the frame rate (at the display refresh when it is
      * close to the PS1's, so vsync'd presentation never judders; otherwise
@@ -1238,6 +1283,7 @@ static void parse_args(int argc, char **argv) {
                    "  --legacy-balance, --original-balance  optional USA balance changes\n"
                    "  --trace-actors  add USA character movement and animation to --trace-game\n"
                    "  --trace-game    sample USA gameplay clocks and player state each refresh\n"
+                   "  --trace-perf    host work, presentation, draw and texture counters\n"
                    "  --trace-av      log refresh, flips, mixed, queued and dropped audio frames\n"
                    "  --trace-cd      log drive commands with guest vblank numbers\n"
                    "  --show-fps      show the game's frame rate in the window title\n"
@@ -1474,6 +1520,8 @@ static void parse_args(int argc, char **argv) {
             g_cfg.legacy_balance = !strcmp(a, "--legacy-balance");
         } else if (!strcmp(a, "--trace-actors")) {
             opt.trace_game = opt.trace_actors = true;
+        } else if (!strcmp(a, "--trace-perf")) {
+            opt.trace_perf = true;
         } else if (!strcmp(a, "--trace-game")) {
             opt.trace_game = true;
         } else if (!strcmp(a, "--trace-av")) {

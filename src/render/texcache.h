@@ -16,6 +16,7 @@ typedef struct CacheStats {
 } CacheStats;
 void texcache_init(int scale, CacheUpload upload, CacheRelease release);
 CacheStats texcache_shutdown(void);
+CacheStats texcache_stats(void);
 /* Non-wrapping VRAM rectangles. GPU-only writes disable the decoded path. */
 void texcache_write(int x, int y, int w, int h, bool gpu_only);
 void texcache_copy(int x, int y, int w, int h, int dx, int dy);

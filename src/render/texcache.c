@@ -4,16 +4,19 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum { SLOTS = 512, BUDGET = 64 * 1024 * 1024, WIDTH = 1024 };
-typedef struct {
+/* A single L01S02 encounter uses more than 512 small regions. Keep
+ * the payload cap independent of the number of resident keys. */
+enum { SLOTS = 2048, BUCKETS = 4096, BUDGET = 64 * 1024 * 1024, WIDTH = 1024 };
+typedef struct Entry {
     TextureKey key;
     SDL_GPUTexture *texture;
     uint64_t version, used;
     unsigned bytes;
+    struct Entry *next;
 } Entry;
 
 static struct {
-    Entry entry[SLOTS];
+    Entry entry[SLOTS], *buckets[BUCKETS];
     uint64_t clock, version[32][64]; /* 16 by 16 word tiles */
     unsigned char dirty[512][WIDTH];
     CacheStats stats;
@@ -28,6 +31,8 @@ void texcache_init(int scale, CacheUpload upload, CacheRelease release) {
     cache.upload = upload;
     cache.release = release;
 }
+
+CacheStats texcache_stats(void) { return cache.stats; }
 
 CacheStats texcache_shutdown(void) {
     for (int i = 0; i < SLOTS; i++)
@@ -141,6 +146,23 @@ static void magnify(const uint16_t *src, uint16_t *dst, int w, int h) {
     }
 }
 
+/* Index only the immutable address and rectangle. A write to texture
+ * or palette memory still requires a version and content check. */
+static Entry **bucket(uint16_t page, uint16_t clut, uint32_t rect) {
+    uint32_t key = ((uint32_t)page << 16) | clut;
+    uint32_t hash = (key * 0x9e3779b1u) ^ (rect * 0x85ebca6bu);
+    return &cache.buckets[(hash ^ (hash >> 16)) & (BUCKETS - 1)];
+}
+
+static void discard(Entry *e) {
+    Entry **p = bucket(e->key.tpage, e->key.clut, e->key.uv_rect);
+    while (*p != e) p = &(*p)->next;
+    *p = e->next;
+    cache.stats.bytes -= e->bytes;
+    cache.release(e->texture);
+    *e = (Entry){0};
+}
+
 static Entry *reserve(unsigned bytes) {
     Entry *empty = NULL;
     for (;;) {
@@ -153,9 +175,7 @@ static Entry *reserve(unsigned bytes) {
         if (empty && cache.stats.bytes + bytes <= BUDGET) return empty;
         if (!oldest) return NULL;
         cache.stats.evictions++;
-        cache.stats.bytes -= oldest->bytes;
-        cache.release(oldest->texture);
-        *oldest = (Entry){0};
+        discard(oldest);
     }
 }
 
@@ -172,9 +192,9 @@ SDL_GPUTexture *texcache_get(const uint16_t *vram, uint16_t page, uint16_t clut,
     uint64_t pal = colors ? version(cx,cy,colors,1) : 0;
     if (pal > stamp) stamp = pal;
     Entry *match = NULL;
-    for (int i = 0; i < SLOTS; i++) {
-        Entry *e = cache.entry+i;
-        if (e->texture && e->key.tpage == page && e->key.clut == clut && e->key.uv_rect == rect) {
+    Entry **head = bucket(page, clut, rect);
+    for (Entry *e = *head; e; e = e->next) {
+        if (e->key.tpage == page && e->key.clut == clut && e->key.uv_rect == rect) {
             match = e;
             if (e->version == stamp) goto reuse;
             break;
@@ -199,11 +219,7 @@ SDL_GPUTexture *texcache_get(const uint16_t *vram, uint16_t page, uint16_t clut,
         match->version = stamp;
         goto reuse;
     }
-    if (match) {
-        cache.release(match->texture);
-        cache.stats.bytes -= match->bytes;
-        *match = (Entry){0};
-    }
+    if (match) discard(match);
     for (int scale = 1; scale < cache.scale; scale *= 2) {
         uint16_t *up = malloc((size_t)(w*h*4)*sizeof *up);
         if (!up) { free(pixels); goto miss; }
@@ -218,7 +234,8 @@ SDL_GPUTexture *texcache_get(const uint16_t *vram, uint16_t page, uint16_t clut,
     SDL_GPUTexture *texture = match ? cache.upload(pixels,w,h) : NULL;
     free(pixels);
     if (!texture) goto miss;
-    *match = (Entry){{page,clut,rect,hash},texture,stamp,++cache.clock,bytes};
+    *match = (Entry){{page,clut,rect,hash},texture,stamp,++cache.clock,bytes,*head};
+    *head = match;
     cache.stats.bytes += bytes;
     if (cache.stats.bytes > cache.stats.peak) cache.stats.peak = cache.stats.bytes;
     cache.stats.uploads++;

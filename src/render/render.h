@@ -41,6 +41,10 @@ bool render_init(SDL_Window *win, const RenderConfig *cfg);
 void render_shutdown(void);
 /* Draw the current display area to the window (or offscreen target). */
 void render_present(void);
+typedef struct RenderPerf {
+    unsigned passes, draws, uploads, evictions, cache_kb;
+} RenderPerf;
+RenderPerf render_perf(void);
 /* Read back the last presented display image as RGB24 (caller frees). */
 bool render_capture(uint8_t **rgb, int *w, int *h);
 const char *render_device_name(void);
