@@ -128,9 +128,10 @@ int main(void) {
     for (LegacySite site=SITE_PATH_3D; site<=SITE_PURSUIT; site++) {
         for (unsigned d=1; d<=8; d++) {
             word(0xa86a4,d);
-            /* 5040 is divisible by 2*(d+1) for every legal step. */
-            assert(result(site,5040)*(d+1)==7560*d);
-            assert((int32_t)result(site,(uint32_t)-5040)*(int)(d+1)==-7560*(int)d);
+            /* 15120 covers both denominators for steps 1 through 8. */
+            int travel = site == SITE_PURSUIT ? 20160 : 22680;
+            assert((int)result(site,15120)*(int)(d+1)==travel*(int)d);
+            assert((int32_t)result(site,(uint32_t)-15120)*(int)(d+1)==-travel*(int)d);
             assert(!result(site,0));
         }
     }

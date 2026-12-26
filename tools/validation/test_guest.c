@@ -267,6 +267,9 @@ int legacy_guest_test(int argc, char **argv) {
 #define SITE(name,pc,word) CHECK(mem_r32(pc) == word);
 #include "legacy_sites.inc"
 #undef SITE
+    const unsigned transform_sites[] = {0x20e1c, 0x20f14, 0x205d4, 0x8349c, 0x834cc, 0x83500};
+    for (unsigned i=0; i<sizeof transform_sites/sizeof *transform_sites; i++)
+        CHECK(mem_r32(transform_sites[i]) == 0x4a486012u);
     CHECK(mem_r32(0x3da88)==0x27bdffd8 && mem_r32(0x1c5b4)==0x27bdffe8);
     g_cpu=&cpu;
     cpu.r[29]=0x801fff00u;

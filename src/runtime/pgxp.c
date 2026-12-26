@@ -5,7 +5,7 @@
 #include "psx.h"
 
 CameraState g_camera = {.aspect = 4.0f / 3.0f};
-bool g_pgxp, g_pgxp_cpu, g_pgxp_cull, g_pgxp_cache, g_pgxp_depth;
+bool g_pgxp, g_pgxp_cpu, g_pgxp_cull, g_pgxp_cache, g_pgxp_depth, g_pgxp_world;
 float g_pgxp_tolerance = 2.0f;
 
 static PgxpVtx g_gte[3];
@@ -67,6 +67,9 @@ static CacheSlot *cache_slot(uint32_t raw) {
 }
 
 static bool in_tol(const PgxpVtx *v) {
+    /* A camera-local weapon can legitimately be several pixels from
+     * the rounded SXY. Its address and packed bytes were verified above. */
+    if (v->weapon && v->view_pos[3]) return true;
     if (!g_pgxp_cpu || g_pgxp_tolerance <= 0 || v->w < PGXP_NEAR || v->saturated)
         return true;
     int x = (int16_t)v->raw, y = (int16_t)(v->raw >> 16);
@@ -105,7 +108,7 @@ bool pgxp_cached(uint32_t raw, PgxpVtx *out) {
 }
 
 void pgxp_gte_push(float x, float y, float w, uint32_t raw, bool saturated) {
-    pgxp_project((PgxpVtx){x, y, w, raw, g_camera.drawing_weapon, saturated, {0}, 0});
+    pgxp_project((PgxpVtx){x, y, w, raw, g_camera.drawing_weapon, saturated, {0}, 0, 0, 0, 0});
 }
 
 void pgxp_project(PgxpVtx v) {
@@ -201,7 +204,7 @@ static bool unpack(PgxpWord word, uint32_t raw, PgxpVtx *out) {
         if (!g_pgxp_cpu || a->w < PGXP_NEAR || b->w < PGXP_NEAR)
             return false;
         float z = 0.5f * (a->w + b->w);
-        *out = (PgxpVtx){x / a->w * z, y / b->w * z, z, raw, a->weapon || b->weapon, a->saturated || b->saturated, {0}, 0};
+        *out = (PgxpVtx){x / a->w * z, y / b->w * z, z, raw, a->weapon || b->weapon, a->saturated || b->saturated, {0}, 0, 0, 0, 0};
     }
     return true;
 }
@@ -219,6 +222,7 @@ void pgxp_gt4_grid(uint32_t packet, unsigned cells, const PgxpVtx corners[4]) {
     if (!g_pgxp_cpu || !g_pgxp || (cells != 2 && cells != 4))
         return;
     uint32_t l = 255, t = 255, r = 0, btm = 0;
+    unsigned us[4], vs[4];
     for (unsigned k = 0; k < 4; k++) {
         uint32_t offset = (k & 1)*64 + (k >> 1)*320;
         if (!(corners[k].w >= PGXP_NEAR) ||
@@ -228,6 +232,8 @@ void pgxp_gt4_grid(uint32_t packet, unsigned cells, const PgxpVtx corners[4]) {
          * sub-quads must sample a single contiguous source region. */
         uint32_t uv = mem_r32(0x1f800204u + offset);
         unsigned u = uv & 255, v = (uv >> 16) & 255;
+        us[k] = u;
+        vs[k] = v;
         if (u < l) l = u;
         if (u > r) r = u;
         if (v < t) t = v;
@@ -241,7 +247,7 @@ void pgxp_gt4_grid(uint32_t packet, unsigned cells, const PgxpVtx corners[4]) {
             raw[j][i] = mem_r32(addr);
             float a = (float)i / (float)cells, b = (float)j / (float)cells;
             float weights[4] = {(1-a)*(1-b), a*(1-b), (1-a)*b, a*b};
-            float x = 0, y = 0, inv = 0;
+            float x = 0, y = 0, inv = 0, u = 0, vtex = 0;
             PgxpVtx v = {0};
             for (unsigned k = 0; k < 4; k++) {
                 if (!weights[k])
@@ -249,6 +255,11 @@ void pgxp_gt4_grid(uint32_t packet, unsigned cells, const PgxpVtx corners[4]) {
                 float r = weights[k] / corners[k].w;
                 x += r * corners[k].x;
                 y += r * corners[k].y;
+                /* The game halves UV in screen space. At a shared
+                 * vertex the shader needs the parent surface UV divided
+                 * by the same reciprocal depth as the position. */
+                u += r * us[k];
+                vtex += r * vs[k];
                 inv += r;
                 v.weapon |= corners[k].weapon;
                 v.saturated |= corners[k].saturated;
@@ -260,6 +271,10 @@ void pgxp_gt4_grid(uint32_t packet, unsigned cells, const PgxpVtx corners[4]) {
             if ((i == 0 || i == cells) && (j == 0 || j == cells))
                 v = corners[(i == cells) + 2*(j == cells)];
             v.grid_uv = l | t << 8 | r << 16 | btm << 24;
+            v.u = u / inv;
+            v.v = vtex / inv;
+            uint32_t packed = mem_r32(addr + 4);
+            v.grid_raw = (packed & 255) | ((packed >> 8) & 0xff00);
             grid[j][i] = tag(v);
         }
     }
@@ -373,7 +388,7 @@ void pgxp_alu(uint32_t w, uint32_t a, uint32_t b, uint32_t result) {
                     float factor = (float)(1u << n);
                     d = right ? (d + (float)(integer & mask)) / factor : d * factor;
                     float coord = ((float)(int16_t)(result >> (8*to)) + d) * p->w;
-                    PgxpWord scaled = tag((PgxpVtx){coord, coord, p->w, result, p->weapon, false, {0}, 0});
+                    PgxpWord scaled = tag((PgxpVtx){coord, coord, p->w, result, p->weapon, false, {0}, 0, 0, 0, 0});
                     out.byte[to] = scaled.byte[to];
                     out.byte[to+1] = scaled.byte[to+1];
                 }
@@ -407,7 +422,7 @@ void pgxp_alu(uint32_t w, uint32_t a, uint32_t b, uint32_t result) {
                 float da = p ? hx/p->w - (float)(int16_t)(a >> (8*i)) : 0;
                 float db = q ? hy/q->w - (float)(int16_t)(b >> (8*i)) : 0;
                 float v = ((float)(int16_t)(result >> (8*i)) + da + (sub ? -db : db)) * z;
-                PgxpWord t = tag((PgxpVtx){v, v, z, result, (p && p->weapon) || (q && q->weapon), false, {0}, 0});
+                PgxpWord t = tag((PgxpVtx){v, v, z, result, (p && p->weapon) || (q && q->weapon), false, {0}, 0, 0, 0, 0});
                 out.byte[i] = t.byte[i];
                 out.byte[i+1] = t.byte[i+1];
             }
@@ -495,6 +510,8 @@ void pgxp_trace_frame(void) {
          s->corrected, s->clipped, s->recovered);
     LOGI("tags", "%u %u %u %u %u %u %u %u", frame, s->tracked[3], s->tracked[2],
          s->tracked[1], s->tracked[0], s->behind, s->distant, s->tolerance);
+    if (s->world || s->grid || s->depth)
+        LOGI("world", "%u %u %u %u", frame, s->world, s->grid, s->depth);
     if (s->near_world) LOGI("near", "%u %u", frame, s->near_world);
     memset(s, 0, sizeof *s);
     for (unsigned i = 0; i < 1024; i++) {

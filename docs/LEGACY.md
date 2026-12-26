@@ -26,7 +26,8 @@ continuous water or gas contact and flamethrower emission and fuel use. Individu
 immediately. The original game could slow below 30 FPS, so a fixed reference
 does not reproduce every slowdown. The target depends on scene and host load.
 
-Enemy pursuit and scripted routes use the same nominal 30 Hz reference.
+Scripted routes keep their 30 Hz reference. Pursuit uses a nominal 20 Hz
+stride length, measured in live encounters at the original rate.
 Legacy keeps the extra poses between reference updates and checks movement
 against the level on every refresh. Leap displacement and momentum are
 calculated separately. A wall or low ceiling can still shift the landing.
@@ -111,7 +112,18 @@ live actors. Use only your own fresh snapshots. Keep the RAM files and
 raw logs private. `--trace-actors` includes `--trace-game` and adds per-slot
 character type, HP, position, velocity, push, animation rate, animation
 pointer, frame pair, blend phase, sequence index, pause and yaw.
-See the [enemy movement study](research/2026-12-26-motion.md).
+See the [enemy movement study](research/2026-12-26-motion.md) and
+[follow-up measurements](research/2026-12-26-stability.md).
+
+For the two-stop lift and the first-person mouse turn tests, use a fresh
+directory for each. The lift test checks both starting floors, repeated
+activation, a mid-trip restore, return travel and player movement. The
+weapon test uses Vulkan and tracks the idle root in all eight slots.
+
+```sh
+python -B tools/validation/check_lifts.py build-local/rc/AlienResurrectionLE "../ISO/Alien Resurrection (USA).cue" build-local/lifts --jobs 2
+python -B tools/validation/check_viewmodel.py build-local/rc/AlienResurrectionLE "../ISO/Alien Resurrection (USA).cue" build-local/weapons
+```
 
 ## Performance testing
 

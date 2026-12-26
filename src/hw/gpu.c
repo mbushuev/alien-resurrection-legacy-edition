@@ -208,7 +208,6 @@ static uint32_t ws_classify(const int32_t *xs, const int32_t *ys, int n, bool so
 static int poly_words(uint32_t cmd) {
     bool shaded = (cmd >> 4) & 1, quad = (cmd >> 3) & 1, tex = (cmd >> 2) & 1;
     int nv = quad ? 4 : 3;
-    uint32_t grid_uv[4] = {0};
     int per = 1 + (tex ? 1 : 0) + (shaded ? 1 : 0);
     return nv * per + (shaded ? 0 : 1);
 }
@@ -266,6 +265,7 @@ static void draw_polygon(const uint32_t *w) {
     bool weapon = false;
     int nv = quad ? 4 : 3;
     uint32_t grid_uv[4] = {0};
+    uint16_t grid_raw[4] = {0};
     GVtx v[4] = {0};
     uint16_t clut = 0, tpage = S.tpage;
     int i = 0;
@@ -284,6 +284,9 @@ static void draw_polygon(const uint32_t *w) {
                 memcpy(v[k].view_pos, p.view_pos, sizeof p.view_pos);
                 v[k].tracked = true;
                 grid_uv[k] = p.grid_uv;
+                grid_raw[k] = p.grid_raw;
+                v[k].grid_u = p.u;
+                v[k].grid_v = p.v;
                 v[k].hx = p.x + ox * p.w;
                 v[k].hy = p.y + oy * p.w;
                 v[k].hw = p.w;
@@ -299,6 +302,7 @@ static void draw_polygon(const uint32_t *w) {
         unpack_xy(w[i++], &v[k]);
         if (tex) {
             uint32_t uv = w[i++];
+            if (grid_raw[k] != (uint16_t)uv) grid_uv[k] = 0;
             v[k].u = (uint8_t)uv;
             v[k].v = (uint8_t)(uv >> 8);
             if (k == 0)
@@ -344,8 +348,11 @@ static void draw_polygon(const uint32_t *w) {
                       parent == grid_uv[2] && parent == grid_uv[3] &&
                       l >= (parent & 255) && t >= ((parent >> 8) & 255) &&
                       r <= ((parent >> 16) & 255) && b <= (parent >> 24);
-        for (int k = 0; k < nv; k++)
+        if (shared && g_trace_pgxp) g_pgxp_stats.grid++;
+        for (int k = 0; k < nv; k++) {
+            v[k].grid = shared;
             v[k].uv_rect = shared ? parent : (l | t << 8 | r << 16 | b << 24);
+        }
     }
     if (weapon)
         flags |= PRIM_WEAPON;
@@ -842,11 +849,13 @@ void gpu_state(StateIO *s) {
     STATE(s, g_wr);
     STATE(s, g_rd);
     state_heap(s, (void **)&g_wr_buf, &g_wr_count, &g_wr_cap, sizeof *g_wr_buf);
-    STATE(s, g_line_last);
+    /* Line commands never carry polygon UV corrections. Keep the saved
+     * prefix byte-compatible with states made before grid interpolation. */
+    state_io(s, &g_line_last, offsetof(GVtx, grid_u));
     STATE(s, g_line_flags);
     STATE(s, g_line_shaded);
     STATE(s, g_line_have_color);
-    STATE(s, g_line_pending_color);
+    state_io(s, &g_line_pending_color, offsetof(GVtx, grid_u));
     STATE(s, g_ot_slot);
     STATE(s, g_ot_lo);
     STATE(s, g_ot_hi);

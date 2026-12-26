@@ -29,9 +29,13 @@ int main(int argc, char **argv) {
     s.pad[ACT_INTERACT] = SDL_GAMEPAD_BUTTON_SOUTH;
     settings_preset(&s,PRESET_LEGACY);
     assert(settings_profile(&s) == PRESET_LEGACY && s.pgxp_cpu && !s.extras);
-    assert(s.legacy_60 && !s.legacy_balance);
+    assert(s.legacy_60 && !s.legacy_balance && s.pgxp_world);
+    s.pgxp_world = false;
+    assert(settings_profile(&s) == PRESET_CUSTOM);
+    s.pgxp_world = true;
     s.legacy_balance = true;
     assert(settings_profile(&s) == PRESET_CUSTOM);
+    s.pgxp_world = false;
     s.extras = s.automap = s.pgxp_depth = true;
     s.cpu_pct = 400;
     settings_gate_extras(&s);
@@ -44,7 +48,7 @@ int main(int argc, char **argv) {
     assert(settings_save(&s,argv[1]));
     settings_defaults(&t);
     assert(settings_load(&t,argv[1]));
-    assert(!memcmp(&s.video,&t.video,sizeof s.video) && t.pgxp_depth && t.extras && t.automap);
+    assert(!memcmp(&s.video,&t.video,sizeof s.video) && t.pgxp_depth && !t.pgxp_world && t.extras && t.automap);
     assert(t.legacy_60 && t.legacy_balance);
     char text[64];
     assert(!strcmp(action_label(&t,ACT_RELOAD,0,SDL_GAMEPAD_TYPE_UNKNOWN,text,sizeof text),"Wheel Up"));

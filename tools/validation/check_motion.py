@@ -147,10 +147,18 @@ def main():
     with ThreadPoolExecutor(max_workers=args.jobs) as pool, (args.out / "routes.csv").open("x", newline="") as out:
         writer = csv.writer(out, lineterminator="\n")
         writer.writerow(["case", "x_72", "hp_losses", "first_loss", "first_damage", "hp_4210", "updates_200", "flips_200"])
+        live = {}
         for row in pool.map(lambda route: walk(args, route), routes):
+            live[row[0]] = row[3]
             writer.writerow(row)
             out.flush()
             print(*row, flush=True)
+    # Compare against a fresh original-rate walk. The actor can choose
+    # a different attack, so check the observed HP loss separately from
+    # the deterministic animation/contact tests below.
+    for room in ("L7S8", "L7S9"):
+        first, current = live[room+"-stock"], live[room+"-legacy"]
+        require(first and current and abs(first-current) <= 20, room+" pursuit timing drift")
     with (args.out / "motion.csv").open("x", newline="") as out:
         writer = csv.writer(out, lineterminator="\n")
         writer.writerow(["case", "type", "joints", "matched", "events", "ticks_30", "ticks_60",

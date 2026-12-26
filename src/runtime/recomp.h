@@ -251,6 +251,7 @@ uint32_t gte_read_ctrl(CPU *c, int reg);
 void gte_write_data(CPU *c, int reg, uint32_t v);
 void gte_write_ctrl(CPU *c, int reg, uint32_t v);
 void gte_command(CPU *c, uint32_t cmd);
+void pgxp_weapon_matrix(const CPU *c, uint32_t pc);
 
 /* PGXP precision tracking hooks (see runtime/pgxp.h) */
 extern _Bool g_pgxp;

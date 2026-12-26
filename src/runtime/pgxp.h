@@ -25,6 +25,8 @@ typedef struct PgxpVtx {
     bool weapon, saturated;
     float view_pos[4]; /* camera XYZ and validity, zero for synthesized corners */
     uint32_t grid_uv;   /* shared atlas bounds of a subdivided GT4, zero otherwise */
+    float u, v;         /* perspective-correct coordinates at a screen subdivision */
+    uint16_t grid_raw;  /* corresponding guest packet UV */
 } PgxpVtx;
 
 /* nearest depth at which a projection is used as a screen position; the
@@ -77,7 +79,7 @@ void pgxp_mov(int rd, int rs);
 extern bool g_trace_pgxp;
 typedef struct {
     unsigned precise[4], span, nclip, nonpositive, corrected, clipped, recovered;
-    unsigned tracked[4], behind, distant, tolerance, near_world;
+    unsigned tracked[4], behind, distant, tolerance, near_world, world, grid, depth;
 } PgxpStats;
 extern PgxpStats g_pgxp_stats;
 void pgxp_trace_frame(void);
@@ -93,7 +95,7 @@ typedef struct { uint32_t byte[4]; } PgxpWord;
 void pgxp_save_gpr(PgxpWord out[32]);
 void pgxp_restore_gpr(const PgxpWord in[32]);
 void pgxp_project(PgxpVtx v);
-extern bool g_pgxp_cpu, g_pgxp_cull, g_pgxp_cache, g_pgxp_depth;
+extern bool g_pgxp_cpu, g_pgxp_cull, g_pgxp_cache, g_pgxp_depth, g_pgxp_world;
 extern float g_pgxp_tolerance;
 PgxpWord pgxp_load_word(uint32_t instruction, uint32_t addr, const PgxpWord *forward);
 void pgxp_commit(unsigned reg, PgxpWord word);

@@ -25,7 +25,8 @@ For more detail at a distance, try this command from the Windows package.
 | Projection | `--aspect 16:9 --fov 80` | Optional wide view. Weapon framing stays at the original distance. |
 | Geometry | `--pgxp --pgxp-cpu --pgxp-cull` | Subpixel projection, CPU tracking and precise winding. |
 | Recovery | `--pgxp-cache --pgxp-tolerance 2` | Same-frame unambiguous projections. Tolerance accepts 0 to 16 pixels. Zero disables the check. |
-| Depth | `--pgxp-depth` | Experimental. Only fully tracked scene triangles participate. Blended samples do not write depth. |
+| World occlusion | `--no-pgxp-depth` turns it off | On by default with PGXP CPU. Opaque, tracked world surfaces and validated texture grids use depth. Restart after changing. |
+| Extended depth | `--pgxp-depth` | Experimental. Includes estimated and semi-transparent geometry. Blended samples do not write depth. |
 | Edge coverage | `--msaa off/2/4/8` | Uses the highest supported count up to the request. |
 | Supersampling | `--downsample off/box/lanczos` | Select a higher internal resolution than the displayed image. |
 | Shading | `--true-color` or `--dither` | 8-bit channels or PS1 matrix dithering on eligible 15-bit draws. |
@@ -69,8 +70,13 @@ header together with the sources.
 
 ## First USA demo
 
-PGXP CPU mode keeps the game's colour and UV subdivisions on sloping
-surfaces. Nearby cells share projected vertices and sample the same texture.
+PGXP CPU mode retains the game's colour subdivisions on sloping surfaces.
+Nearby cells share projected vertices, fractional UVs and the parent atlas
+tile. On USA, the first-person pass retains camera-relative precision during
+mouse turns. Recoil and walking still use the current animation. The
+`--trace-pgxp` log adds `pose` rows with frame, guest root XYZ and corrected
+root XYZ in Q12. The `world` rows report frame, world vertex corrections,
+validated texture cells and depth-tested triangles submitted for drawing.
 The enhanced 4:3 view uses the central 364×224 picture on the game's
 384×240 scan. The default Vanilla preset keeps its existing framing.
 

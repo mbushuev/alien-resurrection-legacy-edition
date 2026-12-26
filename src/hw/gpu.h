@@ -43,6 +43,8 @@ typedef struct GVtx {
     float hx, hy, hw;
     float view_pos[4];
     uint32_t uv_rect;
+    float grid_u, grid_v;
+    bool grid;
 } GVtx;
 
 enum {

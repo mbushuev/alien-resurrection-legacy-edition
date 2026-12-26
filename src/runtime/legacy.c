@@ -144,12 +144,14 @@ uint32_t legacy_result(const CPU *c, LegacySite site, uint32_t original) {
     }
     case SITE_BOB_PHASE: return original - 16u + 8u*delta;
     case SITE_PATH_3D: case SITE_PATH_XZ: case SITE_PURSUIT: {
-        /* Pursuit and the two scripted paths divide displacement by
-         * step, then take step + 1 strides (inclusive bound). Match three
-         * strides per two refreshes. Change only the signed stride copy,
-         * preserving the original stopping radius, turns and collision. */
-        int64_t distance = (int64_t)(int32_t)original * 3 * delta;
-        return (uint32_t)(distance / (2 * (delta + 1)));
+        /* All three loops divide displacement by step, then take step+1
+         * strides. In the original the scripted run takes three strides
+         * in two refreshes. Active combat usually takes four in three.
+         * Scale only the signed copy. Keep turns, collision, stopping
+         * distance and the attack decision on the game's normal path. */
+        int reference = site == SITE_PURSUIT ? 3 : 2;
+        int64_t distance = (int64_t)(int32_t)original * (reference + 1) * delta;
+        return (uint32_t)(distance / (reference * (delta + 1)));
     }
     case SITE_ANIMATION:
         /* Carry the discarded half for odd speed * step, including

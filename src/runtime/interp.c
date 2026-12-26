@@ -214,8 +214,11 @@ void interp_run(CPU *c, uint32_t pc, uint32_t stop_ra) {
             else if (rs == 0x10 && fn == 0x10) cop0_rfe(c);
             break;
         case 0x12:
-            if (rs & 0x10) gte_command(c, w & 0x1FFFFFF);
-            else if (rs == 0) {
+            if (rs & 0x10) {
+                gte_command(c, w & 0x1FFFFFF);
+                if (g_pgxp && g_camera.drawing_weapon && w == 0x4a486012u)
+                    pgxp_weapon_matrix(c, p);
+            } else if (rs == 0) {
                 pend.reg = (int)rt; pend.val = gte_read_data(c, (int)rd);
             }
             else if (rs == 2) { pend.reg = (int)rt; pend.val = gte_read_ctrl(c, (int)rd); }

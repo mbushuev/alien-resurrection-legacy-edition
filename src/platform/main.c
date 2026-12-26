@@ -1002,7 +1002,16 @@ static void trace_actors(void) {
     for (unsigned i = 0; i < 96; i++) {
         uint32_t o = 0x10d1d0 + i * 388;
         unsigned type = mem_r16(o + 0x142);
-        if (!mem_r8(o + 384) || type < 9 || type > 39) continue;
+        if (!mem_r8(o + 384)) continue;
+        if (type == 138 || type == 139) {
+            uint32_t player = mem_r32(0xa49e8) & 0x1fffffu;
+            uint32_t tpl = mem_r32(o + 124) & 0x1fffffu;
+            LOGI("lift", "%ld %u %u %u %d %u %u %u %u %u",
+                 g_frame, i, type, mem_r16(o+326), (int16_t)mem_r16(tpl+42),
+                 mem_r8(o+369), mem_r8(o+372), mem_r16(player+326),
+                 mem_r8(0xa4a08), mem_r8(0xa88e4));
+        }
+        if (type < 9 || type > 39) continue;
         uint32_t a = mem_r32(o + 0x60) & 0x1fffffffu;
         if (a < 0x10000 || a > 0x1ffbd8) continue;
         LOGI("actor", "%ld %u %u %d %d %d %d %d %d %d %d %d %d %d %u %u %u %u %u %u %u",
@@ -1273,7 +1282,7 @@ static void parse_args(int argc, char **argv) {
                    "  --sharp         nearest-neighbour scaling to the window\n"
                    "  --no-vsync      present immediately (may tear, lowest latency)\n"
                    "  --profile vanilla|legacy    reset settings for this run before subsequent flags\n"
-                   "  --pgxp-cpu --pgxp-cull --pgxp-cache --pgxp-depth --pgxp-tolerance 0..16\n"
+                   "  --pgxp-cpu --pgxp-cull --pgxp-cache --pgxp-depth --no-pgxp-depth --pgxp-tolerance 0..16\n"
                    "  --msaa off|2|4|8 --downsample off|box|lanczos --true-color --dither\n"
                    "  --scaler and --fmv-scaler nearest|bilinear|bicubic|lanczos\n"
                    "  --texture-cache --texture-filter nearest|bilinear|mmpx2|mmpx4|jinc2\n"
@@ -1444,6 +1453,8 @@ static void parse_args(int argc, char **argv) {
             g_cfg.pgxp = g_cfg.pgxp_cpu = g_cfg.pgxp_cache = true;
         } else if (!strcmp(a, "--pgxp-cull")) {
             g_cfg.pgxp = g_cfg.pgxp_cull = true;
+        } else if (!strcmp(a, "--no-pgxp-depth")) {
+            g_cfg.pgxp_world = g_cfg.pgxp_depth = false;
         } else if (!strcmp(a, "--pgxp-depth")) {
             g_cfg.pgxp = g_cfg.pgxp_depth = true;
         } else if (!strcmp(a, "--pgxp-tolerance") && v) {
@@ -1747,10 +1758,11 @@ int main(int argc, char **argv) {
     apply_settings(&g_applied);
     apply_precision(&g_applied);
     g_pgxp_depth = g_applied.pgxp_depth;
-    LOGI("ARLE", "Profile %s, Extras %d, PGXP CPU %d cull %d cache %d depth %d",
+    g_pgxp_world = g_pgxp_cpu && g_applied.pgxp_world;
+    LOGI("ARLE", "Profile %s, Extras %d, PGXP CPU %d cull %d cache %d depth %d world %d",
          settings_profile(&g_cfg) == PRESET_VANILLA ? "Vanilla" :
          settings_profile(&g_cfg) == PRESET_LEGACY ? "Legacy preview" : "Custom",
-         g_applied.extras, g_pgxp_cpu, g_pgxp_cull, g_pgxp_cache, g_pgxp_depth);
+         g_applied.extras, g_pgxp_cpu, g_pgxp_cull, g_pgxp_cache, g_pgxp_depth, g_pgxp_world);
     LOGI("ARLE", "CPU %d%%, aspect %.3f, scale %dx, PGXP %d, HD %d, extra ammo %d, "
          "sprint %d%%, flashlight lock %d, map %d, quick save %d, flash limiter %d, "
          "direct sticks %d, mouse look %d, skip intro %d",
@@ -1793,6 +1805,7 @@ int main(int argc, char **argv) {
     g_overlay_info = (OverlayInfo){.software = opt.software,
                                    .running_scale = g_cfg.internal_scale,
                                    .running_video = g_cfg.video,
+                                   .running_world = g_cfg.pgxp_world,
                                    .running_depth = g_cfg.pgxp_depth,
                                    .running_vsync = g_cfg.vsync,
                                    .running_skip_intro = g_cfg.skip_intro};

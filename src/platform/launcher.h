@@ -45,7 +45,7 @@ typedef struct OverlayInfo {
     /* values this run started with, for settings that need a restart */
     int running_scale;
     VideoOptions running_video;
-    bool running_depth;
+    bool running_depth, running_world;
     bool running_vsync;
     bool running_skip_intro;
 } OverlayInfo;

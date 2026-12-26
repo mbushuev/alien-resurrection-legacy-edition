@@ -888,12 +888,16 @@ void draw_settings(ImDrawList *dl) {
     ImGui::BeginDisabled(!c->pgxp_cpu);
     if (toggle("Vertex cache", &c->pgxp_cache, "Reuse only unambiguous screen projections from this frame."))
         mark(&c->pgxp_cache);
+    restart_tag(c->pgxp_world != L.info.running_world);
+    if (toggle("World occlusion", &c->pgxp_world,
+               "Depth test opaque surfaces with verified geometry. Requires CPU tracking."))
+        mark(&c->pgxp_world);
     if (slider("Tolerance", &c->pgxp_tolerance, 0, 16, 0.5f, "%.1f px",
                "Reject divergent coordinates. Zero disables the check."))
         mark(&c->pgxp_tolerance);
     ImGui::EndDisabled();
     restart_tag(c->pgxp_depth != L.info.running_depth);
-    if (toggle("Depth buffer", &c->pgxp_depth, "Use depth for tracked world geometry. Experimental."))
+    if (toggle("Extended depth", &c->pgxp_depth, "Include transparent and estimated geometry. Overrides World occlusion. Experimental."))
         mark(&c->pgxp_depth);
     ImGui::EndDisabled();
 

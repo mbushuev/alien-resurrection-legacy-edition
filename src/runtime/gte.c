@@ -7,10 +7,149 @@
  * quirk.
  */
 #include "psx.h"
+#include <math.h>
 #include "pgxp.h"
 #include "widescreen.h"
 
 int g_view_distance_pct = 100;
+
+/* The USA first-person pass sends a camera-relative offset through a
+ * whole-unit world position and a second Q12 transform. One lost unit
+ * becomes up to eight units at the weapon. Keep a render-only copy of
+ * the composition. No filtering, pose history or writes to guest state. */
+static struct {
+    unsigned phase;
+    int local[3], base[3], root[3];
+    double pose[3][3], basis[3][3], translation[3], rotation[3][3];
+} gun;
+static struct {
+    bool valid;
+    uint32_t ctrl[8];
+    double residual[3];
+} eye;
+
+static double coefficient(const uint32_t *ctrl, int row, int col) {
+    int i = row*3 + col;
+    return (int16_t)(ctrl[i/2] >> ((i&1)*16)) / 4096.0;
+}
+
+void pgxp_weapon_matrix(const CPU *c, uint32_t pc) {
+    if (!g_camera.drawing_weapon || !g_pgxp_cpu || g_region != REGION_USA)
+        return;
+    const uint32_t *ctrl = c->gte.ctrl, *data = c->gte.data;
+    const int vec[3] = {(int16_t)data[0], (int16_t)(data[0] >> 16), (int16_t)data[1]};
+    if (pc == 0x20e1c) {
+        for (int i = 0; i < 3; i++) {
+            gun.local[i] = vec[i];
+            for (int j = 0; j < 3; j++)
+                gun.pose[i][j] = coefficient(ctrl, i, j);
+        }
+        gun.phase = 1;
+    } else if (pc == 0x20f14 && gun.phase == 1) {
+        /* Cancel the view and its inverse only when all nine entries
+         * are within the Q12 rounding envelope. Preserve lean and bob. */
+        const double scale[3] = {-8.0, -6.4, 8.0};
+        bool aligned = true;
+        for (int i = 0; i < 3; i++) {
+            gun.base[i] = (int32_t)(ctrl[5+i] + data[25+i]);
+            for (int j = 0; j < 3; j++) {
+                double a = 0;
+                for (int k = 0; k < 3; k++)
+                    a += coefficient(ctrl, i, k) * gun.pose[k][j];
+                gun.basis[i][j] = a;
+                if (fabs(a - (i == j ? scale[i] : 0)) > 0.010)
+                    aligned = false;
+            }
+        }
+        for (int i = 0; i < 3; i++) {
+            double t = i == 2 ? 256.0 : 0;
+            for (int j = 0; j < 3; j++) {
+                if (aligned) gun.basis[i][j] = i == j ? scale[i] : 0;
+                t += gun.basis[i][j] * gun.local[j];
+            }
+            if (fabs(t - gun.base[i]) > 24) {
+                gun.phase = 0;
+                return;
+            }
+            gun.translation[i] = t;
+        }
+        gun.phase = 2;
+    } else if (pc == 0x205d4) {
+        if (gun.phase != 2) {
+            gun.phase = 0;
+            return;
+        }
+        /* The game adds the vertical walking offset between transforms.
+         * The next matrix includes the per-model scale from the guest. */
+        for (int i = 0; i < 3; i++) {
+            double t = gun.translation[i] + ((int32_t)ctrl[5+i] - (double)gun.base[i]);
+            for (int j = 0; j < 3; j++) {
+                double a = 0;
+                for (int k = 0; k < 3; k++)
+                    a += gun.basis[i][k] * (int16_t)mem_r16(0x92ea4 + 2*(3*k+j)) / 4096.0;
+                if (fabs(a - coefficient(ctrl, i, j)) > 0.002) {
+                    gun.phase = 0;
+                    return;
+                }
+                gun.pose[i][j] = a;
+                t += a * vec[j];
+            }
+            gun.root[i] = (int32_t)(ctrl[5+i] + data[25+i]);
+            gun.translation[i] = t;
+        }
+        gun.phase = 3;
+    } else if (pc == 0x8349c || pc == 0x834cc || pc == 0x83500) {
+        int col = pc == 0x8349c ? 0 : pc == 0x834cc ? 1 : 2;
+        if (gun.phase != (unsigned)(3+col)) return;
+        for (int i = 0; i < 3; i++) {
+            double a = 0;
+            for (int k = 0; k < 3; k++) a += gun.pose[i][k] * vec[k];
+            gun.rotation[i][col] = a / 4096.0;
+        }
+        gun.phase++;
+        if (gun.phase == 6 && g_trace_pgxp)
+            LOGI("pose", "%u %d %d %d %d %d %d",
+                 (unsigned)g_gpu_frame_counter, gun.root[0], gun.root[1], gun.root[2],
+                 (int)lround(gun.translation[0]*4096), (int)lround(gun.translation[1]*4096),
+                 (int)lround(gun.translation[2]*4096));
+    }
+}
+
+static void correct_weapon(const uint32_t *ctrl, int vx, int vy, int vz, double *pos) {
+    if (gun.phase != 6) return;
+    bool root = true;
+    for (int i = 0; i < 3; i++) {
+        if ((int32_t)ctrl[5+i] != gun.root[i]) root = false;
+        for (int j = 0; j < 3 && root; j++)
+            if (fabs(coefficient(ctrl, i, j) - gun.rotation[i][j]) > 0.002) root = false;
+    }
+    for (int i = 0; i < 3; i++) {
+        if (root)
+            pos[i] = gun.translation[i] + gun.rotation[i][0]*vx +
+                     gun.rotation[i][1]*vy + gun.rotation[i][2]*vz;
+        else /* Child bones keep their own animated rotation and offset. */
+            pos[i] += gun.translation[i] - gun.root[i];
+    }
+}
+
+/* Recover the sub-unit part discarded from the world view translation.
+ * Require the full matrix and the actual Q12 camera origin to agree.
+ * Distinct object transforms and non-game views pass through unchanged. */
+static void observe_eye(const uint32_t *ctrl) {
+    eye.valid = false;
+    memcpy(eye.ctrl, ctrl, sizeof eye.ctrl);
+    if (!g_pgxp_cpu || g_region != REGION_USA) return;
+    uint32_t camera = mem_r32(0xa49fc) & 0x1fffffffu;
+    if (camera < 0x10000 || camera > 0x1fffc0) return;
+    for (int i = 0; i < 3; i++) {
+        double t = i == 2 ? 256.0 : 0;
+        for (int j = 0; j < 3; j++)
+            t -= coefficient(ctrl, i, j) * (int32_t)mem_r32(camera+48+4*j) / 4096.0;
+        eye.residual[i] = t - (int32_t)ctrl[5+i];
+        if (fabs(eye.residual[i]) > 1.5) return;
+    }
+    eye.valid = true;
+}
 
 void camera_observe(const uint32_t ctrl[32], bool weapon) {
     float (*view)[4] = weapon ? g_camera.weapon_view : g_camera.view;
@@ -23,6 +162,8 @@ void camera_observe(const uint32_t ctrl[32], bool weapon) {
         g_camera.weapon_valid = true;
     } else {
         g_camera.h = (uint16_t)ctrl[26];
+        gun.phase = 0;
+        observe_eye(ctrl);
         g_camera.view_valid = true;
         g_camera.weapon_valid = false;
     }
@@ -220,6 +361,25 @@ static void rtp(CPU *c, int v, int sf, int lm, int last) {
         double zf = (double)z / 4096.0;
         double xf = (double)x / (double)(1 << shift);
         double yf = (double)y / (double)(1 << shift);
+        double pos[3] = {xf, yf, zf};
+        if (g_pgxp_cpu && sf) {
+            if (g_camera.drawing_weapon)
+                correct_weapon(C, vx, vy, vz, pos);
+            else if (g_camera.view_valid) {
+                /* The camera setup can leave the preceding frame's matrix
+                 * loaded until the next room draw, especially during turns. */
+                if (memcmp(eye.ctrl, C, sizeof eye.ctrl))
+                    observe_eye(C);
+                if (eye.valid) {
+                    for (int i = 0; i < 3; i++)
+                        pos[i] += eye.residual[i];
+                    if (g_trace_pgxp) g_pgxp_stats.world++;
+                }
+            }
+            xf = pos[0];
+            yf = pos[1];
+            zf = pos[2];
+        }
         double hh = (double)(C[H] & 0xFFFF);
         double hx = (double)(int32_t)C[OFX] / 65536.0 * zf + xf * hh * g_ws_k;
         double hy = (double)(int32_t)C[OFY] / 65536.0 * zf + yf * hh;
@@ -229,7 +389,7 @@ static void rtp(CPU *c, int v, int sf, int lm, int last) {
             camera_observe(C, true);
         pgxp_project((PgxpVtx){(float)hx, (float)hy, (float)zf, D[SXY2],
             g_camera.drawing_weapon, q == 0x1FFFF,
-            {(float)x / 4096.0f, (float)y / 4096.0f, (float)z / 4096.0f, 1}, 0});
+            {(float)(sf ? xf : xf / 4096.0), (float)(sf ? yf : yf / 4096.0), (float)pos[2], 1}, 0, 0, 0, 0});
     }
     if (last) {
         /* depth cue factor IR0 = DQB + DQA * H / SZ. In game the scene is lit

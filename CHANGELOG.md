@@ -1,5 +1,13 @@
 # Alien Resurrection: Legacy Edition changelog
 
+## Development build, Stage 3
+
+- Stabilize first-person weapon placement during mouse turns with USA PGXP CPU tracking.
+- Preserve fractional texture coordinates across GT4 subdivisions and correct world view rounding.
+- Add World occlusion for opaque tracked geometry. Keep extended depth optional.
+- Match the slower pursuit stride observed during live combat while retaining scripted runs.
+- Add two-stop lift, mid-trip restore and weapon turn checks.
+
 ## v0.1.0-dev — Legacy performance
 
 - Spread first-use texture uploads over multiple refreshes across USA Legacy gameplay. Prioritize visible foreground surfaces and skip draws outside the scissor.

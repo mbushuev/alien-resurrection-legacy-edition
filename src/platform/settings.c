@@ -128,6 +128,7 @@ void settings_defaults(Settings *s) {
     s->internal_scale = 1;
     s->view_distance = 100;
     s->pgxp = false;
+    s->pgxp_world = true;
     s->pgxp_tolerance = 2.0f;
     s->hd_textures = false;
     s->vsync = true;
@@ -177,6 +178,7 @@ void settings_preset(Settings *s, int preset) {
     s->pgxp_tolerance = 2.0f;
     s->pgxp = s->pgxp_cpu = s->pgxp_cull = preset == PRESET_LEGACY;
     s->pgxp_cache = s->pgxp_depth = false;
+    s->pgxp_world = true;
     s->internal_scale = preset == PRESET_LEGACY ? 2 : 1;
     memset(&s->video, 0, sizeof s->video);
     if (preset == PRESET_LEGACY) {
@@ -190,7 +192,7 @@ void settings_preset(Settings *s, int preset) {
 int settings_profile(const Settings *s) {
     if (s->extras || s->skip_intro || s->widescreen || s->hd_textures || s->smooth ||
         s->fov || s->view_distance != 100 || s->mouse_look || s->stick_direct || s->quick_save ||
-        s->pgxp_depth || s->pgxp_cache || s->pgxp_tolerance != 2.0f) return PRESET_CUSTOM;
+        s->pgxp_depth || (s->pgxp_cpu && !s->pgxp_world) || s->pgxp_cache || s->pgxp_tolerance != 2.0f) return PRESET_CUSTOM;
     int preset = s->pgxp ? PRESET_LEGACY : PRESET_VANILLA;
     Settings expected = {0};
     settings_preset(&expected, preset);
@@ -413,6 +415,7 @@ bool settings_load(Settings *s, const char *path) {
             else if (!strcmp(k, "pgxp_cpu")) s->pgxp_cpu = parse_bool(v);
             else if (!strcmp(k, "pgxp_cull")) s->pgxp_cull = parse_bool(v);
             else if (!strcmp(k, "pgxp_cache")) s->pgxp_cache = parse_bool(v);
+            else if (!strcmp(k, "pgxp_world")) s->pgxp_world = parse_bool(v);
             else if (!strcmp(k, "pgxp_depth")) s->pgxp_depth = parse_bool(v);
             else if (!strcmp(k, "pgxp_tolerance")) {
                 double d = atof(v);
@@ -515,6 +518,7 @@ bool settings_save(const Settings *s, const char *path) {
             tf[s->pgxp], tf[s->hd_textures], tf[s->vsync], tf[s->smooth], tf[s->fullscreen], tf[s->show_fps],
             s->gpu_driver);
     const VideoOptions *v = &s->video;
+    fprintf(f, "pgxp_world = %s\n", tf[s->pgxp_world]);
     fprintf(f, "pgxp_cpu = %s\npgxp_cull = %s\npgxp_cache = %s\npgxp_depth = %s\npgxp_tolerance = %.3f\n",
             tf[s->pgxp_cpu], tf[s->pgxp_cull], tf[s->pgxp_cache], tf[s->pgxp_depth], (double)s->pgxp_tolerance);
     fprintf(f, "msaa = %d\ntrue_color = %s\ndithering = %s\ndownsample = %s\nscaler = %s\nfmv_scaler = %s\n",

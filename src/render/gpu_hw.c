@@ -580,6 +580,7 @@ static void emit(const HwVertex *v, int n, uint32_t flags, uint16_t tpage,
                  (layer == LAYER_WORLD_3D || layer == LAYER_TRANSPARENT_3D);
     if (H.ndraws + 2 > MAX_DRAWS)
         flush_draws();
+    if (depth && g_trace_pgxp) g_pgxp_stats.depth++;
     if (depth && H.depth_frame != g_gpu_flip_counter) {
         flush_draws();
         H.depth_clear = true;
@@ -653,8 +654,8 @@ static void set_vertex(HwVertex *o, const GVtx *v, uint32_t info0,
     o->g = c->g;
     o->b = c->b;
     o->a = 255;
-    o->u = (float)v->u;
-    o->v = (float)v->v;
+    o->u = v->grid ? v->grid_u : (float)v->u;
+    o->v = v->grid ? v->grid_v : (float)v->v;
     o->info[0] = info0;
     o->info[1] = clut;
     o->info[2] = tw;
@@ -734,7 +735,9 @@ static void hw_triangle_clipped(const GpuState *s, const GVtx v[3],
     ClipVtx in[3], out[4];
     for (int i = 0; i < 3; i++) {
         const GVtx *c = shaded ? &v[i] : &v[0];
-        in[i] = (ClipVtx){v[i].hx, v[i].hy, v[i].hw, (float)v[i].u, (float)v[i].v,
+        in[i] = (ClipVtx){v[i].hx, v[i].hy, v[i].hw,
+                          v[i].grid ? v[i].grid_u : (float)v[i].u,
+                          v[i].grid ? v[i].grid_v : (float)v[i].v,
                           (float)c->r, (float)c->g, (float)c->b, {0}};
         memcpy(in[i].view_pos, v[i].view_pos, sizeof in[i].view_pos);
     }
@@ -814,7 +817,12 @@ static void hw_triangle(const GpuState *s, const GVtx v[3], uint32_t flags,
     }
     uint32_t info0 = make_info0(tpage, flags, s);
     uint32_t tw = texwin(s);
-    if (all_tracked)
+    /* Independently packed sprite axes can have an estimated Z.
+     * Only the opt-in experimental path should write that into depth. */
+    bool surface = g_pgxp_world && (flags & PRIM_WORLD) && !(flags & (PRIM_SEMI | PRIM_WS_SPRITE));
+    for (int i = 0; i < 3 && surface; i++)
+        surface = v[i].view_pos[3] || v[i].grid;
+    if (all_tracked && (g_pgxp_depth || surface))
         flags |= PRIM_DEPTH_OK;
     if (all_tracked && !all_precise) {
         if (g_trace_pgxp)
@@ -1546,7 +1554,7 @@ bool render_init(SDL_Window *win, const RenderConfig *cfg) {
         SDL_GPUSampleCount count = (SDL_GPUSampleCount)power;
         if ((1 << power) <= requested &&
             SDL_GPUTextureSupportsSampleCount(H.dev, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, count) &&
-            (!(g_pgxp && g_pgxp_depth) ||
+            (!(g_pgxp && (g_pgxp_depth || g_pgxp_world)) ||
              SDL_GPUTextureSupportsSampleCount(H.dev, SDL_GPU_TEXTUREFORMAT_D32_FLOAT, count))) {
             SDL_GPUTextureCreateInfo multi = {.type = SDL_GPU_TEXTURETYPE_2D,
                 .format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM,
@@ -1561,7 +1569,7 @@ bool render_init(SDL_Window *win, const RenderConfig *cfg) {
         }
     }
     LOGI("render", "MSAA %dx requested %dx", 1 << H.samples, requested > 0 ? requested : 1);
-    if (g_pgxp && g_pgxp_depth) {
+    if (g_pgxp && (g_pgxp_depth || g_pgxp_world)) {
         SDL_GPUTextureCreateInfo dt = {.type = SDL_GPU_TEXTURETYPE_2D,
             .format = SDL_GPU_TEXTUREFORMAT_D32_FLOAT,
             .usage = SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET, .width = (Uint32)W,
@@ -1569,8 +1577,8 @@ bool render_init(SDL_Window *win, const RenderConfig *cfg) {
             .sample_count = H.samples};
         H.depth = SDL_CreateGPUTexture(H.dev, &dt);
         if (!H.depth)
-            fatal("PGXP depth: %s", SDL_GetError());
-        H.depth_clear = true;
+            LOGW("render", "Depth unavailable, using ordering table: %s", SDL_GetError());
+        H.depth_clear = H.depth != NULL;
     }
     H.vram = make_texture(W, Ht, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER);
     H.vram_read = make_texture(W, Ht, SDL_GPU_TEXTUREUSAGE_SAMPLER | SDL_GPU_TEXTUREUSAGE_COLOR_TARGET);

@@ -198,6 +198,10 @@ class FuncEmitter:
             if m == "ctc2":
                 return f"gte_write_ctrl(c, {rd}, {R(rt)});"
         if k == "gte":
+            pc = i.pc & 0x1fffffff
+            if (self.rc.prefix == "ALIEN" and i.word == 0x4a486012 and
+                    pc in (0x20e1c, 0x20f14, 0x205d4, 0x8349c, 0x834cc, 0x83500)):
+                return f"gte_command(c, 0x0486012u); if (g_pgxp) pgxp_weapon_matrix(c, 0x{pc:x}u);"
             return f"gte_command(c, 0x{i.word & 0x1FFFFFF:07X}u);"
         if k == "cop0":
             if m == "mfc0":
