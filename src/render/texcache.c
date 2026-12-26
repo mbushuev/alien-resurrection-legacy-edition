@@ -107,13 +107,19 @@ static void magnify(const uint16_t *src, uint16_t *dst, int w, int h) {
     for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
 #define AT(i,j) src[bound(y+(j),h)*w + bound(x+(i),w)]
         uint16_t p = AT(0,0), edge[4], corner[4], far[4], out[4];
-        bool flat = true;
+        unsigned equal = 0;
         for (int i = 0; i < 4; i++) {
             edge[i] = AT(dx[i],dy[i]);
             out[i] = p;
-            flat &= edge[i] == p;
+            equal += edge[i] == p;
         }
-        if (!flat) {
+        /* Corners, junctions and extended runs all need two adjacent
+         * edges of the same non-centre colour. Only a tip can change
+         * a pixel without that pair, and it needs exactly one edge
+         * equal to the centre. This is common after the first 2x pass. */
+        bool pair = (edge[0] != p && (edge[0] == edge[1] || edge[0] == edge[3])) ||
+                    (edge[2] != p && (edge[2] == edge[1] || edge[2] == edge[3]));
+        if (pair || equal == 1) {
             for (int i = 0; i < 4; i++) {
                 int l = (i+3)&3;
                 corner[i] = AT(dx[i]+dx[l],dy[i]+dy[l]);
@@ -135,8 +141,8 @@ static void magnify(const uint16_t *src, uint16_t *dst, int w, int h) {
                 if (q == p || p != edge[b] || p != far[b]) continue;
                 bool junction = p == corner[i] && p == corner[r] &&
                     q == edge[l] && q == edge[r] && q != AT(3*dx[i],3*dy[i]);
-                bool tip = light(q) < lum && p == corner[l] && p == corner[b] &&
-                    p != edge[l] && p != edge[r] && p != corner[i] && p != corner[r];
+                bool tip = equal == 1 && p == corner[l] && p == corner[b] &&
+                    p != corner[i] && p != corner[r] && light(q) < lum;
                 if (junction || tip) out[i] = out[r] = q;
             }
             for (int k = 0; k < 4; k++) {
