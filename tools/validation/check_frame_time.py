@@ -49,13 +49,16 @@ def report(lines, first=2200, stop=3140):
     if min(spans) < 0 or min(r[3] for r in av) < 0 or sum(spans) == 0:
         raise ValueError("Expected paced output with a valid audio device")
     flips = av[-1][1] - av[0][1]
+    # A queue snapshot excludes new chunks mixed during the next frame.
+    # This flags tight margins, it cannot count actual device underruns.
+    short = sum((span - 1000) * 44100 > a[3] * 1000000 for span, a in zip(spans, av))
     return dict(count=len(cost), flips=flips, fps=round(flips * 1e6 / sum(spans), 3),
                 work_median_us=round(statistics.median(cost)), work_p95_us=percentile(cost, 95),
                 work_peak_us=max(cost), over_budget=sum(x * 33868800 > 566107000000 for x in cost),
                 interval_p95_us=percentile(spans, 95), interval_peak_us=max(spans),
                 gaps_over_25ms=sum(t > 25000 for t in spans), passes=sum(r[4] for r in perf),
                 draws=sum(r[5] for r in perf), min_audio_frames=min(r[3] for r in av),
-                dropped_samples=av[-1][4] - av[0][4])
+                dropped_samples=av[-1][4] - av[0][4], short_queue_intervals=short)
 
 
 def marking(args):
@@ -71,17 +74,23 @@ def marking(args):
     meshes = rows(lines, "mesh", 19821, 19854)
     if not meshes[0][1] or len({row[1:] for row in meshes}) != 1:
         raise ValueError("Moving viewmodel on a fixed idle mesh")
+
+    def pixels(image):
+        if hasattr(image, "get_flattened_data"):
+            return image.get_flattened_data()
+        return image.getdata()
+
     yellow, gun, previous = [], [], None
     for frame in range(19821, 19854):
         with Image.open(args.out / f"{frame}.png") as im:
             if im.size != (2133, 1200):
                 raise ValueError("Expected 5x widescreen output")
             tile = im.crop((680, 250, 1240, 640))
-            yellow.append(sum(r > 45 and r > 1.3*g and 4*b < r for r, g, b in tile.getdata()))
+            yellow.append(sum(r > 45 and r > 1.3*g and 4*b < r for r, g, b in pixels(tile)))
             pistol = im.crop((1540, 945, 1710, 1190))
         if previous is not None:
             diff = ImageChops.difference(pistol, previous)
-            gun.append(sum(max(rgb) > 8 for rgb in diff.getdata()))
+            gun.append(sum(max(rgb) > 8 for rgb in pixels(diff)))
         previous = pistol
     if min(yellow) < 51000 or max(yellow) > 56000 or statistics.median(gun) > 100:
         raise ValueError((yellow, gun))

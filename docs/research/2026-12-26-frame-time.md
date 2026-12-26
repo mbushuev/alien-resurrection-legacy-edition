@@ -217,3 +217,73 @@ assertion for the second jump under active feedback in both balance modes.
 Both modes reached 292.52 on tick 1655. The other four measured peaks
 remained 351.97. The 13 other controlled motion cases passed, including
 the warrior hit at 20 and all seven joint comparisons.
+
+## Windows package and cleanup
+
+Built the interpreted x64 Windows package with tools/build_windows.ps1,
+Release, version 0.1.0-dev (c7d389e233d4), in a new directory beside
+the previous package. SHA-256 for the stripped executable is
+`A43D6191AC2F58EFAAFF1EC9B76D95D07356E3E6072F984F522D19739B6BC48D`.
+The SDL3 runtime matched the existing package.
+
+The pkg rows in the CSV refer to the packaged executable. A separate
+interactive executable from arle-proto opened at 22:39:22, during the
+first benchmark, and was still running after the fourth. Host power
+plan reported Silent. Left it and that window unchanged. These results
+include contention and cannot serve as isolated comparisons.
+
+| Package | FPS | p95 work in ms | Intervals above 25 ms | Peak interval in ms |
+| --- | ---: | ---: | ---: | ---: |
+| 7.8 from lead-in | 55.756 | 25.603 | 59 | 42.378 |
+| 7.9 cold | 57.912 | 22.164 | 28 | 110.709 |
+| 8.4 cold | 59.828 | 6.747 | 0 | 24.246 |
+| 1.1 cold | 58.941 | 9.418 | 1 | 252.504 |
+
+The 1.1 peak was refresh 2945. Both 2944 and 2945 submitted 68 draws,
+no cache uploads. Work before present jumped from 5938 to 251944 us.
+The previous audio queue contained just 4178 frames (95 ms), so that
+pause could exhaust the buffer despite no reported mixer drops.
+The trace is insufficient to identify what blocked that thread. The
+first-level walk is a repeatable forward input, not a reconstruction
+of every action in the player's explosion scene.
+
+The packaged 33-frame arrow run gave 52,686–54,190, median 12.5 and
+peak 119 for the pistol region. It passed the mesh assertion. Pillow
+reported a deprecation warning. The validator now uses get_flattened_data
+when available. Reprocessing those same images returned identical values.
+
+The CSV also flags short_queue_intervals. An interval is flagged if
+its duration exceeds the preceding queue at 44,100 Hz by over 1 ms.
+It is an estimate. It ignores resampling, backend buffering and samples
+mixed during the interval. On the isolated 7.8 pair the controls had
+140 and 38 such intervals and both optimized runs had zero. The busiest
+isolated frames clustered around 2365–2371. The later packaged runs
+had 172, 45, 0 and 2 flags in table order. The retry guard saw the
+interactive copy still open and skipped the repeat. Recheck all four
+packaged routes with one instance, especially 2945 in 1.1 and 2888 in
+7.9. Measure a real window and audio backend before claiming stable
+output in the player.
+
+Final package passed check_vanilla.py. Film 6677 refreshes with 3248
+interior swaps, zero single-refresh gaps, menu gap 10, level bank gap
+65, 29.9 gameplay FPS for the Vanilla sample. The expected negative
+memory card tests rejected occupied, truncated, bad checksum and
+protected cases. State write, read and opt-in checks passed. Rebuilt
+the guest harness. Repeated PGXP, cache, ten Vulkan columns, guest
+checks and Legacy tests. Full check_motion.py on the package passed
+nine walks of 4600 frames and 14 controlled cases. No migration of
+settings or saves. Rechecked the active quick save against the older
+backup. SHA-256 still matched.
+
+The scratch folder contained 1093 files, 2,182,985,084 bytes before
+removal, including the private emulator copy, RAM snapshots, recordings
+of numeric traces, captures and build products. Free bytes just before
+cleanup on C/D/E were 23,399,854,080 / 206,632,910,848 / 38,421,037,056.
+Other workspace activity is outside this test folder. Preserve both
+save backups, existing builds, the new playable package and the
+pre-existing tools/psx cache. No changes to the other working tree.
+
+Removed only build-timing after checking its absolute path, file count,
+size, link attributes, process paths, Git status and saved evidence.
+Confirmed absence and rechecked the packaged EXE hash. Final C/D/E
+free bytes 23,404,412,928 / 206,632,910,848 / 40,602,947,584.
