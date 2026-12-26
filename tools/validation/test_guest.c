@@ -162,6 +162,7 @@ static int motion(const char *file, unsigned slot, const char *mode) {
          * impulse. Disable the manual boost shim on the reference run. */
         if (single) {
             CHECK(legacy_hatched(obj));
+            CHECK(!mem_r16(0xa48a0)); /* no frozen hit reaction */
             cpu_budget_configure(pass == 2 ? 32 : 8);
         }
         g_legacy_active=pass==1;
@@ -280,6 +281,10 @@ static void layer(int column, unsigned flags, float left, float right, unsigned 
         v[i].g = (uint8_t)(rgb >> 8);
         v[i].b = (uint8_t)rgb;
         v[i].u = column == 6;
+        if (column >= 7) {
+            v[i].grid = true;
+            v[i].uv_rect = rgb;
+        }
     }
     g_gpu_backend->triangle(&s, v, flags | PRIM_WORLD, 0, 0x10a);
 }
@@ -307,9 +312,17 @@ static int depth_test(void) {
         layer(i, semi | PRIM_TEXTURED | PRIM_RAW, 128, 128, 0);
         layer(i, 0, 192, 192, blue);
     }
-    g_gpu_backend->vram_sync(0, 0, 448, 16);
-    unsigned near[7], far[7];
-    for (int i = 0; i <= 6; i++) {
+    /* Same-plane markings win a rounding tie. A genuinely more distant
+     * surface and a crossing plane must retain normal depth ordering. */
+    layer(7, 0, 256, 256, red);
+    layer(7, 0, 256.001f, 256.001f, blue);
+    layer(8, 0, 256, 256, red);
+    layer(8, 0, 256.125f, 256.125f, blue);
+    layer(9, 0, 256, 256, red);
+    layer(9, 0, 128, 2048, blue);
+    g_gpu_backend->vram_sync(0, 0, 640, 16);
+    unsigned near[10], far[10];
+    for (int i = 0; i < 10; i++) {
         near[i] = g_vram[8*VRAM_W+64*i+8] & 0x7fff;
         far[i] = g_vram[8*VRAM_W+64*i+48] & 0x7fff;
         printf("column %d pixels %04x %04x\n", i, near[i], far[i]);
@@ -317,6 +330,9 @@ static int depth_test(void) {
     render_shutdown();
     SDL_Quit();
     CHECK(near[0] == 0x7c00 && far[0] == 31);
+    CHECK(near[7] == 0x7c00 && far[7] == 0x7c00);
+    CHECK(near[8] == 31 && far[8] == 31);
+    CHECK(near[9] == 0x7c00 && far[9] == 31);
     CHECK(near[1] > 31 && (near[1] & 31) && far[1] == 31);
     CHECK(near[2] == near[1] && near[3] == near[1]);
     CHECK(near[4] == 0x7c00 && near[5] == 0x7c00 && near[6] == 0x03e0);

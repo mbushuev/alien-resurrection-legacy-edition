@@ -14,10 +14,34 @@ static SDL_GPUTexture *upload(const uint16_t *src, int w, int h) {
 static void release(SDL_GPUTexture *image) { assert(image); released++; }
 
 static SDL_GPUTexture *get(uint16_t page, uint16_t clut, uint32_t rect) {
-    return texcache_get(ram, page, clut, rect, true);
+    return texcache_get(ram, page, clut, rect, true, NULL);
+}
+
+static void test_passes(void) {
+    unsigned passes = 99;
+    texcache_init(4, upload, release);
+    uint32_t pair = 1u << 16;
+    ram[0] = ram[1] = 0;
+    assert(texcache_get(ram, 256, 0, pair, true, &passes) && !passes);
+    ram[0] = 0x8000;
+    texcache_write(0,0,1,1,false);
+    assert(texcache_get(ram, 256, 0, pair, true, &passes) && passes == TEX_BLEND);
+    passes = 0;
+    assert(texcache_get(ram, 256, 0, pair, true, &passes) && passes == TEX_BLEND);
+    ram[1] = 1;
+    texcache_write(1,0,1,1,false);
+    assert(texcache_get(ram, 256, 0, pair, true, &passes) && passes == TEX_BOTH);
+    ram[0] = 0;
+    texcache_write(0,0,1,1,false);
+    assert(texcache_get(ram, 256, 0, pair, true, &passes) && passes == TEX_SOLID);
+    texcache_write(0,0,1,1,true);
+    assert(!texcache_get(ram, 256, 0, pair, true, &passes) && passes == TEX_BOTH);
+    texcache_shutdown();
+    assert(uploaded == released);
 }
 
 int main(void) {
+    test_passes();
     texcache_init(1, upload, release);
     ram[0] = 0x3210;
     ram[1025] = 0x8000;
@@ -97,8 +121,8 @@ int main(void) {
     a = get(256, 0, 0);
     assert(a && get(256 | 96, 123, 0) == a);
     for (unsigned i = 1; i < 56; i++)
-        assert(texcache_get(ram, 256, 0, i | (i << 16), false));
-    assert(!texcache_get(ram, 256, 0, 0x00380038u, false));
+        assert(texcache_get(ram, 256, 0, i | (i << 16), false, NULL));
+    assert(!texcache_get(ram, 256, 0, 0x00380038u, false, NULL));
     for (unsigned i = 56; i < 64; i++)
         assert(get(256, 0, i | (i << 16)));
     assert(!get(256, 0, 0x00400040u));

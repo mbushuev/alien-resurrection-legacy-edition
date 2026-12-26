@@ -76,7 +76,18 @@ typedef struct {
 #define TEX_TB_SIZE (8u * 1024u * 1024u)
 #define MAX_IMAGES 64
 
+enum { GRID_PLANES = 24 };
+typedef struct {
+    double a, b, c;
+    uint16_t page, clut;
+    uint32_t rect;
+    unsigned order;
+} GridPlane;
+
 static struct {
+    GridPlane planes[GRID_PLANES];
+    uint64_t plane_frame;
+    unsigned plane_count;
     SDL_GPUDevice *dev;
     SDL_Window *win;
     RenderConfig cfg;
@@ -434,6 +445,7 @@ static void flush_draws(void) {
     SDL_GPUTexture *current = NULL;
     bool cur_depth = false;
     uint32_t cur_pass = 99;
+    SDL_Rect scissor = {0};
     for (uint32_t i = 0; i < H.ndraws; i++) {
         DrawCmd *d = &H.draws[i];
         if (d->image) {
@@ -441,6 +453,7 @@ static void flush_draws(void) {
             SDL_GPUTextureSamplerBinding is = {H.images[d->image - 1], H.image_sampler};
             SDL_BindGPUFragmentSamplers(rp, 0, &is, 1);
             SDL_Rect isc = {d->sx * H.S, d->sy * H.S, d->sw * H.S, d->sh * H.S};
+            scissor = isc;
             SDL_SetGPUScissor(rp, &isc);
             SDL_DrawGPUPrimitives(rp, d->count, 1, d->first, 0);
             SDL_BindGPUFragmentSamplers(rp, 0, &ts, 1);
@@ -475,7 +488,10 @@ static void flush_draws(void) {
             cur_pass = d->pass;
         }
         SDL_Rect sc = {d->sx * H.S, d->sy * H.S, d->sw * H.S, d->sh * H.S};
-        SDL_SetGPUScissor(rp, &sc);
+        if (sc.x != scissor.x || sc.y != scissor.y || sc.w != scissor.w || sc.h != scissor.h) {
+            SDL_SetGPUScissor(rp, &sc);
+            scissor = sc;
+        }
         SDL_DrawGPUPrimitives(rp, d->count, 1, d->first, 0);
     }
     SDL_EndGPURenderPass(rp);
@@ -568,6 +584,18 @@ static uint32_t texwin(const GpuState *s) {
            ((uint32_t)s->tw_off_x << 10) | ((uint32_t)s->tw_off_y << 15);
 }
 
+/* The clear happens at the start of a render pass. An earlier fill or
+ * HUD draw in this batch does not use depth, so it can share the pass.
+ * Flushing it alone resolves the entire multisample VRAM unnecessarily. */
+static void queue_depth_clear(void) {
+    for (uint32_t i = 0; i < H.ndraws; i++)
+        if (H.draws[i].depth) {
+            flush_draws();
+            break;
+        }
+    H.depth_clear = true;
+}
+
 /* Queue triangles (n vertices, multiple of 3) with PS1 semantics for the
  * semi-transparency passes. */
 static void emit(const HwVertex *v, int n, uint32_t flags, uint16_t tpage,
@@ -582,8 +610,7 @@ static void emit(const HwVertex *v, int n, uint32_t flags, uint16_t tpage,
         flush_draws();
     if (depth && g_trace_pgxp) g_pgxp_stats.depth++;
     if (depth && H.depth_frame != g_gpu_flip_counter) {
-        flush_draws();
-        H.depth_clear = true;
+        queue_depth_clear();
         H.depth_frame = g_gpu_flip_counter;
     }
     if (H.nverts + (uint32_t)n * 2 > MAX_VERTS)
@@ -603,12 +630,13 @@ static void emit(const HwVertex *v, int n, uint32_t flags, uint16_t tpage,
     if (x2 > s->area_x2) x2 = s->area_x2;
     if (y2 > s->area_y2) y2 = s->area_y2;
     if (x1 > x2 || y1 > y2) return; /* outside the draw scissor */
+    unsigned passes = TEX_BOTH;
     SDL_GPUTexture *cached = NULL;
     if ((flags & PRIM_TEXTURED) && (flags & (PRIM_WORLD | PRIM_WEAPON)) &&
         layer != LAYER_UI_2D && !s->tw_mask_x && !s->tw_mask_y) {
         int w = x2 - x1 + 1, h = y2 - y1 + 1;
         bool prominent = (flags & PRIM_WEAPON) || w >= 64 || h >= 64 || w*h >= 1024;
-        cached = texcache_get(g_vram, tpage, (uint16_t)v->info[1], v->info[3], prominent);
+        cached = texcache_get(g_vram, tpage, (uint16_t)v->info[1], v->info[3], prominent, &passes);
     }
     uint32_t first = H.nverts;
     memcpy(&H.verts[H.nverts], v, sizeof(HwVertex) * (size_t)n);
@@ -629,8 +657,12 @@ static void emit(const HwVertex *v, int n, uint32_t flags, uint16_t tpage,
     if (!(flags & PRIM_SEMI)) {
         push_draw(cached, layer, depth, -1, 0, first, (uint32_t)n, s);
     } else if (flags & PRIM_TEXTURED) {
-        push_draw(cached, layer, depth, -1, 1, first, (uint32_t)n, s);
-        push_draw(cached, layer, depth, mode, 2, first, (uint32_t)n, s);
+        /* Omit only passes whose shader would discard every texel.
+         * This also lets adjacent particle triangles share a draw. */
+        if (passes & TEX_SOLID)
+            push_draw(cached, layer, depth, -1, 1, first, (uint32_t)n, s);
+        if (passes & TEX_BLEND)
+            push_draw(cached, layer, depth, mode, 2, first, (uint32_t)n, s);
     } else {
         push_draw(cached, layer, depth, mode, 0, first, (uint32_t)n, s);
     }
@@ -777,6 +809,46 @@ static void hw_triangle_clipped(const GpuState *s, const GVtx v[3],
     emit(hv, m, flags, tpage, s);
 }
 
+/* Two opaque GT4 grids can represent a marking and its backing wall.
+ * The guest draws both at exactly the same world depth. Perspective
+ * interpolation on different subdivisions can reverse that tie from one
+ * pixel to the next. Match the reciprocal-depth plane of the first grid
+ * and use guest material order only for surfaces on the same plane. */
+static void grid_order(HwVertex v[3], uint16_t page, uint16_t clut) {
+    if (H.plane_frame != g_gpu_flip_counter) {
+        H.plane_frame = g_gpu_flip_counter;
+        H.plane_count = 0;
+    }
+    double x = v[0].x, y = v[0].y;
+    double z = 1.0 / (v[0].w - 0.001);
+    for (unsigned i = H.plane_count; i && H.plane_count - i < GRID_PLANES; i--) {
+        GridPlane *p = &H.planes[(i-1) % GRID_PLANES];
+        if (fabs((p->a*x + p->b*y + p->c) - z) > z * 0.00001) continue;
+        int k;
+        for (k = 1; k < 3; k++) {
+            double q = p->a*v[k].x + p->b*v[k].y + p->c;
+            if (fabs(q*(v[k].w - 0.001) - 1.0) > 0.00001) break;
+        }
+        if (k != 3) continue;
+        if (p->page != page || p->clut != clut || p->rect != v->info[3]) {
+            if (p->order < 32) p->order++;
+            p->page = page;
+            p->clut = clut;
+            p->rect = v->info[3];
+        }
+        /* A common scale leaves UV ratios unchanged. */
+        for (k = 0; k < 3; k++) v[k].w *= 1.0f - p->order / 65536.0f;
+        return;
+    }
+    double dx = v[1].x-x, dy = v[1].y-y, ex = v[2].x-x, ey = v[2].y-y;
+    double area = dx*ey - dy*ex;
+    if (fabs(area) < 1.0) return;
+    double dz = 1.0 / (v[1].w - 0.001) - z, ez = 1.0 / (v[2].w - 0.001) - z;
+    double a = (dz*ey - dy*ez) / area, b = (dx*ez - dz*ex) / area;
+    H.planes[H.plane_count++ % GRID_PLANES] =
+        (GridPlane){a,b,z-a*x-b*y,page,clut,v->info[3],0};
+}
+
 static void hw_triangle(const GpuState *s, const GVtx v[3], uint32_t flags,
                         uint16_t clut, uint16_t tpage) {
     int lim = span_limit_x(flags);
@@ -855,6 +927,9 @@ static void hw_triangle(const GpuState *s, const GVtx v[3], uint32_t flags,
         if (all_precise)
             hv[i].w = persp_w(v[i].fz);
     }
+    if (surface && all_tracked && !g_pgxp_depth && !(flags & PRIM_SEMI) &&
+        v[0].grid && v[1].grid && v[2].grid)
+        grid_order(hv, tpage, clut);
     emit(hv, 3, flags, tpage, s);
 }
 
@@ -1045,8 +1120,8 @@ static void hw_vram_write(const GpuState *s, int x, int y, int w, int h,
 
 static void hw_fill(int x, int y, int w, int h, uint16_t color) {
     if (H.depth && w >= 256 && h >= 128) {
-        flush_draws();
-        H.depth_clear = true;
+        queue_depth_clear();
+        H.plane_count = 0;
     }
     g_gpu_sw.fill(x, y, w, h, color);
     /* a fill ignores draw area and mask: queue an untextured quad */
@@ -1162,6 +1237,7 @@ static void hw_vram_reload(void) {
     H.ndraws = 0;
     H.nverts = 0;
     H.depth_clear = true;
+    H.plane_count = 0;
     upload_rect(0, 0, VRAM_W, VRAM_H, false);
     H.dirty = false;
 }
@@ -1364,6 +1440,26 @@ static void submit_frame(void) {
     H.inflight_pos = (H.inflight_pos + 1) % 2;
 }
 
+static void ensure_offscreen(int w, int h) {
+    if (H.offscreen && H.off_w == w && H.off_h == h) return;
+    if (H.offscreen)
+        SDL_ReleaseGPUTexture(H.dev, H.offscreen);
+    H.offscreen = make_texture(w, h, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET |
+                                     SDL_GPU_TEXTUREUSAGE_SAMPLER);
+    H.off_w = w;
+    H.off_h = h;
+}
+
+/* Include the full display shader in a paced test without reading back
+ * pixels, acquiring a real window or interfering with the player's input. */
+void render_benchmark(void) {
+    if (!H.dev) fatal("Benchmark needs hardware rendering");
+    present_prepare();
+    ensure_offscreen(1920, 1080);
+    display_pass(H.offscreen, H.disp_off_pipe, 1920, 1080);
+    submit_frame();
+}
+
 void render_present(void) {
     if (!H.dev)
         return;
@@ -1384,13 +1480,7 @@ void render_present(void) {
         gpu_display_info(&d);
         int h = (d.h > 0 && d.h <= 512 ? d.h : 240) * H.S;
         int w = (int)((float)h * (g_ws_enabled ? g_ws_aspect : 4.0f / 3.0f) + 0.5f);
-        if (!H.offscreen || H.off_w != w || H.off_h != h) {
-            if (H.offscreen)
-                SDL_ReleaseGPUTexture(H.dev, H.offscreen);
-            H.offscreen = make_texture(w, h, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET |
-                                                 SDL_GPU_TEXTUREUSAGE_SAMPLER);
-            H.off_w = w, H.off_h = h;
-        }
+        ensure_offscreen(w, h);
         ensure_download(w, h);
         display_pass(H.offscreen, H.disp_off_pipe, w, h);
         SDL_GPUCopyPass *cp = SDL_BeginGPUCopyPass(H.cmd);

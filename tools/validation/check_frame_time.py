@@ -1,0 +1,125 @@
+"""Private Legacy 5x checks. Use copied USA save states in a new directory."""
+import argparse
+import csv
+from math import ceil
+from pathlib import Path
+import statistics
+import subprocess
+
+
+def launch(args, options):
+    args.out.mkdir()
+    cmd = [args.exe, "--disc", args.cue, "--headless", "--save-dir", ".", "--profile", "legacy",
+           "--skip-intro", "--trace-perf", "--aspect", "16:9", "--renderer", "hw", "--gpu-driver", "vulkan",
+           "--scale", "5", "--msaa", "4", "--texture-cache", "--texture-filter", "mmpx4",
+           "--mipmaps", "--anisotropy", "16", "--scaler", "lanczos", "--fmv-scaler", "lanczos",
+           "--hd-textures", "--pgxp-cpu", "--pgxp-cull", "--true-color", "--textures", args.textures]
+    path = args.out / "run.log"
+    with path.open("xb") as log:
+        subprocess.run(cmd + options, cwd=args.out, stdout=log, stderr=subprocess.STDOUT,
+                       timeout=240, check=True)
+    lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    if args.state and not any(l.startswith("[I state] loaded ") for l in lines):
+        raise ValueError("State failed to load")
+    return lines
+
+
+def rows(lines, tag, first, stop):
+    result = []
+    for line in lines:
+        if line.startswith(f"[I {tag:5}] "):
+            row = tuple(map(int, line[10:].split()))
+            if first <= row[0] < stop:
+                result.append(row)
+    if [r[0] for r in result] != list(range(first, stop)):
+        raise ValueError(f"{tag} needs a continuous frame range")
+    return result
+
+
+def percentile(values, p):
+    return sorted(values)[ceil(len(values) * p / 100) - 1]
+
+
+def report(lines, first=2200, stop=3140):
+    perf = rows(lines, "perf", first, stop)
+    av = rows(lines, "av", first, stop)
+    ticks = rows(lines, "pace", first, stop)
+    spans = [b[1] - a[1] for a, b in zip(ticks, ticks[1:])]
+    cost = [r[1] + r[2] for r in perf]
+    if min(spans) < 0 or min(r[3] for r in av) < 0 or sum(spans) == 0:
+        raise ValueError("Expected paced output with a valid audio device")
+    flips = av[-1][1] - av[0][1]
+    return dict(count=len(cost), flips=flips, fps=round(flips * 1e6 / sum(spans), 3),
+                work_median_us=round(statistics.median(cost)), work_p95_us=percentile(cost, 95),
+                work_peak_us=max(cost), over_budget=sum(x * 33868800 > 566107000000 for x in cost),
+                interval_p95_us=percentile(spans, 95), interval_peak_us=max(spans),
+                gaps_over_25ms=sum(t > 25000 for t in spans), passes=sum(r[4] for r in perf),
+                draws=sum(r[5] for r in perf), min_audio_frames=min(r[3] for r in av),
+                dropped_samples=av[-1][4] - av[0][4])
+
+
+def marking(args):
+    """L01S01, frame 19799. Keep only the numeric measurements in Git."""
+    from PIL import Image, ImageChops
+    if not args.state:
+        raise ValueError("The ladder view needs the private 19799 save")
+    opts = ["--load-state", f"800:{args.state}", "--frames", "19855", "--trace-pgxp",
+            "--mouse", "19820:15:2:0", "--mouse", "19835:15:-2:0"]
+    for frame in range(19821, 19854):
+        opts += ["--shot", f"{frame}:{frame}.png"]
+    lines = launch(args, opts)
+    meshes = rows(lines, "mesh", 19821, 19854)
+    if not meshes[0][1] or len({row[1:] for row in meshes}) != 1:
+        raise ValueError("Moving viewmodel on a fixed idle mesh")
+    yellow, gun, previous = [], [], None
+    for frame in range(19821, 19854):
+        with Image.open(args.out / f"{frame}.png") as im:
+            if im.size != (2133, 1200):
+                raise ValueError("Expected 5x widescreen output")
+            tile = im.crop((680, 250, 1240, 640))
+            yellow.append(sum(r > 45 and r > 1.3*g and 4*b < r for r, g, b in tile.getdata()))
+            pistol = im.crop((1540, 945, 1710, 1190))
+        if previous is not None:
+            diff = ImageChops.difference(pistol, previous)
+            gun.append(sum(max(rgb) > 8 for rgb in diff.getdata()))
+        previous = pistol
+    if min(yellow) < 51000 or max(yellow) > 56000 or statistics.median(gun) > 100:
+        raise ValueError((yellow, gun))
+    return dict(mark_min=min(yellow), mark_max=max(yellow),
+                gun_median=statistics.median(gun), gun_peak=max(gun), mesh_frames=len(meshes))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    for key in ("exe", "cue", "textures", "out"):
+        parser.add_argument(key, type=Path)
+    parser.add_argument("route", choices=("arrow", "1.1", "7.8", "7.9", "8.4"))
+    parser.add_argument("--state", type=Path, help="19799 for arrow, or 2170 from a matching section")
+    parser.add_argument("--save-lead", action="store_true", help="Save a private lead-in for repeated tests")
+    args = parser.parse_args()
+    for key in ("exe", "cue", "textures", "state"):
+        value = getattr(args, key)
+        if value:
+            setattr(args, key, value.resolve(strict=True))
+    if args.route == "arrow":
+        result = marking(args)
+    else:
+        level, section = map(int, args.route.split("."))
+        dest = f"{section*256+level:x}:2"
+        opts = ["--trace-av", "--pace-test", "--frames", "3140", "--press", "865:cross:8",
+                "--poke", "874:a4612:"+dest, "--poke", "874:96bbe:"+dest, "--press", "1920:cross:6",
+                "--stick", "2300:1000:128:0:128:128", "--press", "2890:r2:6"]
+        if args.state:
+            opts += ["--load-state", f"800:{args.state}"]
+        if args.save_lead:
+            opts += ["--save-state", "2170:lead.state"]
+        result = report(launch(args, opts))
+    with (args.out / "summary.csv").open("x", newline="") as out:
+        writer = csv.DictWriter(out, fieldnames=result, lineterminator="\n")
+        writer.writeheader()
+        writer.writerow(result)
+    print(result)
+
+
+if __name__ == "__main__":
+    main()

@@ -21,6 +21,7 @@ static struct {
     unsigned phase;
     int local[3], base[3], root[3];
     double pose[3][3], basis[3][3], translation[3], rotation[3][3];
+    double target[3][3], expected[3][3], lock;
 } gun;
 static struct {
     bool valid;
@@ -49,7 +50,7 @@ void pgxp_weapon_matrix(const CPU *c, uint32_t pc) {
         /* Cancel the view and its inverse only when all nine entries
          * are within the Q12 rounding envelope. Preserve lean and bob. */
         const double scale[3] = {-8.0, -6.4, 8.0};
-        bool aligned = true;
+        double residual = 0;
         for (int i = 0; i < 3; i++) {
             gun.base[i] = (int32_t)(ctrl[5+i] + data[25+i]);
             for (int j = 0; j < 3; j++) {
@@ -57,21 +58,29 @@ void pgxp_weapon_matrix(const CPU *c, uint32_t pc) {
                 for (int k = 0; k < 3; k++)
                     a += coefficient(ctrl, i, k) * gun.pose[k][j];
                 gun.basis[i][j] = a;
-                if (fabs(a - (i == j ? scale[i] : 0)) > 0.010)
-                    aligned = false;
+                residual = fmax(residual, fabs(a - (i == j ? scale[i] : 0)));
             }
         }
+        /* A tilted camera can leave a small, yaw-dependent rotation
+         * even at rest. Cancel that residual in the idle viewmodel only,
+         * fading out before larger authored rotations. Keep checking
+         * the real (unlocked) basis against the guest at both stages. */
+        uint32_t movement = mem_r32(0xa49ec) & 0x1fffffffu;
+        bool still = movement >= 0x10000 && movement <= 0x1fff9c &&
+                     !(mem_r32(movement + 96) & 4095);
+        gun.lock = still ? fmin(1.0, fmax(0.0, (0.50 - residual) / 0.25)) : 0;
         for (int i = 0; i < 3; i++) {
             double t = i == 2 ? 256.0 : 0;
             for (int j = 0; j < 3; j++) {
-                if (aligned) gun.basis[i][j] = i == j ? scale[i] : 0;
+                if (residual <= 0.010) gun.basis[i][j] = i == j ? scale[i] : 0;
                 t += gun.basis[i][j] * gun.local[j];
             }
             if (fabs(t - gun.base[i]) > 24) {
                 gun.phase = 0;
                 return;
             }
-            gun.translation[i] = t;
+            double stable = (i == 2 ? 256.0 : 0) + scale[i] * gun.local[i];
+            gun.translation[i] = t + gun.lock * (stable - t);
         }
         gun.phase = 2;
     } else if (pc == 0x205d4) {
@@ -92,7 +101,10 @@ void pgxp_weapon_matrix(const CPU *c, uint32_t pc) {
                     return;
                 }
                 gun.pose[i][j] = a;
-                t += a * vec[j];
+                double stable = (i == 1 ? -6.4 : i == 0 ? -8.0 : 8.0) *
+                                (int16_t)mem_r16(0x92ea4 + 2*(3*i+j)) / 4096.0;
+                gun.target[i][j] = a + gun.lock * (stable - a);
+                t += gun.target[i][j] * vec[j];
             }
             gun.root[i] = (int32_t)(ctrl[5+i] + data[25+i]);
             gun.translation[i] = t;
@@ -102,9 +114,13 @@ void pgxp_weapon_matrix(const CPU *c, uint32_t pc) {
         int col = pc == 0x8349c ? 0 : pc == 0x834cc ? 1 : 2;
         if (gun.phase != (unsigned)(3+col)) return;
         for (int i = 0; i < 3; i++) {
-            double a = 0;
-            for (int k = 0; k < 3; k++) a += gun.pose[i][k] * vec[k];
-            gun.rotation[i][col] = a / 4096.0;
+            double a = 0, target = 0;
+            for (int k = 0; k < 3; k++) {
+                a += gun.pose[i][k] * vec[k];
+                target += gun.target[i][k] * vec[k];
+            }
+            gun.expected[i][col] = a / 4096.0;
+            gun.rotation[i][col] = target / 4096.0;
         }
         gun.phase++;
         if (gun.phase == 6 && g_trace_pgxp)
@@ -121,7 +137,7 @@ static void correct_weapon(const uint32_t *ctrl, int vx, int vy, int vz, double 
     for (int i = 0; i < 3; i++) {
         if ((int32_t)ctrl[5+i] != gun.root[i]) root = false;
         for (int j = 0; j < 3 && root; j++)
-            if (fabs(coefficient(ctrl, i, j) - gun.rotation[i][j]) > 0.002) root = false;
+            if (fabs(coefficient(ctrl, i, j) - gun.expected[i][j]) > 0.002) root = false;
     }
     for (int i = 0; i < 3; i++) {
         if (root)

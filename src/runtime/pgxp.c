@@ -1,4 +1,4 @@
-#include "pgxp.h"
+#include "pgxp_inline.h"
 #include <math.h>
 #include <stdlib.h>
 
@@ -9,7 +9,7 @@ bool g_pgxp, g_pgxp_cpu, g_pgxp_cull, g_pgxp_cache, g_pgxp_depth, g_pgxp_world;
 float g_pgxp_tolerance = 2.0f;
 
 static PgxpVtx g_gte[3];
-static PgxpWord g_gpr[32], g_ram_sh[0x200000 / 4], g_spad_sh[0x400 / 4];
+PgxpWord g_pgxp_gpr[32], g_pgxp_ram[0x200000 / 4], g_pgxp_spad[0x400 / 4];
 
 /* Projected coordinates remain homogeneous. A nonzero generation validates
  * X/Y and its Z divisor, while separate byte tags validate each axis.
@@ -21,23 +21,14 @@ static uint32_t serial;
 typedef struct { uint64_t frame; uint32_t key, id; } CacheSlot;
 static CacheSlot cache[8192];
 
-static PgxpWord *mem_slot(uint32_t a) {
-    uint32_t p = a & 0x1FFFFFFFu;
-    if (p < 0x00800000u)
-        return &g_ram_sh[(p & 0x1FFFFC) >> 2];
-    if ((p & 0xFFFFFC00u) == 0x1F800000u)
-        return &g_spad_sh[(p & 0x3FC) >> 2];
-    return NULL;
-}
-
-void pgxp_save_gpr(PgxpWord out[32]) { memcpy(out, g_gpr, sizeof g_gpr); }
-void pgxp_restore_gpr(const PgxpWord in[32]) { memcpy(g_gpr, in, sizeof g_gpr); }
+void pgxp_save_gpr(PgxpWord out[32]) { memcpy(out, g_pgxp_gpr, sizeof g_pgxp_gpr); }
+void pgxp_restore_gpr(const PgxpWord in[32]) { memcpy(g_pgxp_gpr, in, sizeof g_pgxp_gpr); }
 
 void pgxp_reset(void) {
     memset(g_gte, 0, sizeof g_gte);
-    memset(g_gpr, 0, sizeof g_gpr);
-    memset(g_ram_sh, 0, sizeof g_ram_sh);
-    memset(g_spad_sh, 0, sizeof g_spad_sh);
+    memset(g_pgxp_gpr, 0, sizeof g_pgxp_gpr);
+    memset(g_pgxp_ram, 0, sizeof g_pgxp_ram);
+    memset(g_pgxp_spad, 0, sizeof g_pgxp_spad);
     memset(cache, 0, sizeof cache);
     memset(pool, 0, sizeof pool);
     serial = 0;
@@ -210,7 +201,7 @@ static bool unpack(PgxpWord word, uint32_t raw, PgxpVtx *out) {
 }
 
 bool pgxp_lookup(uint32_t addr, uint32_t word, PgxpVtx *out) {
-    PgxpWord *s = addr ? mem_slot(addr) : NULL;
+    PgxpWord *s = addr ? pgxp_mem_slot(addr) : NULL;
     return s && unpack(*s, word, out) && in_tol(out);
 }
 
@@ -283,7 +274,7 @@ void pgxp_gt4_grid(uint32_t packet, unsigned cells, const PgxpVtx corners[4]) {
             for (unsigned k = 0; k < 4; k++) {
                 unsigned row = j + (k >> 1), col = i + (k & 1);
                 uint32_t addr = packet + 8 + k*12;
-                PgxpWord *slot = mem_slot(addr);
+                PgxpWord *slot = pgxp_mem_slot(addr);
                 if (slot && mem_r32(addr) == raw[row][col])
                     *slot = grid[row][col];
             }
@@ -293,7 +284,7 @@ void pgxp_gt4_grid(uint32_t packet, unsigned cells, const PgxpVtx corners[4]) {
 
 void pgxp_commit(unsigned reg, PgxpWord word) {
     if (reg)
-        g_gpr[reg] = word;
+        g_pgxp_gpr[reg] = word;
 }
 
 static PgxpVtx gte_value(unsigned reg) {
@@ -306,7 +297,7 @@ PgxpWord pgxp_load_word(uint32_t insn, uint32_t addr, const PgxpWord *forward) {
     unsigned op = insn >> 26, rt = (insn >> 16) & 31;
     if (op == 0x12 && ((insn >> 21) & 31) == 0)
         return tag(gte_value((insn >> 11) & 31));
-    PgxpWord zero = {0}, *s = mem_slot(addr);
+    PgxpWord zero = {0}, *s = pgxp_mem_slot(addr);
     if (op == 0x23)
         return s ? *s : zero;
     if (!g_pgxp_cpu)
@@ -319,7 +310,7 @@ PgxpWord pgxp_load_word(uint32_t insn, uint32_t addr, const PgxpWord *forward) {
     }
     if (op != 0x22 && op != 0x26)
         return zero;
-    PgxpWord result = forward ? *forward : g_gpr[rt];
+    PgxpWord result = forward ? *forward : g_pgxp_gpr[rt];
     if (!s)
         s = &zero;
     if (op == 0x22)
@@ -330,11 +321,11 @@ PgxpWord pgxp_load_word(uint32_t insn, uint32_t addr, const PgxpWord *forward) {
 }
 
 void pgxp_store_word(uint32_t insn, uint32_t addr) {
-    PgxpWord *s = mem_slot(addr);
+    PgxpWord *s = pgxp_mem_slot(addr);
     if (!s)
         return;
     unsigned op = insn >> 26, rt = (insn >> 16) & 31, k = addr & 3;
-    PgxpWord v = g_gpr[rt];
+    PgxpWord v = g_pgxp_gpr[rt];
     if (op == 0x2B) {
         *s = v;
     } else if (op == 0x3A) {
@@ -357,7 +348,7 @@ void pgxp_alu(uint32_t w, uint32_t a, uint32_t b, uint32_t result) {
     unsigned dest = op ? rt : (w >> 11) & 31;
     if (!dest)
         return;
-    PgxpWord x = g_gpr[rs], y = g_gpr[rt], out = {0};
+    PgxpWord x = g_pgxp_gpr[rs], y = g_pgxp_gpr[rt], out = {0};
     if ((!op && (fn == 0x21 || fn == 0x25) && (!rs || !rt)) ||
         ((op == 8 || op == 9 || op == 13) && !(w & 65535))) {
         out = op || rs ? x : y;
@@ -429,17 +420,17 @@ void pgxp_alu(uint32_t w, uint32_t a, uint32_t b, uint32_t result) {
         }
         /* LUI and unrelated computations intentionally clear old tags. */
     }
-    g_gpr[dest] = out;
+    g_pgxp_gpr[dest] = out;
 }
 
 void pgxp_mfc2(int rt, int rd) { pgxp_commit((unsigned)rt, tag(gte_value((unsigned)rd))); }
 void pgxp_mtc2(int rd, int rt) {
     PgxpVtx v = {0};
-    unpack(g_gpr[rt], g_cpu->r[rt], &v);
+    unpack(g_pgxp_gpr[rt], g_cpu->r[rt], &v);
     pgxp_gte_set(rd, &v);
 }
 void pgxp_swc2(uint32_t addr, int rd) {
-    PgxpWord *s = mem_slot(addr);
+    PgxpWord *s = pgxp_mem_slot(addr);
     if (s) *s = tag(gte_value((unsigned)rd));
 }
 void pgxp_lwc2(int rd, uint32_t addr) {
@@ -448,14 +439,14 @@ void pgxp_lwc2(int rd, uint32_t addr) {
     pgxp_gte_set(rd, &v);
 }
 void pgxp_lw(int rt, uint32_t addr) {
-    PgxpWord *s = mem_slot(addr);
+    PgxpWord *s = pgxp_mem_slot(addr);
     pgxp_commit((unsigned)rt, s ? *s : (PgxpWord){0});
 }
 void pgxp_sw(uint32_t addr, int rt) {
-    PgxpWord *s = mem_slot(addr);
-    if (s) *s = g_gpr[rt];
+    PgxpWord *s = pgxp_mem_slot(addr);
+    if (s) *s = g_pgxp_gpr[rt];
 }
-void pgxp_mov(int rd, int rs) { pgxp_commit((unsigned)rd, g_gpr[rs]); }
+void pgxp_mov(int rd, int rs) { pgxp_commit((unsigned)rd, g_pgxp_gpr[rs]); }
 
 bool g_trace_pgxp;
 PgxpStats g_pgxp_stats;
@@ -497,8 +488,8 @@ void pgxp_trace_miss(uint32_t addr) {
 
 void pgxp_trace_op(uint32_t pc, uint32_t op, int rs, int rt, uint32_t a, uint32_t b) {
     float h;
-    if ((rs && (axis(g_gpr[rs], 0, a, &h) || axis(g_gpr[rs], 2, a, &h))) ||
-        (rt && (axis(g_gpr[rt], 0, b, &h) || axis(g_gpr[rt], 2, b, &h))))
+    if ((rs && (axis(g_pgxp_gpr[rs], 0, a, &h) || axis(g_pgxp_gpr[rs], 2, a, &h))) ||
+        (rt && (axis(g_pgxp_gpr[rt], 0, b, &h) || axis(g_pgxp_gpr[rt], 2, b, &h))))
         note_site("alu", (Writer){pc, op});
 }
 

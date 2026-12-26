@@ -22,7 +22,9 @@ CASES = (
     (7, 9, 2721, 7, 21, "pounce"),
     (7, 4, 2533, 9, 19, "leap"),
     (7, 9, 2622, 8, 19, "leap"),
-    (8, 4, 3100, 13, 19, "hatch"),
+    # An unimpeded leap. The 3100 snapshot freezes player damage
+    # feedback mid-hit. Test that window on the live route instead.
+    (8, 4, 3278, 13, 19, "hatch"),
 )
 
 
@@ -87,6 +89,12 @@ def walk(args, route):
                     name+" player caught on the corner")
             require(any(1115 <= ticks.get(r[0], 0) <= 1130 and r[1:3] == (7, 21) and r[15] == 352
                         for r in actors), name+" opening warrior strike")
+            # DuckStation gave 32/168. At one decrement per refresh
+            # the range check had almost expired (43/16).
+            ai = next((r for r in records(lines, "mind") if r[1:3] == (7, 21)
+                       and ticks.get(r[0]) == 1242), None)
+            require(ai and abs((ai[9] >> 8)-32) <= 5 and abs((ai[10] & 255)-168) <= 5,
+                    name+" warrior countdowns")
         if (level, section) == (8, 4):
             for slot in (12, 13):
                 peak = max((r[5] for r in actors if r[1:3] == (slot, 19)
@@ -103,6 +111,9 @@ def walk(args, route):
             high = max((r[5] for r in actors if r[1:3] == (12, 19)
                         and 1430 <= ticks.get(r[0], 0) <= 1500), default=0)
             require(abs(high/4096-351) < 3, name+" survivor leap")
+            second = max((r[5] for r in actors if r[1:3] == (12, 19)
+                          and 1610 <= ticks.get(r[0], 0) <= 1700), default=0)
+            require(abs(second/4096-278) <= 16, name+" close contact leap")
             positions = [r for r in game if r[0] in ticks and r[5] > 500]
             moving = next((r[5] for r in positions if r[11:14:2] != positions[0][11:14:2]), 0)
             require(abs(moving-1066) <= 10, name+" scripted release")

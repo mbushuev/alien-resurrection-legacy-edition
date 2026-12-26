@@ -85,6 +85,30 @@ static void encounters(void) {
     assert(result(SITE_FACE_SOUND,3)==3 && result(SITE_FACE_TURN,3)==3);
     cpu.r[31]=0;
     cpu.r[17]=0x80120000;
+    cpu.r[16]=0x80122000;
+    word(0x120064,cpu.r[16]);
+    word(0xa86a4,1);
+    half(0x120142,21);
+    for (unsigned site=SITE_WARRIOR_RANGE; site<=SITE_WARRIOR_TARGET; site++) {
+        unsigned countdown = 60;
+        for (unsigned now=1; now<=180; now++) {
+            word(0xa49c4,now);
+            countdown = result(site,countdown-1);
+            assert(countdown == 60-now/3);
+            assert(result(site,UINT32_MAX)==UINT32_MAX);
+        }
+        word(0xa49c4,4);
+        word(0xa86a4,2);
+        assert(result(site,4)==4);
+        word(0xa86a4,1);
+        assert(result(site,4)==5);
+        half(0x120142,15);
+        assert(result(site,4)==4);
+        half(0x120142,21);
+    }
+    word(0x120064,0);
+    cpu.r[16]=0;
+    word(0xa49c4,9);
     for (unsigned d=1; d<=8; d++) {
         word(0xa86a4,d);
         half(0x120142,21);

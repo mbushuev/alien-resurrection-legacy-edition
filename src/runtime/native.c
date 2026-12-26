@@ -848,10 +848,25 @@ void ALIEN_80050730(CPU *c) {
         return;
     }
     if (g_legacy_active && g_legacy_60 && legacy_gameplay()) {
-        /* Both the scripted launch and the survivor's subsequent
-         * combat jump use the original single-refresh impulse. */
+        /* The scripted launch and the start of the survivor's combat
+         * jump use the original single-refresh impulse. */
         uint32_t obj = c->r[4], player = mem_r32(0xa49e8);
         if (legacy_hatched(obj)) {
+            /* The live reference steps twice as far apart during the
+             * ascent after a point-blank hit. Approximate that window
+             * with the player's damage feedback (set at 0x518e8, decays
+             * at 0x519bc). Limit it to a rising actor in contact range.
+             * Keep horizontal launches and falling contacts unchanged. */
+            if (mem_r16(rg(0x800A48A0u)) && (int32_t)mem_r32(obj + OBJ_VELOCITY + 4) > 0 &&
+                !mem_r32(obj + OBJ_PUSH) && !mem_r32(obj + OBJ_PUSH + 8)) {
+                int64_t dx = (int32_t)(mem_r32(obj + 48) - mem_r32(player + 48));
+                int64_t dz = (int32_t)(mem_r32(obj + 56) - mem_r32(player + 56));
+                const int64_t reach = 64 << 12;
+                if (dx > -reach && dx < reach && dx*dx + dz*dz < reach*reach) {
+                    legacy_leap(c);
+                    return;
+                }
+            }
             ALIEN_80050730__orig(c);
             return;
         }

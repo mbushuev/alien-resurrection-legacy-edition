@@ -30,13 +30,16 @@ does not reproduce every slowdown. The target depends on scene and host load.
 
 Scripted routes keep their 30 Hz reference. Most pursuit uses a nominal
 20 Hz stride. Soldiers use three ticks in the closing run and four in
-other actions. Warriors spread a single
-move across the collision checks during the close run. Facehuggers keep
+other actions. Warriors spread a single move across the collision checks
+during the close run. Their target and range timers count three-refresh
+intervals. Facehuggers keep
 the original egg launch impulse and use separate steering, footstep and
 post-implantation timing. For a facehugger emerging from an egg,
 the open animation can trigger the launch between two normal polls.
-The survivor uses the single-refresh jump after implantation. The
-60 Hz contact check limits hits on ascent to the close-attack radius.
+The survivor starts with a single-refresh jump after implantation.
+After a close hit on a vertical ascent, apply two-refresh physics while
+the player's damage feedback is active. The 60 Hz contact check limits
+hits on ascent to the close-attack radius.
 This is an approximation of the observed hit windows.
 Legacy keeps the extra poses between reference updates and checks movement
 against the level on every refresh. Leap displacement and momentum are
@@ -151,7 +154,9 @@ The [DuckStation comparison](research/2026-12-26-encounters.md)
 includes live attacks, all 50 lift endpoints and 12 close-up views.
 The [next comparison](research/2026-12-26-stagecheck.md) measures the
 two hatches, the opening soldier attack, the remaining differences
-and restores during lift travel. Run the synthetic depth test and all
+and restores during lift travel. The [frame time study](research/2026-12-26-frame-time.md)
+includes a paced Vulkan test, the idle pistol, overlapping wall markings
+and a further comparison of live attacks. Run the synthetic depth test and all
 USA lift panels with the following commands.
 
 ```sh

@@ -12,7 +12,7 @@
  */
 #include "psx.h"
 #include "savestate.h"
-#include "pgxp.h"
+#include "pgxp_inline.h"
 #include "legacy.h"
 
 /* When true, jal/jalr targets that have recompiled code are executed
@@ -45,7 +45,7 @@ typedef struct {
 static inline void retire_load(CPU *c, const PendingLoad *load) {
     c->r[load->reg] = load->val;
     if (g_pgxp)
-        pgxp_commit((unsigned)load->reg, load->shadow);
+        g_pgxp_gpr[load->reg] = load->shadow;
 }
 
 /* USA gameplay waits for the VBlank handler to clear gp+0x170.
@@ -110,9 +110,11 @@ void interp_run(CPU *c, uint32_t pc, uint32_t stop_ra) {
                 cpu_service_events(c);
         }
 
-        /* apply pending load after this instruction reads operands */
-        PendingLoad cur_load = pend;
-        pend.reg = 0;
+        /* Leave the preceding shadow in place until the instruction
+         * actually produces a new load. On Win64, copying the entire
+         * pending record through the main loop spills the tag vector. */
+        int load_reg = 0;
+        uint32_t load_val = 0;
 
         uint32_t op = w >> 26, rs = (w >> 21) & 31, rt = (w >> 16) & 31,
                  rd = (w >> 11) & 31, sa = (w >> 6) & 31, fn = w & 63;
@@ -209,7 +211,7 @@ void interp_run(CPU *c, uint32_t pc, uint32_t stop_ra) {
         case 0x0E: wr_reg = rt; wr_val = RS ^ imm; break;
         case 0x0F: wr_reg = rt; wr_val = imm << 16; break;
         case 0x10:
-            if (rs == 0) { pend.reg = (int)rt; pend.val = cop0_read(c, (int)rd); }
+            if (rs == 0) { load_reg = (int)rt; load_val = cop0_read(c, (int)rd); }
             else if (rs == 4) cop0_write(c, (int)rd, RT);
             else if (rs == 0x10 && fn == 0x10) cop0_rfe(c);
             break;
@@ -219,9 +221,9 @@ void interp_run(CPU *c, uint32_t pc, uint32_t stop_ra) {
                 if (g_pgxp && g_camera.drawing_weapon && w == 0x4a486012u)
                     pgxp_weapon_matrix(c, p);
             } else if (rs == 0) {
-                pend.reg = (int)rt; pend.val = gte_read_data(c, (int)rd);
+                load_reg = (int)rt; load_val = gte_read_data(c, (int)rd);
             }
-            else if (rs == 2) { pend.reg = (int)rt; pend.val = gte_read_ctrl(c, (int)rd); }
+            else if (rs == 2) { load_reg = (int)rt; load_val = gte_read_ctrl(c, (int)rd); }
             else if (rs == 4) {
                 gte_write_data(c, (int)rd, RT);
                 if (rd >= 12 && rd <= 15)
@@ -229,15 +231,15 @@ void interp_run(CPU *c, uint32_t pc, uint32_t stop_ra) {
             }
             else if (rs == 6) gte_write_ctrl(c, (int)rd, RT);
             break;
-        case 0x20: pend.reg = (int)rt; pend.val = (uint32_t)(int32_t)(int8_t)mem_r8(RS + simm); break;
-        case 0x21: pend.reg = (int)rt; pend.val = sx16(mem_r16(RS + simm)); break;
-        case 0x22: { uint32_t base = (cur_load.reg == (int)rt) ? cur_load.val : RT; pend.reg = (int)rt; pend.val = mem_lwl(base, RS + simm); break; }
+        case 0x20: load_reg = (int)rt; load_val = (uint32_t)(int32_t)(int8_t)mem_r8(RS + simm); break;
+        case 0x21: load_reg = (int)rt; load_val = sx16(mem_r16(RS + simm)); break;
+        case 0x22: { uint32_t base = (pend.reg == (int)rt) ? pend.val : RT; load_reg = (int)rt; load_val = mem_lwl(base, RS + simm); break; }
         case 0x23:
-            pend.reg = (int)rt; pend.val = mem_r32(RS + simm);
+            load_reg = (int)rt; load_val = mem_r32(RS + simm);
             break;
-        case 0x24: pend.reg = (int)rt; pend.val = mem_r8(RS + simm); break;
-        case 0x25: pend.reg = (int)rt; pend.val = mem_r16(RS + simm); break;
-        case 0x26: { uint32_t base = (cur_load.reg == (int)rt) ? cur_load.val : RT; pend.reg = (int)rt; pend.val = mem_lwr(base, RS + simm); break; }
+        case 0x24: load_reg = (int)rt; load_val = mem_r8(RS + simm); break;
+        case 0x25: load_reg = (int)rt; load_val = mem_r16(RS + simm); break;
+        case 0x26: { uint32_t base = (pend.reg == (int)rt) ? pend.val : RT; load_reg = (int)rt; load_val = mem_lwr(base, RS + simm); break; }
         case 0x28: mem_w8(RS + simm, RT); break;
         case 0x29: mem_w16(RS + simm, RT); break;
         case 0x2A: mem_swl(RS + simm, RT); break;
@@ -259,16 +261,13 @@ void interp_run(CPU *c, uint32_t pc, uint32_t stop_ra) {
         if (unlikely(g_legacy_active && p < LEGACY_SITE_END && g_legacy_sites[p >> 2])) {
             LegacySite site = (LegacySite)g_legacy_sites[p >> 2];
             if (legacy_site_word(site) == w) {
-                if (pend.reg) pend.val = legacy_result(c, site, pend.val);
+                if (load_reg) load_val = legacy_result(c, site, load_val);
                 else if (wr_reg) wr_val = legacy_result(c, site, wr_val);
             }
         }
         if (g_pgxp) {
-            if (pend.reg)
-                pend.shadow = pgxp_load_word(w, RS + simm,
-                    cur_load.reg == (int)rt ? &cur_load.shadow : NULL);
             if ((op >= 0x28 && op <= 0x2B) || op == 0x2E || op == 0x3A)
-                pgxp_store_word(w, RS + simm);
+                shadow_store(w, RS + simm);
         }
         if (g_trace_pgxp && g_pgxp) {
             if ((op >= 0x28 && op <= 0x2B) || op == 0x2E || op == 0x3A)
@@ -278,14 +277,25 @@ void interp_run(CPU *c, uint32_t pc, uint32_t stop_ra) {
                 pgxp_trace_op(pc, w, (int)rs, op == 0 ? (int)rt : 0, RS, RT);
         }
         if (wr_reg && g_pgxp)
-            pgxp_alu(w, RS, RT, wr_val);
+            shadow_alu(w, rs, rt, wr_reg, RS, RT, wr_val);
         /* retire the previous load (unless this instruction overwrote it) */
-        if (cur_load.reg && cur_load.reg != (int)wr_reg)
-            retire_load(c, &cur_load);
-        if (wr_reg)
-            c->r[wr_reg] = wr_val;
-        if (pend.reg == 0)
-            pend.val = 0;
+        if (load_reg) {
+            /* Unaligned pairs can forward the still pending value.
+             * Read its shadow before retiring the preceding load. */
+            PgxpWord shadow = {0};
+            if (g_pgxp)
+                shadow = shadow_load(w, RS + simm,
+                    pend.reg == load_reg ? &pend.shadow : NULL);
+            if (pend.reg) retire_load(c, &pend);
+            pend.shadow = shadow;
+            pend.val = load_val;
+        } else {
+            if (pend.reg && pend.reg != (int)wr_reg)
+                retire_load(c, &pend);
+            if (wr_reg)
+                c->r[wr_reg] = wr_val;
+        }
+        pend.reg = load_reg;
         c->r[0] = 0;
 
         if (in_delay) {

@@ -22,5 +22,8 @@ void texcache_frame(bool pace);
 /* Non-wrapping VRAM rectangles. GPU-only writes disable the decoded path. */
 void texcache_write(int x, int y, int w, int h, bool gpu_only);
 void texcache_copy(int x, int y, int w, int h, int dx, int dy);
+/* For a textured PS1 semi-transparent primitive, which passes can
+ * produce any fragments? Unknown VRAM must keep both. */
+enum { TEX_SOLID = 1, TEX_BLEND = 2, TEX_BOTH = TEX_SOLID | TEX_BLEND };
 SDL_GPUTexture *texcache_get(const uint16_t *vram, uint16_t page, uint16_t clut,
-                              uint32_t rect, bool prominent);
+                              uint32_t rect, bool prominent, unsigned *passes);

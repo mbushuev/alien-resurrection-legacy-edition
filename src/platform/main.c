@@ -72,7 +72,7 @@ static struct {
     float aspect;
     bool no_vsync;
     bool show_fps;
-    bool trace_av, trace_game, trace_actors, trace_perf;
+    bool trace_av, trace_game, trace_actors, trace_perf, pace_test;
     bool no_pgxp;
     const char *save_dir;
     const char *import_card;
@@ -1042,6 +1042,36 @@ static void trace_actors(void) {
     }
 }
 
+static void timed_present(void) {
+    uint64_t work_end = SDL_GetTicksNS();
+    if (g_frame_end_ns)
+        cpu_budget_host_time(work_end - g_frame_end_ns);
+    if (opt.pace_test) render_benchmark();
+    else render_present();
+    if (opt.trace_perf) trace_perf(work_end);
+    audio_rate_control();
+    /* pacing: a timer caps the frame rate (at the display refresh when it is
+     * close to the PS1's, so vsync'd presentation never judders; otherwise
+     * at the PS1 rate). Under vsync the swapchain wait aligns frames with
+     * the refresh; the timer keeps things correct when that wait does not
+     * block (occluded window, high-refresh displays). */
+    uint64_t now = SDL_GetTicksNS();
+    if (!g_next_frame_ns)
+        g_next_frame_ns = now;
+    g_next_frame_ns += g_frame_ns;
+    if (g_turbo) {
+        g_next_frame_ns = now;
+    } else if (g_next_frame_ns > now) {
+        SDL_DelayNS(g_next_frame_ns - now);
+    } else if (now - g_next_frame_ns > 100000000ull) {
+        g_next_frame_ns = now; /* fell behind: resync */
+    }
+    g_frame_end_ns = SDL_GetTicksNS();
+    if (opt.pace_test)
+        LOGI("pace", "%ld %llu %lld", g_frame, (unsigned long long)(g_frame_end_ns/1000),
+             ((long long)g_frame_end_ns - (long long)g_next_frame_ns) / 1000);
+}
+
 void platform_vblank(void) {
     g_frame++;
     if (opt.show_fps)
@@ -1131,6 +1161,10 @@ void platform_vblank(void) {
          * uploads until the next screenshot, and memory grows without
          * bound (tens of GB on long runs) */
         uint64_t before = opt.trace_perf ? SDL_GetTicksNS() : 0;
+        if (opt.pace_test) {
+            timed_present();
+            return;
+        }
         if (g_gpu_ok)
             render_present();
         if (opt.trace_perf) trace_perf(before);
@@ -1217,29 +1251,7 @@ void platform_vblank(void) {
         poll_input();
     }
     update_game_overlays();
-    uint64_t work_end = SDL_GetTicksNS();
-    if (g_frame_end_ns)
-        cpu_budget_host_time(work_end - g_frame_end_ns);
-    render_present();
-    if (opt.trace_perf) trace_perf(work_end);
-    audio_rate_control();
-    /* pacing: a timer caps the frame rate (at the display refresh when it is
-     * close to the PS1's, so vsync'd presentation never judders; otherwise
-     * at the PS1 rate). Under vsync the swapchain wait aligns frames with
-     * the refresh; the timer keeps things correct when that wait does not
-     * block (occluded window, high-refresh displays). */
-    uint64_t now = SDL_GetTicksNS();
-    if (!g_next_frame_ns)
-        g_next_frame_ns = now;
-    g_next_frame_ns += g_frame_ns;
-    if (g_turbo) {
-        g_next_frame_ns = now;
-    } else if (g_next_frame_ns > now) {
-        SDL_DelayNS(g_next_frame_ns - now);
-    } else if (now - g_next_frame_ns > 100000000ull) {
-        g_next_frame_ns = now; /* fell behind: resync */
-    }
-    g_frame_end_ns = SDL_GetTicksNS();
+    timed_present();
 }
 
 static void vblank_event(int64_t now, int64_t late) {
@@ -1309,6 +1321,7 @@ static void parse_args(int argc, char **argv) {
                    "  --legacy-balance, --original-balance  optional USA balance changes\n"
                    "  --trace-actors  add USA character movement and animation to --trace-game\n"
                    "  --trace-game    sample USA gameplay clocks and player state each refresh\n"
+                   "  --pace-test     headless only: timed 1080p output and dummy audio sink\n"
                    "  --trace-perf    host work, presentation, draw and texture counters\n"
                    "  --trace-av      log refresh, flips, mixed, queued and dropped audio frames\n"
                    "  --trace-cd      log drive commands with guest vblank numbers\n"
@@ -1548,6 +1561,8 @@ static void parse_args(int argc, char **argv) {
             g_cfg.legacy_balance = !strcmp(a, "--legacy-balance");
         } else if (!strcmp(a, "--trace-actors")) {
             opt.trace_game = opt.trace_actors = true;
+        } else if (!strcmp(a, "--pace-test")) {
+            opt.pace_test = true;
         } else if (!strcmp(a, "--trace-perf")) {
             opt.trace_perf = true;
         } else if (!strcmp(a, "--trace-game")) {
@@ -1738,6 +1753,11 @@ int main(int argc, char **argv) {
 
     bool want_gpu = !opt.headless || !opt.software || (opt.headless && opt.renderer_set);
     SDL_InitFlags flags = opt.headless ? 0 : (SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMEPAD);
+    if (opt.pace_test) {
+        if (!opt.headless || !opt.renderer_set || opt.software) fatal("--pace-test requires --headless --renderer hw");
+        SDL_SetHintWithPriority(SDL_HINT_AUDIO_DRIVER, "dummy", SDL_HINT_OVERRIDE);
+        flags |= SDL_INIT_AUDIO;
+    }
     if (opt.headless && !opt.renderer_set)
         opt.software = true;
     want_gpu = !opt.headless || !opt.software;
@@ -1835,6 +1855,8 @@ int main(int argc, char **argv) {
             SDL_GetWindowSize(g_win, &w, &h);
             SDL_SetWindowSize(g_win, (int)((float)h * opt.aspect + 0.5f), h);
         }
+    }
+    if (g_win || opt.pace_test) {
         SDL_AudioSpec spec = {SDL_AUDIO_S16, 2, 44100};
         g_audio = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK,
                                             &spec, NULL, NULL);
@@ -1842,6 +1864,9 @@ int main(int argc, char **argv) {
             SDL_ResumeAudioStreamDevice(g_audio);
         else
             LOGW("main", "no audio: %s", SDL_GetError());
+        if (opt.pace_test && !g_audio) fatal("Cannot open dummy audio");
+    }
+    if (g_win) {
         /* a controller that was already connected sends no "added" event */
         int n = 0;
         SDL_JoystickID *pads = SDL_GetGamepads(&n);

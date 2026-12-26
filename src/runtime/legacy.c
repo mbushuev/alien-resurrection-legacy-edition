@@ -209,6 +209,18 @@ uint32_t legacy_result(const CPU *c, LegacySite site, uint32_t original) {
             return 1;
         return crossed(now, delta, 8) ? 0 : 1;
     }
+    case SITE_WARRIOR_TARGET:
+    case SITE_WARRIOR_RANGE: {
+        /* The two byte countdowns in the pursuit update run once per
+         * actor update. A 60 Hz walk otherwise retargets three times
+         * during the first swipe, then tests range on every short loop.
+         * Preserve the initial unsigned wrap and the zero reload path. */
+        uint32_t obj = c->r[17];
+        if (mem_r16(obj + 322) == 21 && mem_r32(obj + 100) == c->r[16] &&
+            original < 255 && !crossed(now, delta, 3))
+            return original + 1;
+        return original;
+    }
     case SITE_AI_ACTION: return crossed(now, delta, 10) ? 0 : 1;
     case SITE_BOB_EVENT: return crossed(now, delta, 12) ? 0 : 1;
     case SITE_BARRIER: return now >> 1;

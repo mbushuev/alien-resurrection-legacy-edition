@@ -11,7 +11,7 @@ typedef struct Entry {
     TextureKey key;
     SDL_GPUTexture *texture;
     uint64_t version, used;
-    unsigned bytes;
+    unsigned bytes, passes;
     struct Entry *next, *older, *newer;
 } Entry;
 
@@ -225,7 +225,8 @@ static bool saturated(unsigned pixels, bool prominent) {
 }
 
 SDL_GPUTexture *texcache_get(const uint16_t *vram, uint16_t page, uint16_t clut,
-                              uint32_t rect, bool prominent) {
+                              uint32_t rect, bool prominent, unsigned *passes) {
+    if (passes) *passes = TEX_BOTH;
     if (!cache.upload) return NULL;
     int u = rect & 255, v = (rect >> 8) & 255;
     int w = (int)((rect >> 16) & 255) - u + 1, h = (int)(rect >> 24) - v + 1;
@@ -254,6 +255,9 @@ SDL_GPUTexture *texcache_get(const uint16_t *vram, uint16_t page, uint16_t clut,
     if (!readable(x,y,words,h) || (colors && !readable(cx,cy,colors,1))) goto miss;
     uint16_t *pixels = malloc((size_t)(w*h)*sizeof *pixels);
     if (!pixels) goto miss;
+    /* MMPX only copies existing texels. The shader takes its discard
+     * and STP bits from level zero, even when colour uses filtered mips. */
+    unsigned kinds = 0;
     uint64_t hash = UINT64_C(14695981039346656037);
     for (int j = 0; j < h; j++) for (int i = 0; i < w; i++) {
         int col = u+i;
@@ -262,6 +266,7 @@ SDL_GPUTexture *texcache_get(const uint16_t *vram, uint16_t page, uint16_t clut,
             unsigned index = fmt == 0 ? (p >> ((col&3)*4)) & 15 : (p >> ((col&1)*8)) & 255;
             p = vram[cy*WIDTH + cx + (int)index];
         }
+        if (p) kinds |= p & 0x8000 ? TEX_BLEND : TEX_SOLID;
         pixels[j*w+i] = p;
         hash = (hash ^ p) * UINT64_C(1099511628211);
     }
@@ -297,15 +302,17 @@ SDL_GPUTexture *texcache_get(const uint16_t *vram, uint16_t page, uint16_t clut,
     match = cache.available;
     cache.available = match->next;
     *match = (Entry){.key = {page,clut,rect,hash}, .texture = texture, .version = stamp,
-                     .bytes = bytes, .next = *head};
+                     .bytes = bytes, .passes = kinds, .next = *head};
     touch(match);
     *head = match;
     cache.stats.bytes += bytes;
     if (cache.stats.bytes > cache.stats.peak) cache.stats.peak = cache.stats.bytes;
     cache.stats.uploads++;
     if (cache.scale > 1) cache.stats.magnified++;
+    if (passes) *passes = kinds;
     return texture;
 reuse:
+    if (passes) *passes = match->passes;
     touch(match);
     cache.stats.hits++;
     return match->texture;
