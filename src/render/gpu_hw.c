@@ -621,8 +621,8 @@ static void set_vertex(HwVertex *o, const GVtx *v, uint32_t info0,
                        uint16_t clut, uint32_t tw, bool shaded,
                        const GVtx *flat) {
     if (v->precise) {
-        o->x = v->fx + 0.5f;
-        o->y = v->fy + 0.5f;
+        o->x = v->fx;
+        o->y = v->fy;
     } else {
         o->x = (float)v->x + 0.5f;
         o->y = (float)v->y + 0.5f;
@@ -730,8 +730,8 @@ static void hw_triangle_clipped(const GpuState *s, const GVtx v[3],
             const ClipVtx *c = &out[idx[j]];
             HwVertex *o = &hv[m++];
             memcpy(o->view_pos, c->view_pos, sizeof o->view_pos);
-            o->x = c->x / c->w + 0.5f;
-            o->y = c->y / c->w + 0.5f;
+            o->x = c->x / c->w;
+            o->y = c->y / c->w;
             o->w = persp_w(c->w);
             o->r = clip_color(c->r);
             o->g = clip_color(c->g);
@@ -755,8 +755,20 @@ static void hw_triangle(const GpuState *s, const GVtx v[3], uint32_t flags,
      * vertices behind the camera. Triangles whose vertices are all tracked
      * projections (PGXP) are exact and are drawn whole (clipped at the near
      * plane), with the GPU clipping them to the screen. */
-    if (g_trace_pgxp)
+    if (g_trace_pgxp) {
         g_pgxp_stats.precise[v[0].precise + v[1].precise + v[2].precise]++;
+        int tagged = v[0].tracked + v[1].tracked + v[2].tracked;
+        g_pgxp_stats.tracked[tagged]++;
+        for (int k = 0; k < 3; k++) {
+            if (v[k].tracked && !v[k].precise) {
+                if (v[k].hw < PGXP_NEAR) g_pgxp_stats.behind++;
+                else g_pgxp_stats.distant++;
+            }
+            if (!v[k].tracked && tagged)
+                LOGI("lost", "%u %d %d %d %d %u %d", (unsigned)g_gpu_frame_counter+1,
+                     v[k].x - s->off_x, v[k].y - s->off_y, v[k].u, v[k].v, flags, tagged);
+        }
+    }
     bool all_precise = v[0].precise && v[1].precise && v[2].precise;
     bool all_tracked = v[0].tracked && v[1].tracked && v[2].tracked;
     for (int i = 0; i < 3 && !all_tracked; i++) {
@@ -1247,6 +1259,8 @@ static void display_pass(SDL_GPUTexture *target, SDL_GPUGraphicsPipeline *pipe,
     SDL_GPURenderPass *rp = SDL_BeginGPURenderPass(H.cmd, &ct, 1, NULL);
     if (d.enabled) {
         float aspect = display_aspect(&d);
+        if (g_pgxp && g_pgxp_cpu && !g_ws_enabled && !H.cfg.software)
+            gpu_active_area(&d);
         float dw = (float)tw, dh = dw / aspect;
         if (dh > (float)th) {
             dh = (float)th;

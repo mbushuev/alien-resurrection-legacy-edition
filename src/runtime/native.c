@@ -144,29 +144,49 @@ void ALIEN_80082AD4(CPU *c) {
     ALIEN_80082AD4__orig(c);
 }
 
-/* Screen-space quad subdivision (hand-written renderer helper). For large
- * near-camera polygons the game splits a textured quad (POLY_GT4 at a0)
- * into up to 4x4 smaller quads by averaging corner positions/UVs in screen
- * space (a2 = levels), which hides affine texture warping on the PS1. With
- * PGXP the original quad is rendered with perspective-correct texturing,
- * which is exact, so when all four corners are tracked projections we ask
- * for level 0 (the routine then emits the quad unchanged). That includes
- * corners at or behind the camera: the averaged midpoints of their clamped
- * positions would be garbage, while the renderer clips the whole quad. */
+/* The game subdivides a GT4 in screen space, interpolating colour and
+ * UV on its own grid. Keep that work (and its guest time) in CPU mode.
+ * Snapshot the input before the routine overwrites it with the first
+ * of up to 16 consecutive 13-word packets. Behind the eye there is no
+ * valid screen midpoint, so continue to clip the original quad there. */
 void ALIEN_800A81BC__orig(CPU *c);
 void ALIEN_800A81BC(CPU *c) {
-    if (g_pgxp && (int32_t)c->r[6] > 0) {
-        static const uint32_t corner[4] = {8, 20, 32, 44};
-        uint32_t pkt = c->r[4];
-        bool tracked = true;
-        for (int i = 0; i < 4 && tracked; i++) {
-            PgxpVtx v;
-            tracked = pgxp_lookup(pkt + corner[i], mem_r32(pkt + corner[i]), &v);
+    uint32_t pkt = c->r[4], levels = c->r[6];
+    PgxpVtx corners[4];
+    unsigned cells = 0;
+    if (g_pgxp && (int32_t)levels > 0) {
+        bool tracked = true, projectable = true;
+        float near_z = 0, far_z = 0;
+        for (unsigned i = 0; i < 4; i++) {
+            uint32_t addr = pkt + 8 + 12*i;
+            if (!pgxp_lookup(addr, mem_r32(addr), &corners[i])) {
+                tracked = false;
+                break;
+            }
+            float x, y;
+            /* Interpolating saturated SXY can pull a distant endpoint
+             * into view. Keep the original in that case. */
+            if (!pgxp_screen(&corners[i], &x, &y) ||
+                x < -1024 || x >= 1024 || y < -1024 || y >= 1024)
+                projectable = false;
+            float z = corners[i].w;
+            if (!i || z < near_z) near_z = z;
+            if (!i || z > far_z) far_z = z;
         }
-        if (tracked)
-            c->r[6] = 0;
+        if (tracked) {
+            /* Nearly front-facing surfaces have little variation in
+             * perspective. Avoid integer midpoint rounding when depth
+             * varies by at most 1/16 of the nearest corner's depth. */
+            if (g_pgxp_cpu && projectable && levels <= 2 &&
+                far_z - near_z > near_z / 16.0f)
+                cells = 1u << levels;
+            else
+                c->r[6] = 0;
+        }
     }
     ALIEN_800A81BC__orig(c);
+    if (cells && c->r[2] == cells*cells*13)
+        pgxp_gt4_grid(pkt, cells, corners);
 }
 
 /* Player movement speed (0x8005E8E8, called from the player update

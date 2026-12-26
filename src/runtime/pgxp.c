@@ -30,6 +30,9 @@ static PgxpWord *mem_slot(uint32_t a) {
     return NULL;
 }
 
+void pgxp_save_gpr(PgxpWord out[32]) { memcpy(out, g_gpr, sizeof g_gpr); }
+void pgxp_restore_gpr(const PgxpWord in[32]) { memcpy(g_gpr, in, sizeof g_gpr); }
+
 void pgxp_reset(void) {
     memset(g_gte, 0, sizeof g_gte);
     memset(g_gpr, 0, sizeof g_gpr);
@@ -75,8 +78,12 @@ static bool in_tol(const PgxpVtx *v) {
      * Off-screen endpoints can have much larger fixed-point error. */
     if (sx < 0 || sx >= 384 || sy < 0 || sy >= 240)
         return true;
-    bool ok = fabsf(sx - (float)x) <= g_pgxp_tolerance &&
-              fabsf(sy - (float)y) <= g_pgxp_tolerance;
+    /* SXY discards the fractional bits. Measure distance to the
+     * quantization interval, with the same slack on both sides. */
+    float limit = g_pgxp_tolerance + 0.5f;
+    bool ok = fabsf(sx - ((float)x + 0.5f)) <= limit &&
+              fabsf(sy - ((float)y + 0.5f)) <= limit;
+    if (!ok && g_trace_pgxp) g_pgxp_stats.tolerance++;
     if (!ok && g_trace_pgxp)
         LOGI("tol", "%d %d %.3f %.3f %.3f", x, y, (double)sx, (double)sy, (double)v->w);
     return ok;
@@ -202,6 +209,61 @@ static bool unpack(PgxpWord word, uint32_t raw, PgxpVtx *out) {
 bool pgxp_lookup(uint32_t addr, uint32_t word, PgxpVtx *out) {
     PgxpWord *s = addr ? mem_slot(addr) : NULL;
     return s && unpack(*s, word, out) && in_tol(out);
+}
+
+/* The original subdivision uses a 5x5 scratchpad grid at 1F800200h.
+ * An edge midpoint in screen space has the mean reciprocal depth.
+ * Compute each shared projection just once. Reattach only to packets
+ * whose corner still matches the guest's own packed SXY. */
+void pgxp_gt4_grid(uint32_t packet, unsigned cells, const PgxpVtx corners[4]) {
+    if (!g_pgxp_cpu || !g_pgxp || (cells != 2 && cells != 4))
+        return;
+    for (unsigned k = 0; k < 4; k++) {
+        uint32_t offset = (k & 1)*64 + (k >> 1)*320;
+        if (!(corners[k].w >= PGXP_NEAR) ||
+            corners[k].raw != mem_r32(0x1f800200u + offset))
+            return;
+    }
+    PgxpWord grid[5][5];
+    uint32_t raw[5][5];
+    for (unsigned j = 0; j <= cells; j++) {
+        for (unsigned i = 0; i <= cells; i++) {
+            uint32_t addr = 0x1f800200u + (j*5+i)*(64/cells);
+            raw[j][i] = mem_r32(addr);
+            float a = (float)i / (float)cells, b = (float)j / (float)cells;
+            float weights[4] = {(1-a)*(1-b), a*(1-b), (1-a)*b, a*b};
+            float x = 0, y = 0, inv = 0;
+            PgxpVtx v = {0};
+            for (unsigned k = 0; k < 4; k++) {
+                if (!weights[k])
+                    continue;
+                float r = weights[k] / corners[k].w;
+                x += r * corners[k].x;
+                y += r * corners[k].y;
+                inv += r;
+                v.weapon |= corners[k].weapon;
+                v.saturated |= corners[k].saturated;
+            }
+            v.w = 1.0f / inv;
+            v.x = x * v.w;
+            v.y = y * v.w;
+            v.raw = raw[j][i];
+            if ((i == 0 || i == cells) && (j == 0 || j == cells))
+                v = corners[(i == cells) + 2*(j == cells)];
+            grid[j][i] = tag(v);
+        }
+    }
+    for (unsigned j = 0; j < cells; j++) {
+        for (unsigned i = 0; i < cells; i++, packet += 52) {
+            for (unsigned k = 0; k < 4; k++) {
+                unsigned row = j + (k >> 1), col = i + (k & 1);
+                uint32_t addr = packet + 8 + k*12;
+                PgxpWord *slot = mem_slot(addr);
+                if (slot && mem_r32(addr) == raw[row][col])
+                    *slot = grid[row][col];
+            }
+        }
+    }
 }
 
 void pgxp_commit(unsigned reg, PgxpWord word) {
@@ -421,6 +483,8 @@ void pgxp_trace_frame(void) {
     LOGI("pgxp", "%u %u %u %u %u %u %u %u %u %u %u", frame, s->precise[3],
          s->precise[2], s->precise[1], s->precise[0], s->span, s->nclip, s->nonpositive,
          s->corrected, s->clipped, s->recovered);
+    LOGI("tags", "%u %u %u %u %u %u %u %u", frame, s->tracked[3], s->tracked[2],
+         s->tracked[1], s->tracked[0], s->behind, s->distant, s->tolerance);
     memset(s, 0, sizeof *s);
     for (unsigned i = 0; i < 1024; i++) {
         Site *p = &sites[i];

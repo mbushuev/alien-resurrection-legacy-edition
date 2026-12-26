@@ -198,6 +198,7 @@ typedef struct DisplayInfo {
     int hres;           /* nominal horizontal resolution */
 } DisplayInfo;
 void gpu_display_info(DisplayInfo *d);
+void gpu_active_area(DisplayInfo *d);
 extern uint64_t g_gpu_frame_counter;
 extern uint64_t g_gpu_flip_counter;
 

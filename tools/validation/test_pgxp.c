@@ -13,6 +13,53 @@ uint32_t bus_read32(uint32_t addr) { (void)addr; abort(); }
 
 static uint32_t op(unsigned opcode, unsigned rt) { return opcode << 26 | rt << 16; }
 
+static void write_sxy(uint32_t addr, uint32_t v) {
+    if (addr >= 0x1f800000 && addr <= 0x1f8003fc)
+        memcpy(g_scratch + (addr & 1023), &v, sizeof v);
+    else {
+        assert(addr <= sizeof g_ram - sizeof v);
+        memcpy(g_ram + addr, &v, sizeof v);
+    }
+}
+
+static void test_grid(unsigned cells) {
+    const uint32_t base = 0x1000;
+    PgxpVtx corners[4] = {0}, out;
+    for (unsigned j = 0; j <= cells; j++) {
+        for (unsigned i = 0; i <= cells; i++) {
+            uint32_t raw = (10+i*8) | ((20+j*8) << 16);
+            write_sxy(0x1f800200u + (j*5+i)*(64/cells), raw);
+            if ((i == 0 || i == cells) && (j == 0 || j == cells)) {
+                unsigned k = (unsigned)(i != 0) + 2u*(unsigned)(j != 0);
+                float w = i ? 200.f : 100.f;
+                corners[k] = (PgxpVtx){(10.25f+i*8)*w, (20.5f+j*8)*w, w, raw,
+                                       false, false, {1,2,w,1}};
+            }
+        }
+    }
+    for (unsigned j = 0; j < cells; j++)
+        for (unsigned i = 0; i < cells; i++)
+            for (unsigned k = 0; k < 4; k++)
+                write_sxy(base + 52*(j*cells+i) + 8 + 12*k,
+                        (10+(i+(k&1))*8) | ((20+(j+(k>>1))*8) << 16));
+    write_sxy(base+8, 0x00400040); /* stale first corner */
+    pgxp_gt4_grid(base, cells, corners);
+    assert(!pgxp_lookup(base+8, 0x00400040, &out));
+    uint32_t center = base + 52*((cells/2)*(cells+1));
+    uint32_t raw = (10+cells*4) | ((20+cells*4) << 16);
+    assert(pgxp_lookup(center+8, raw, &out));
+    assert(fabsf(out.w-400.f/3) < .001f);
+    assert(fabsf(out.x/out.w - (10.25f + cells*4)) < .001f);
+    assert(fabsf(out.y/out.w - (20.5f + cells*4)) < .001f);
+    assert(!out.view_pos[3]);
+    PgxpVtx neighbor;
+    assert(pgxp_lookup(center-52+20, raw, &neighbor));
+    assert(neighbor.x == out.x && neighbor.y == out.y && neighbor.w == out.w);
+    assert(pgxp_lookup(base+52*(cells*cells-1)+44, corners[3].raw, &out));
+    assert(out.view_pos[3]);
+    pgxp_reset();
+}
+
 int main(void) {
     const uint32_t a = 0x0014000a, b = 0x0028001e;
     PgxpVtx p;
@@ -58,7 +105,29 @@ int main(void) {
     assert(pgxp_cached(a, &p));
     g_gpu_frame_counter++;
     assert(!pgxp_cached(a, &p));
+    PgxpWord saved[32];
+    pgxp_save_gpr(saved);
+    pgxp_commit(8, (PgxpWord){0});
+    pgxp_sw(0x128, 8);
+    assert(!pgxp_lookup(0x128, 0x28000a, &p));
+    pgxp_restore_gpr(saved);
+    pgxp_sw(0x12c, 8);
+    assert(pgxp_lookup(0x12c, 0x28000a, &p));
+    assert(!pgxp_lookup(0x128, 0x28000a, &p)); /* RAM isn't rolled back */
+
+    /* Pixel 10 covers [10,11). With tolerance 2, both sides of that
+     * interval should allow the same additional distance. */
+    const float samples[] = {7.9f, 8.1f, 12.1f, 13.1f};
+    for (unsigned i = 0; i < 4; i++) {
+        pgxp_gte_push(samples[i]*100, 2000, 100, a, false);
+        pgxp_mfc2(8, 14);
+        pgxp_sw(0x130, 8);
+        assert(pgxp_lookup(0x130, a, &p) == (i == 1 || i == 2));
+        assert(!pgxp_lookup(0x130, b, &p));
+    }
     pgxp_reset();
     assert(!pgxp_lookup(0x124, 0x28000a, &p));
+    test_grid(2);
+    test_grid(4);
     return 0;
 }

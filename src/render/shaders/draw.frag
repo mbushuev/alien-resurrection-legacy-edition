@@ -2,7 +2,7 @@
 #extension GL_GOOGLE_include_directive : require
 // PS1 polygon shading: 4/8/15-bit textures with CLUTs decoded from raw VRAM
 // words, texture windows, modulation, semi-transparency passes, mask bit.
-layout(location = 0) in vec4 v_col;
+layout(location = 0) noperspective in vec4 v_col;
 layout(location = 1) in vec2 v_uv;
 layout(location = 2) flat in uvec4 v_info;
 layout(location = 0) out vec4 o_col;
@@ -90,7 +90,14 @@ void main() {
             discard;
         if (semi && u.pass == 2u && !stp)
             discard;
-        rgb = raw ? t : min(t * v_col.rgb * (255.0 / 128.0), vec3(1.0));
+        // The modulation input is the 5-bit channel shifted left by 3.
+        // Expanding white to 255 first over-lights modulated textures.
+        if (raw)
+            rgb = t;
+        else if ((flags & 64u) != 0u)
+            rgb = min(floor(t * 31.0 * floor(v_col.rgb * 255.0 + 0.0001) / 16.0) / 255.0, vec3(1.0));
+        else
+            rgb = min(t * v_col.rgb * (255.0 / 128.0), vec3(1.0));
         mask = (stp || setmask) ? 1.0 : 0.0;
     }
     if ((flags & 64u) == 0u) {

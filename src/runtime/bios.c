@@ -416,6 +416,12 @@ static void do_load_exec(CPU *c) {
 /* exception dispatch (interrupts)                                     */
 
 void bios_exception(CPU *c) {
+    /* The BIOS runs its interrupt chains on a separate 4 KiB kernel
+     * stack. The interrupted code may use scratchpad for both its own
+     * stack and live polygon data. Reserve 0x6000..0x6fff in HLE RAM,
+     * including the outgoing argument area. HookEntryInt below supplies
+     * its own SP. cpu_take_interrupt restores the original on return. */
+    c->r[SP] = 0x80007000u - 16u;
     /* 1. kernel interrupt chains, priority 0 (first) .. 3 */
     for (int prio = 0; prio < 4; prio++) {
         uint32_t e = g_chain[prio];

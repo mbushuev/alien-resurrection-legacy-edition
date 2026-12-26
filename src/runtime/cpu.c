@@ -7,6 +7,7 @@
 
 #include "psx.h"
 #include "identity.h"
+#include "pgxp.h"
 #include "savestate.h"
 
 CPU *g_cpu;
@@ -370,6 +371,10 @@ int cpu_exception_depth(void) { return g_exc_depth; }
 void cpu_take_interrupt(CPU *c) {
     LOGD("irq", "take interrupt istat=%03X imask=%03X pc~%08X", g_istat, g_imask, c->pc);
     uint32_t saved_r[32];
+    PgxpWord saved_tags[32];
+    bool save_tags = g_pgxp;
+    if (save_tags)
+        pgxp_save_gpr(saved_tags);
     /* Keep special registers in memory across the non-local interrupt return. */
     volatile uint32_t saved_hi = c->hi, saved_lo = c->lo, saved_pc = c->pc;
     memcpy(saved_r, c->r, sizeof saved_r);
@@ -397,6 +402,8 @@ void cpu_take_interrupt(CPU *c) {
     g_ov_depth = ov_depth;
 
     memcpy(c->r, saved_r, sizeof saved_r);
+    if (save_tags)
+        pgxp_restore_gpr(saved_tags);
     c->hi = saved_hi;
     c->lo = saved_lo;
     c->pc = saved_pc;

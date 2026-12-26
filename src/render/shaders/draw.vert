@@ -1,13 +1,13 @@
 #version 450
-// Primitive vertices in native VRAM coordinates. w > 1 carries depth from
-// precision geometry (PGXP): attributes are then interpolated with
-// perspective correction; w = 1 reproduces the PS1's affine mapping.
+// Primitive vertices in native VRAM coordinates. w carries depth from
+// precision geometry (PGXP) for perspective-correct UV. Gouraud colour
+// stays linear in screen space, independent of texture correction.
 layout(location = 0) in vec2 in_pos;
 layout(location = 1) in vec4 in_col;
 layout(location = 2) in vec2 in_uv;
 layout(location = 3) in uvec4 in_info;
 layout(location = 4) in float in_w;
-layout(location = 0) out vec4 v_col;
+layout(location = 0) noperspective out vec4 v_col;
 layout(location = 1) out vec2 v_uv;
 layout(location = 2) flat out uvec4 v_info;
 layout(set = 1, binding = 0) uniform VUni { vec2 vram_size; vec2 pad; } u;

@@ -36,6 +36,8 @@ extern bool g_pgxp;
  * the game runs: entries left from before could still match the raw value
  * in RAM but describe an older vertex. */
 void pgxp_reset(void);
+/* Tag a completed row-major 2x2 or 4x4 grid of GT4 packets. */
+void pgxp_gt4_grid(uint32_t packet, unsigned cells, const PgxpVtx corners[4]);
 
 /* GTE side */
 void pgxp_gte_push(float x, float y, float w, uint32_t raw, bool saturated);
@@ -74,6 +76,7 @@ void pgxp_mov(int rd, int rs);
 extern bool g_trace_pgxp;
 typedef struct {
     unsigned precise[4], span, nclip, nonpositive, corrected, clipped, recovered;
+    unsigned tracked[4], behind, distant, tolerance;
 } PgxpStats;
 extern PgxpStats g_pgxp_stats;
 void pgxp_trace_frame(void);
@@ -84,6 +87,10 @@ void pgxp_trace_op(uint32_t pc, uint32_t op, int rs, int rt, uint32_t a, uint32_
 /* Each byte carries a projection generation and source byte index. This
  * preserves independently packed axes even through unaligned word pairs. */
 typedef struct { uint32_t byte[4]; } PgxpWord;
+/* The HLE kernel restores the GPRs on interrupt return. Mirror that
+ * operation without rolling back writes to RAM, scratchpad or COP2. */
+void pgxp_save_gpr(PgxpWord out[32]);
+void pgxp_restore_gpr(const PgxpWord in[32]);
 void pgxp_project(PgxpVtx v);
 extern bool g_pgxp_cpu, g_pgxp_cull, g_pgxp_cache, g_pgxp_depth;
 extern float g_pgxp_tolerance;

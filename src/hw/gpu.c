@@ -690,6 +690,9 @@ void gpu_write_gp1(uint32_t v) {
     case 0x07:
         D.v_start = (int)(v & 0x3FF);
         D.v_end = (int)((v >> 10) & 0x3FF);
+        if (g_trace_pgxp)
+            LOGI("scan", "%u %d %d %d %d %d %d %u", (unsigned)g_gpu_frame_counter,
+                D.h_start, D.h_end, D.v_start, D.v_end, D.disp_x, D.disp_y, D.mode);
         break;
     case 0x08:
         D.mode = v & 0xFF;
@@ -795,6 +798,20 @@ void gpu_display_info(DisplayInfo *d) {
     d->interlaced = interlace;
     d->pal = (D.mode >> 3) & 1;
     d->hres = hres;
+}
+
+/* Active NTSC picture for the game's 384-dot double buffer. GP1(06h)
+ * sets a 2688-clock scan (7 clocks per dot). Keep the central 364x224
+ * picture for enhanced 4:3 presentation. Leave the VRAM layout, GPU
+ * timing and display metadata used for capture sizing untouched. */
+void gpu_active_area(DisplayInfo *d) {
+    if (D.mode == 0x40 && D.h_start == 539 && D.h_end - D.h_start == 384 * 7 &&
+        D.v_start == 16 && d->h == 240 && (d->x == 0 || d->x == 384) && !d->y) {
+        d->x += 10;
+        d->y += 8;
+        d->w = 364;
+        d->h = 224;
+    }
 }
 
 /* save states: VRAM (read back from the renderer first), the drawing and
