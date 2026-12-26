@@ -112,6 +112,15 @@ static void serialize(StateIO *s) {
     sio_state(s);
     ws_state(s);
     platform_state(s);
+    /* Earlier v0.1.0-dev states ended here with only the four-byte tag.
+     * Their CPU cache was unmodelled and both devices were always ready. */
+    if (s->loading && s->pos <= s->size && s->size - s->pos == 4) {
+        memset(&g_timing, 0, sizeof g_timing);
+        g_timing.card_scanned = 3;
+    } else {
+        state_section(s, "TIME");
+        STATE(s, g_timing);
+    }
     state_section(s, "END ");
 }
 

@@ -93,8 +93,9 @@ uint32_t gpu_read_stat(void) {
     bool interlace = (D.mode >> 5) & 1;
     if (interlace)
         s |= (uint32_t)D.field << 13;
-    /* always ready */
-    uint32_t ready_cmd = 1, ready_vram = g_rd.active ? 1 : 0, ready_dma = 1;
+    /* DrawSync polls bit 26. DMA still feeds commands independently. */
+    uint32_t ready_cmd = !guest_timing() || now_cycles() >= g_timing.gpu_ready;
+    uint32_t ready_vram = g_rd.active ? 1 : 0, ready_dma = 1;
     s |= ready_cmd << 26;
     s |= ready_vram << 27;
     s |= ready_dma << 28;
@@ -224,6 +225,38 @@ static bool ot_filtered(void) {
     return hi >= lo && (g_ot_slot < lo || g_ot_slot > hi);
 }
 
+/* Queue guest work separately from host rasterization. Texture reads,
+ * blending and packet setup all contribute to the time before DrawSync.
+ * The fitted rate is shared across scenes and renderers. Only the original
+ * PS1 draw area counts, even when the host displays a wider view. */
+static void queue_draw(int pixels, uint32_t flags) {
+    if (!guest_timing())
+        return;
+    if (g_timing.gpu_ready < now_cycles())
+        g_timing.gpu_ready = now_cycles();
+    int work = 60 + pixels * ((flags & PRIM_TEXTURED) ? 2 : 1);
+    if (flags & PRIM_SEMI)
+        work += pixels / 2;
+    g_timing.gpu_ready += (int64_t)work * 117 / 100;
+}
+
+static int bound(int value, int lo, int hi) {
+    return value < lo ? lo : value > hi ? hi : value;
+}
+
+static void queue_triangle(const GVtx *v, uint32_t flags) {
+    /* Clamping vertices approximates the visible area without doing a
+     * second rasterization. Off-screen coordinates can be very large. */
+    int x[3], y[3];
+    for (int i = 0; i < 3; i++) {
+        x[i] = bound(v[i].x, S.area_x1, S.area_x2 + 1);
+        y[i] = bound(v[i].y, S.area_y1, S.area_y2 + 1);
+    }
+    int ax = x[1] - x[0], ay = y[1] - y[0];
+    int bx = x[2] - x[0], by = y[2] - y[0];
+    queue_draw(abs(ax * by - bx * ay) / 2, flags);
+}
+
 static void draw_polygon(const uint32_t *w) {
     if (ot_filtered())
         return;
@@ -287,6 +320,9 @@ static void draw_polygon(const uint32_t *w) {
             flags |= ws_classify(xs, ys, nv, !tex);
         }
     }
+    queue_triangle(v, flags);
+    if (quad)
+        queue_triangle(v + 1, flags);
     if (tex && quad && g_ot_slot < WS_OVERLAY_SLOTS && texrep_quad(&S, v, tpage, clut, flags))
         return;
     g_gpu_backend->triangle(&S, v, flags, clut, tpage);
@@ -353,6 +389,12 @@ static void draw_rect(const uint32_t *w) {
         else
             flags |= ws_classify(xs, ys, 4, !tex);
     }
+    int left = bound(v.x, S.area_x1, S.area_x2 + 1);
+    int right = bound(v.x + wd, S.area_x1, S.area_x2 + 1);
+    int top = bound(v.y, S.area_y1, S.area_y2 + 1);
+    int bottom = bound(v.y + ht, S.area_y1, S.area_y2 + 1);
+    if (right > left && bottom > top)
+        queue_draw((right - left) * (bottom - top), flags);
     if (tex && g_ot_slot < WS_OVERLAY_SLOTS && wd && ht && replaced_rect(&v, wd, ht, clut, flags))
         return;
     if (wd && ht)
@@ -403,6 +445,7 @@ static void vram_fill(const uint32_t *w) {
     int y = (int)((w[1] >> 16) & 0x1FF);
     int wd = (int)(((w[2] & 0x3FF) + 0xF) & ~0xFu);
     int ht = (int)((w[2] >> 16) & 0x1FF);
+    queue_draw(wd * ht / 8, 0);
     if (wd && ht)
         g_gpu_backend->fill(x, y, wd, ht, col);
 }
@@ -584,6 +627,7 @@ void gpu_write_gp1(uint32_t v) {
     uint32_t cmd = (v >> 24) & 0x3F;
     switch (cmd) {
     case 0x00:
+        g_timing.gpu_ready = 0;
         gpu_reset_cmd();
         D.irq = false;
         D.disabled = true;

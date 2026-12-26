@@ -35,9 +35,9 @@
 
 int png_write_rgb(const char *path, const uint8_t *rgb, int w, int h);
 
-/* NTSC timing: 263 lines of 3413 GPU clocks at 53.693175 MHz */
-#define FRAME_CYCLES 566107
-#define FRAME_NS (1000000000.0 * 263.0 * 3413.0 / 53693175.0)
+/* Pace the host and report flips on the scheduler's NTSC timebase. */
+#define FRAME_HZ ((double)PSX_CPU_HZ / PSX_NTSC_FRAME_CYCLES)
+#define FRAME_NS (1000000000.0 / FRAME_HZ)
 
 static struct {
     bool headless;
@@ -146,6 +146,8 @@ void platform_state_done(bool save, bool ok, const char *message) {
 }
 
 static float g_mouse_dx, g_mouse_dy;
+static uint64_t g_fps_flips;
+static long g_fps_frame;
 
 void platform_state_loaded(void) {
     /* sound queued from before the load, the pacing clock and mouse motion
@@ -155,6 +157,9 @@ void platform_state_loaded(void) {
     g_next_frame_ns = 0;
     g_mouse_dx = g_mouse_dy = 0;
     g_cam_mouse_x = g_cam_mouse_y = 0;
+    /* Restoring a state can move either counter in either direction. */
+    g_fps_flips = g_gpu_flip_counter;
+    g_fps_frame = g_frame;
 }
 
 /* --overlay-keys: scripted input for testing the overlay. Tokens are SDL
@@ -438,7 +443,7 @@ void platform_audio_push(const int16_t *stereo, int frames) {
 }
 
 /* Keep the audio queue near a target latency by nudging the playback rate.
- * This absorbs the small difference between the PS1 refresh (59.82 Hz) and
+ * This absorbs the small difference between the PS1 refresh (59.83 Hz) and
  * the display refresh when vsync paces emulation, without drops or clicks. */
 static void audio_rate_control(void) {
     if (!g_audio)
@@ -506,14 +511,12 @@ bool platform_should_quit(void) { return g_quit; }
 
 /* game frame rate = display buffer flips per second of emulated time */
 static void fps_tick(void) {
-    static uint64_t last_flips;
-    static long last_frame;
-    if (g_frame - last_frame < 60)
+    if (g_frame - g_fps_frame < 60)
         return;
-    double fps = (double)(g_gpu_flip_counter - last_flips) * 59.82 /
-                 (double)(g_frame - last_frame);
-    last_flips = g_gpu_flip_counter;
-    last_frame = g_frame;
+    double fps = (double)(g_gpu_flip_counter - g_fps_flips) * FRAME_HZ /
+                 (double)(g_frame - g_fps_frame);
+    g_fps_flips = g_gpu_flip_counter;
+    g_fps_frame = g_frame;
     if (opt.headless) {
         LOGI("fps", "frame %ld: game %.1f fps", g_frame, fps);
     } else {
@@ -1076,7 +1079,7 @@ static void vblank_event(int64_t now, int64_t late) {
     irq_raise(IRQ_VBLANK);
     gpu_vblank();
     platform_vblank();
-    sched_at(EV_VBLANK, now + FRAME_CYCLES);
+    sched_at(EV_VBLANK, now + PSX_NTSC_FRAME_CYCLES);
 }
 
 /* ------------------------------------------------------------------ */
@@ -1121,6 +1124,7 @@ static void parse_args(int argc, char **argv) {
                    "  --renderer sw   software renderer\n"
                    "  --sharp         nearest-neighbour scaling to the window\n"
                    "  --no-vsync      present immediately (may tear, lowest latency)\n"
+                   "  --trace-cd      log drive commands with guest vblank numbers\n"
                    "  --show-fps      show the game's frame rate in the window title\n"
                    "  --pgxp, --hd-textures, --extra-ammo, --automap, --infinite-flashlight\n"
                    "                  enable optional enhancements for this run\n"
@@ -1294,6 +1298,8 @@ static void parse_args(int argc, char **argv) {
                 exit(1);
             }
             i++;
+        } else if (!strcmp(a, "--trace-cd")) {
+            g_trace_cd = true;
         } else if (!strcmp(a, "--show-fps")) {
             g_cfg.show_fps = true;
         } else if (!strcmp(a, "--no-vsync")) {
@@ -1611,7 +1617,7 @@ int main(int argc, char **argv) {
     mdec_init();
     sio_init();
     sched_register(EV_VBLANK, vblank_event);
-    sched_at(EV_VBLANK, FRAME_CYCLES);
+    sched_at(EV_VBLANK, PSX_NTSC_FRAME_CYCLES);
     cpu.next_event = sched_next();
 
     bios_boot(&cpu, opt.exe);

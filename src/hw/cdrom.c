@@ -7,6 +7,7 @@
 #include <stdlib.h>
 
 #include "psx.h"
+#include "iso.h"
 #include "savestate.h"
 
 #define SECTOR_CYCLES_1X (PSX_CPU_HZ / 75)
@@ -257,8 +258,79 @@ static void stop_reading(void) {
     cd.nqueue = k;
 }
 
+/* Mechanical latencies estimated from the USA disc's command traces.
+ * A short forward move waits for rotation, longer moves need the sled.
+ * A speed change and seeking can overlap. See docs/research/2026-12-26-timing.md. */
+static int64_t ms(int n) { return (int64_t)n * PSX_CPU_HZ / 1000; }
+
+static int64_t seek_time(uint32_t from, uint32_t to) {
+    uint32_t dist = from < to ? to - from : from - to;
+    if (to >= from && dist <= 4)
+        return ms(23 + 7 * (int)dist);
+    if (dist < 256)
+        return ms(56);
+    if (dist < 8192)
+        return ms(105);
+    if (dist > 120000)
+        dist = 120000;
+    return ms(300 + (int)dist / 400);
+}
+
+static int64_t pause_time(uint32_t lba) {
+    /* Approximate the increasing rotation time towards the rim. */
+    int sectors = (lba >= 12000) + (lba >= 24000) + (lba >= 38000) + (lba >= 54000);
+    return ms(39) + sectors * (SECTOR_CYCLES_1X / 2);
+}
+
+static int64_t position_delay(uint32_t target) {
+    int64_t seek = seek_time(cd.lba, target);
+    int64_t spin = g_timing.drive_ready > now_cycles() ? g_timing.drive_ready - now_cycles() : 0;
+    return spin > seek ? spin : seek;
+}
+
+/* The HLE BIOS obtains the bytes directly. Account for the intervening
+ * drive reset, ISO volume, path table, root, EXE header and payload reads
+ * before the new program starts. Cold boot still bypasses the system ROM. */
+void cdrom_load_exec(CPU *c, uint32_t lba, uint32_t size) {
+    uint8_t pvd[2048];
+    if (!iso_read(16, pvd, sizeof pvd))
+        return;
+    uint32_t path_table, root;
+    memcpy(&path_table, pvd + 140, 4);
+    memcpy(&root, pvd + 158, 4);
+    const uint32_t locations[] = {16, path_table, root, lba, lba + 1};
+    uint32_t sectors = size / 2048 + (size % 2048 != 0);
+
+    stop_reading();
+    /* The BIOS reissues Init at 25-refresh intervals until completion,
+     * then needs about ten more refreshes before the first logical seek. */
+    int64_t init = ms(830) + seek_time(cd.lba, 0);
+    int64_t poll = 25 * PSX_NTSC_FRAME_CYCLES;
+    int64_t duration = ((init + poll - 1) / poll) * poll +
+                       10 * PSX_NTSC_FRAME_CYCLES + ms(550);
+    uint32_t head = 0;
+    for (unsigned i = 0; i < sizeof locations / sizeof locations[0]; i++) {
+        duration += seek_time(head, locations[i]) + ms(18) + pause_time(locations[i]);
+        head = locations[i] + 1;
+    }
+    duration += (int64_t)(sectors + 3) * (SECTOR_CYCLES_1X / 2);
+    cd.lba = lba + sectors;
+    cd.setloc_pending = false;
+    cd.mode = 0x80;
+    g_timing.drive_ready = 0;
+    int64_t end = c->cycles + duration;
+    /* Service vblanks, audio and input at their deadlines, even headless. */
+    while (c->cycles < end) {
+        int64_t next = sched_next();
+        if (next > c->cycles)
+            c->cycles = next < end ? next : end;
+        cpu_service_events(c);
+    }
+    g_istat = 0;
+}
+
 static void read_tick(int64_t now, int64_t late) {
-    (void)now, (void)late;
+    (void)late;
     if (!cd.reading && !cd.playing)
         return;
     uint8_t raw[2352];
@@ -299,7 +371,7 @@ static void read_tick(int64_t now, int64_t late) {
                 push_irq(1, rep, 8, 100, false);
             }
         }
-        sched_in(EV_CDROM_READ, SECTOR_CYCLES_1X);
+        sched_at(EV_CDROM_READ, now + SECTOR_CYCLES_1X);
         return;
     }
 
@@ -338,10 +410,17 @@ static void read_tick(int64_t now, int64_t late) {
         uint8_t b = cd.stat;
         push_irq(1, &b, 1, 0, true);
     }
-    sched_in(EV_CDROM_READ, sector_period());
+    sched_at(EV_CDROM_READ, now + sector_period());
 }
 
 static void start_read(bool play) {
+    int64_t delay = position_delay(cd.setloc_pending ? cd.setloc_lba : cd.lba);
+    /* Returning to the selected sector at 1x can take a full turn. */
+    if (play && !(cd.mode & 0x80) && cd.setloc_pending && cd.lba == cd.setloc_lba) {
+        int64_t rotation = ms(80 + (int)(cd.lba / 1050));
+        if (delay < rotation)
+            delay = rotation;
+    }
     if (cd.setloc_pending) {
         cd.lba = cd.setloc_lba;
         cd.setloc_pending = false;
@@ -352,11 +431,13 @@ static void start_read(bool play) {
     cd.report_count = 0;
     xa_old[0][0] = xa_old[0][1] = xa_old[1][0] = xa_old[1][1] = 0;
     /* seek time + first sector */
-    sched_in(EV_CDROM_READ, sector_period() + 30000);
+    sched_in(EV_CDROM_READ, sector_period() + delay);
 }
 
 /* ------------------------------------------------------------------ */
 /* commands                                                            */
+
+bool g_trace_cd;
 
 static void exec_command(uint8_t cmd) {
     uint8_t r[16];
@@ -365,6 +446,9 @@ static void exec_command(uint8_t cmd) {
     cd.nparam = 0;
     cd.busy = true;
     LOGD("cd", "cmd %02X params %d (%02X %02X %02X)", cmd, np, p[0], p[1], p[2]);
+    if (g_trace_cd && cmd != 1 && cmd != 0x11)
+        LOGI("drive", "%llu %02X %u %u %02X", (unsigned long long)g_gpu_frame_counter,
+             cmd, cd.lba, cd.setloc_pending ? cd.setloc_lba : cd.lba, cmd == 14 ? p[0] : cd.mode);
     switch (cmd) {
     case 0x01: /* Getstat */
         r[0] = cd.stat;
@@ -423,21 +507,30 @@ static void exec_command(uint8_t cmd) {
         r[0] = cd.stat;
         push_irq(2, r, 1, INT2_DELAY, false);
         break;
-    case 0x09: /* Pause */
+    case 0x09: { /* Pause */
+        int64_t delay = cd.reading ? pause_time(cd.lba) : ACK_DELAY;
+        if (cd.playing)
+            delay = ms(70 + (int)(cd.lba / 1050));
         r[0] = cd.stat;
         push_irq(3, r, 1, ACK_DELAY, false);
         stop_reading();
         r[0] = cd.stat;
-        push_irq(2, r, 1, (cd.mode & 0x80) ? 70000 : 140000, false);
+        push_irq(2, r, 1, delay, false);
         break;
-    case 0x0A: /* Init */
+    }
+    case 0x0A: { /* Init */
+        int64_t delay = (cd.mode & 0x80) ? ms(830) + seek_time(cd.lba, 0) : ms(118);
+        cd.lba = 0;
+        cd.setloc_pending = false;
+        g_timing.drive_ready = now_cycles() + delay;
         stop_reading();
         cd.mode = 0;
         cd.stat = STAT_MOTOR;
         r[0] = cd.stat;
         push_irq(3, r, 1, ACK_DELAY, false);
-        push_irq(2, r, 1, INT2_DELAY, false);
+        push_irq(2, r, 1, delay, false);
         break;
+    }
     case 0x0B: /* Mute */
         LOGD("cd", "mute");
         cd.muted = true;
@@ -457,6 +550,8 @@ static void exec_command(uint8_t cmd) {
         push_irq(3, r, 1, ACK_DELAY, false);
         break;
     case 0x0E: /* Setmode */
+        if ((cd.mode ^ p[0]) & 0x80)
+            g_timing.drive_ready = now_cycles() + ms((p[0] & 0x80) ? 550 : 830);
         cd.mode = p[0];
         r[0] = cd.stat;
         push_irq(3, r, 1, ACK_DELAY, false);
@@ -516,7 +611,8 @@ static void exec_command(uint8_t cmd) {
         break;
     }
     case 0x15: /* SeekL */
-    case 0x16: /* SeekP */
+    case 0x16: { /* SeekP */
+        int64_t delay = position_delay(cd.setloc_pending ? cd.setloc_lba : cd.lba);
         stop_reading();
         if (cd.setloc_pending) {
             cd.lba = cd.setloc_lba;
@@ -526,8 +622,9 @@ static void exec_command(uint8_t cmd) {
         r[0] = cd.stat | STAT_SEEK;
         push_irq(3, r, 1, ACK_DELAY, false);
         r[0] = cd.stat;
-        push_irq(2, r, 1, INT2_DELAY, false);
+        push_irq(2, r, 1, delay, false);
         break;
+    }
     case 0x19: /* Test */
         if (p[0] == 0x20) {
             r[0] = 0x94; r[1] = 0x09; r[2] = 0x19; r[3] = 0xC0;
@@ -585,6 +682,8 @@ void cdrom_state(StateIO *s) {
 void cdrom_init(void) {
     memset(&cd, 0, sizeof cd);
     cd.stat = STAT_MOTOR;
+    /* Boot ROM read the first executable at double speed. */
+    cd.mode = 0x80;
     /* the BIOS boot sequence leaves all CD interrupts enabled */
     cd.int_enable = 0x1F;
     cd.vol[0] = cd.vol[3] = 0x80;

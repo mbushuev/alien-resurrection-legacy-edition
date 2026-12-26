@@ -19,7 +19,7 @@ bool g_interp_call_native = true;
 /* Optional per-block hook for trace comparison. */
 void (*g_interp_block_hook)(uint32_t pc);
 
-/* Instructions run, for cycle accounting (every 64th charges 64). Kept
+/* Retired instructions. Base cost and event checks are batched in 64s. Kept
  * across nested runs, so a save state can carry it. */
 static uint64_t g_steps;
 
@@ -55,7 +55,7 @@ void interp_run(CPU *c, uint32_t pc, uint32_t stop_ra) {
         uint32_t w = mem_r32(pc);
         c->pc = pc;
         if (++g_steps % 64 == 0) {
-            c->cycles += (64 * g_cycle_scale) >> 4;
+            c->cycles += (64 * g_cycle_scale) >> (guest_timing() ? 5 : 4);
             if (c->cycles >= c->next_event)
                 cpu_service_events(c);
         }
@@ -75,6 +75,25 @@ void interp_run(CPU *c, uint32_t pc, uint32_t stop_ra) {
         bool link = false;
         uint32_t link_reg = 31;
 
+        /* At stock speed start with one clock per instruction. Approximate
+         * stalls from main RAM loads and a 4 KiB direct-mapped I-cache.
+         * The costs are estimates from the USA trace. Scratchpad
+         * and MMIO are outside the 8 MiB RAM mirror. Fetch from memory as
+         * usual, even on a tag hit, so modified guest code stays visible. */
+        if (guest_timing()) {
+            uint32_t line = p >> 4;
+            uint32_t *tag = &g_timing.icache[line & 255];
+            uint32_t stall = 0;
+            if (*tag != line) {
+                *tag = line;
+                stall = 11;
+            }
+            if (((op >= 0x20 && op <= 0x26) || op == 0x32) &&
+                ((RS + simm) & 0x1FFFFFFFu) < 0x800000u)
+                stall += 5;
+            if (stall)
+                c->cycles += (stall * g_cycle_scale) >> 5;
+        }
         switch (op) {
         case 0x00:
             switch (fn) {

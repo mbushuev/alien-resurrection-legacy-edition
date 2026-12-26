@@ -345,15 +345,18 @@ static void strip_version(char *s) {
         *semi = 0;
 }
 
-void bios_load_exe(CPU *c, const char *path, bool run) {
+static void bios_load_exe(CPU *c, const char *path, bool load_exec) {
     char name[128];
     snprintf(name, sizeof name, "%s", path);
     strip_version(name);
     uint32_t lba, size;
     if (!iso_find(name, &lba, &size))
         fatal("LoadExec: %s not found on disc", name);
-    uint8_t *buf = malloc(size + 2048);
-    iso_read(lba, buf, size);
+    if (load_exec)
+        cdrom_load_exec(c, lba, size);
+    uint8_t *buf = malloc((size_t)size + 2048);
+    if (!buf || !iso_read(lba, buf, size))
+        fatal("LoadExec: could not read %s", name);
     if (!load_exe_bytes(c, buf, size))
         fatal("LoadExec: %s is not a PS-X EXE", name);
     free(buf);
@@ -363,16 +366,17 @@ void bios_load_exe(CPU *c, const char *path, bool run) {
     if (!m)
         fatal("no recompiled module for %s", base);
     module_activate(m);
-    if (run) {
-        g_stack_top = c->r[SP];
-        guest_call(c, c->pc);
-        LOGI("bios", "%s returned to BIOS", base);
-    }
+    memset(g_timing.icache, 0, sizeof g_timing.icache);
+    g_timing.card_scanned = 0;
+    g_stack_top = c->r[SP];
+    guest_call(c, c->pc);
+    LOGI("bios", "%s returned to BIOS", base);
 }
 
 void bios_boot(CPU *c, const char *exe) {
     snprintf(g_pending_exec, sizeof g_pending_exec, "%s", exe);
     /* LoadExec unwinds to here and starts the next executable */
+    volatile bool load_exec = false;
     while (g_pending_exec[0]) {
         char path[128];
         snprintf(path, sizeof path, "%s", g_pending_exec);
@@ -381,9 +385,11 @@ void bios_boot(CPU *c, const char *exe) {
         if (host_setjmp(g_boot_jmp) == 0) {
             c->r[SP] = 0x801FFF00u;
             c->r[30] = c->r[SP];
-            bios_load_exe(c, path, true);
+            bios_load_exe(c, path, load_exec);
             if (g_bios_exit_requested)
                 break;
+        } else {
+            load_exec = true;
         }
     }
 }
@@ -805,6 +811,7 @@ void bios_call_A0(CPU *c) {
         break;
     }
     case 0x44: /* FlushCache */
+        memset(g_timing.icache, 0, sizeof g_timing.icache);
         break;
     case 0x49: /* GPU_cw */
         gpu_write_gp0(a0);
@@ -823,11 +830,21 @@ void bios_call_A0(CPU *c) {
     case 0xA1: { /* SystemError */
         fatal("SystemError(%c, %u)", (char)a0, a1);
     }
-    case 0xAB: /* _card_info(port) */
-        defer_event(0xF4000001u, memcard_present((int)((a0 >> 4) & 1)) ? 0x0004 : 0x0100,
-                    20000);
+    case 0xAB: { /* _card_info(port) */
+        int port = (int)((a0 >> 4) & 1);
+        bool present = memcard_present(port);
+        /* The first probe also fills the BIOS directory cache. The reference
+         * reads sectors 0..35 at one sector every other refresh. */
+        int refreshes = present ? 2 : 6; /* missing slot retries */
+        if (present && !(g_timing.card_scanned & (1u << port))) {
+            refreshes = 36 * 2 + 8; /* setup and bus turnaround */
+            g_timing.card_scanned |= 1u << port;
+        }
+        defer_event(0xF4000001u, present ? 0x0004 : 0x0100,
+                    refreshes * PSX_NTSC_FRAME_CYCLES);
         r = 1;
         break;
+    }
     case 0xAC: /* _card_load(port) */
         defer_event(0xF4000001u, 0x0004, 20000);
         r = 1;
@@ -1003,7 +1020,8 @@ void bios_call_B0(CPU *c) {
             for (int i = 0; i < 128; i++) mem_w8(a2 + (uint32_t)i, sec[i]);
         }
         /* sector I/O completion is reported through HwCARD events */
-        defer_event(0xF0000011u, memcard_present(port) ? 0x0004 : 0x0100, 20000);
+        defer_event(0xF0000011u, memcard_present(port) ? 0x0004 : 0x0100,
+                    fn == 0x4F ? 2 * PSX_NTSC_FRAME_CYCLES : 20000);
         r = 1;
         break;
     }

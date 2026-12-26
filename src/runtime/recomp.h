@@ -19,8 +19,9 @@ extern "C" {
 #define unlikely(x) __builtin_expect(!!(x), 0)
 
 /* Cycles charged per recompiled instruction, in 1/16 cycle units. The
- * R3000A at 33.8688 MHz averages roughly 2 cycles per instruction once
- * memory stalls are included (32). Lower values "overclock" the emulated
+ * recompiler estimates roughly 2 cycles per instruction once
+ * memory stalls are included (32). The stock interpreter models stalls
+ * separately (interp.c). Lower values "overclock" the emulated
  * CPU so heavy scenes fit in one video frame (see --cpu-speed). */
 extern uint32_t g_cycle_scale;
 

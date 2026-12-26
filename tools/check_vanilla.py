@@ -80,39 +80,46 @@ def main():
     def shots(prefix, frames):
         return [v for n in frames for v in ("--shot", f"{n}:{prefix}-{n}.png")]
 
-    boot = run("boot", "--show-fps", "--frames", "9100",
-               *shots("boot", [300, 1200, 2400, 3500, 9000]), profile="boot")
+    boot = run("boot", "--show-fps", "--frames", "9700",
+               *shots("boot", [300, 1200, 2400, 3500, 9400]), profile="boot")
     for marker in ("SLUS-00633", "4 tracks", "active module: SLUS_006.33",
-                   "active module: ALIEN.BIN", "reached frame limit 9100",
+                   "active module: ALIEN.BIN", "reached frame limit 9700",
                    "CPU 100%, aspect 1.333, scale 1x, PGXP 0, HD 0, extra ammo 0",
                    "sprint 100%, flashlight lock 0, map 0, quick save 0, flash limiter 0",
                    "direct sticks 0, mouse look 0, skip intro 0"):
         require(marker in boot, "boot missing " + marker)
 
-    level = run("level", "--skip-intro", "--press", "620:cross:6",
-                "--stick", "2400:120:128:0:128:128", "--dump-ram", "2300:room.raw",
-                "--show-fps", "--frames", "2800", *shots("level", [500, 700, 2300, 2600, 2799]),
+    # Wait through the BIOS card scan and the CD seeks before accepting New Game.
+    level = run("level", "--skip-intro", "--press", "850:cross:6",
+                "--stick", "3100:120:128:0:128:128", "--dump-ram", "2950:room.raw",
+                "--show-fps", "--frames", "3600", *shots("level", [850, 1050, 2950, 3250, 3450]),
                 profile="level")
-    require("reached frame limit 2800" in level, "incomplete level run")
+    require("reached frame limit 3600" in level, "incomplete level run")
     ram = (work / "room.raw").read_bytes()
     player = struct.unpack_from("<I", ram, 0xA49E8)[0] & 0x1FFFFF
     record(f"USA invert Y {ram[0x96BCA]}, player pointer {player:#x}")
     require(ram[0x96BCA] == 1 and 0x10000 < player < len(ram) - 0x148, "unexpected USA game state")
     for line in level.splitlines():
-        if line.startswith("[I fps") and int(line.split("frame ")[1].split(":")[0]) >= 2300:
+        if line.startswith("[I fps") and int(line.split("frame ")[1].split(":")[0]) >= 2950:
             record(line)
     for png in sorted(work.glob("*.png")):
         record(f"{png.name} {sha256(png.read_bytes()).hexdigest()}")
 
     # Explicit state commands work independently of the default F5/F9 toggle.
-    saved = run("state-write", "--skip-intro", "--frames", "600", "--save-state",
-                "450:test.state", "--save-state", "500:test.state", "--shot", "590:first.png")
+    saved = run("state-write", "--skip-intro", "--frames", "980", "--save-state",
+                "755:test.state", "--save-state", "810:test.state", "--shot", "960:first.png")
     require(saved.count("saved test.state") == 2, "state creation/replacement failed")
-    loaded = run("state-read", "--skip-intro", "--frames", "600", "--load-state",
-                 "300:test.state", "--shot", "590:second.png")
+    loaded = run("state-read", "--skip-intro", "--show-fps", "--frames", "980", "--load-state",
+                 "690:test.state", "--shot", "960:second.png")
     require("loaded test.state" in loaded and
             (work / "first.png").read_bytes() == (work / "second.png").read_bytes(),
             "state playback mismatch")
+
+    # Counter deltas must never span a quick load.
+    after = loaded.split("loaded test.state", 1)[1]
+    samples = [float(line.split("game ")[1].split()[0]) for line in after.splitlines()
+               if line.startswith("[I fps")]
+    require(samples and all(0 <= fps <= 60 for fps in samples), "stale FPS counters")
 
     flags = run("opt-in", "--skip-intro", "--frames", "120", "--automap",
                 "--extra-ammo", "--limit-flashes", "--infinite-flashlight", "--cpu-speed", "300")

@@ -29,7 +29,7 @@ typedef jmp_buf host_jmp_buf;
 #endif
 
 #define PSX_CPU_HZ 33868800
-#define PSX_NTSC_FRAME_CYCLES 564480 /* 33868800 / 60 */
+#define PSX_NTSC_FRAME_CYCLES 566107 /* 59.83 Hz, non-interlaced NTSC */
 #define PSX_NTSC_LINES 263
 #define PSX_HBLANK_CYCLES (PSX_NTSC_FRAME_CYCLES / PSX_NTSC_LINES)
 
@@ -72,6 +72,8 @@ const char *module_func_name(uint32_t addr);
  * the executables are read from the player's disc and interpreted
  * (interp.c), so a release can be distributed without any of the game. */
 extern bool g_interp_only;
+/* Boosted and recompiled execution retain the original instruction budget. */
+static inline bool guest_timing(void) { return g_interp_only && g_cycle_scale >= 32; }
 
 /* Native code that replaces or wraps game functions (native.c), by module
  * and address. Recompiled code calls it directly; the interpreter looks it
@@ -91,6 +93,16 @@ RecompFunc native_lookup(uint32_t addr); /* for the active module, or NULL */
 void guest_call(CPU *c, uint32_t addr);
 /* Resume execution at an arbitrary address (setjmp resume or function). */
 void guest_resume(CPU *c, uint32_t addr);
+
+/* Guest timing estimates carried across quick saves. These fields contain
+ * deadlines and tags only. No cached code or host clock state. */
+typedef struct {
+    int64_t gpu_ready;
+    int64_t drive_ready;
+    uint32_t icache[256];
+    uint32_t card_scanned;
+} TimingState;
+extern TimingState g_timing;
 
 /* ---- scheduler ---- */
 typedef enum {
@@ -144,7 +156,6 @@ void cpu_return_from_exception(CPU *c) __attribute__((noreturn));
 /* ---- HLE BIOS ---- */
 void bios_init(CPU *c);
 void bios_exception(CPU *c);
-void bios_load_exe(CPU *c, const char *path, bool run);
 void bios_boot(CPU *c, const char *exe);
 extern bool g_bios_exit_requested;
 
@@ -194,7 +205,9 @@ uint32_t disc_track_count(void);
 uint32_t disc_track_start(int track); /* LBA (absolute, incl. 2s pregap) */
 uint32_t disc_total_sectors(void);
 bool disc_track_is_audio(int track);
+extern bool g_trace_cd;
 void cdrom_init(void);
+void cdrom_load_exec(CPU *c, uint32_t lba, uint32_t size);
 uint32_t cdrom_read(uint32_t addr);
 void cdrom_write(uint32_t addr, uint32_t v);
 void cdrom_dma_read(uint32_t addr, uint32_t words);

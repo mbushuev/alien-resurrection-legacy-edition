@@ -270,7 +270,12 @@ static struct {
     bool active;
 } g_events[EV_COUNT];
 
-void sched_init(void) { memset(g_events, 0, sizeof g_events); }
+TimingState g_timing;
+
+void sched_init(void) {
+    memset(g_events, 0, sizeof g_events);
+    memset(&g_timing, 0, sizeof g_timing);
+}
 void sched_register(EventId id, EventFn fn) { g_events[id].fn = fn; }
 
 void sched_at(EventId id, int64_t when) {
