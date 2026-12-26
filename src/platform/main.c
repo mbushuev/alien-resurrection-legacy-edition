@@ -1064,6 +1064,12 @@ static void trace_actors(void) {
     }
 }
 
+static uint64_t g_vblank_ns;
+#ifdef _WIN32
+uint64_t win32_thread_time_us(void);
+static uint64_t g_frame_thread_us;
+#endif
+
 static void timed_present(void) {
 #ifdef _WIN32
     /* Give the simulation thread time to submit the next swapchain
@@ -1082,6 +1088,17 @@ static void timed_present(void) {
     uint64_t work_end = SDL_GetTicksNS();
     if (g_frame_end_ns)
         cpu_budget_host_time(work_end - g_frame_end_ns);
+    if (opt.trace_perf && g_frame_end_ns && g_vblank_ns >= g_frame_end_ns) {
+        uint64_t cpu_us = 0;
+#ifdef _WIN32
+        uint64_t thread = win32_thread_time_us();
+        if (g_frame_thread_us && thread >= g_frame_thread_us) cpu_us = thread - g_frame_thread_us;
+#endif
+        LOGI("host", "%ld %llu %llu %llu", g_frame,
+             (unsigned long long)((g_vblank_ns - g_frame_end_ns) / 1000),
+             (unsigned long long)((work_end - g_vblank_ns) / 1000),
+             (unsigned long long)cpu_us);
+    }
     if (opt.pace_test) render_benchmark();
     else render_present();
     if (opt.trace_perf) trace_perf(work_end);
@@ -1103,12 +1120,16 @@ static void timed_present(void) {
         g_next_frame_ns = now; /* fell behind: resync */
     }
     g_frame_end_ns = SDL_GetTicksNS();
+#ifdef _WIN32
+    if (opt.trace_perf) g_frame_thread_us = win32_thread_time_us();
+#endif
     if (opt.pace_test || opt.window_test)
         LOGI("pace", "%ld %llu %lld", g_frame, (unsigned long long)(g_frame_end_ns/1000),
              ((long long)g_frame_end_ns - (long long)g_next_frame_ns) / 1000);
 }
 
 void platform_vblank(void) {
+    if (opt.trace_perf) g_vblank_ns = SDL_GetTicksNS();
     g_frame++;
     if (opt.show_fps)
         fps_tick();

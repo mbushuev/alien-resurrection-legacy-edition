@@ -439,7 +439,13 @@ static void flush_draws(void) {
     SDL_BindGPUFragmentSamplers(rp, 0, &ts, 1);
     float vuni[4] = {1024.0f, 512.0f, 0, 0};
     SDL_PushGPUVertexUniformData(H.cmd, 0, vuni, sizeof vuni);
-    SDL_GPUViewport vp = {0, 0, 1024.0f * H.S, 512.0f * H.S, 0, 1};
+    /* Reversed D32F. A power-of-two scale preserves world precision.
+     * Reserve a disjoint, closer range for opaque viewmodel triangles
+     * so they occlude one another without clearing the world or
+     * changing perspective interpolation. */
+    const float world_max = 1.0f / 65536.0f;
+    bool weapon_range = false;
+    SDL_GPUViewport vp = {0, 0, 1024.0f * H.S, 512.0f * H.S, 0, world_max};
     SDL_SetGPUViewport(rp, &vp);
     int cur_blend = -2;
     SDL_GPUTexture *current = NULL;
@@ -448,6 +454,13 @@ static void flush_draws(void) {
     SDL_Rect scissor = {0};
     for (uint32_t i = 0; i < H.ndraws; i++) {
         DrawCmd *d = &H.draws[i];
+        bool weapon = d->layer == LAYER_VIEWMODEL_3D;
+        if (d->depth && weapon != weapon_range) {
+            vp.min_depth = weapon ? 2 * world_max : 0;
+            vp.max_depth = weapon ? 1 : world_max;
+            SDL_SetGPUViewport(rp, &vp);
+            weapon_range = weapon;
+        }
         if (d->image) {
             SDL_BindGPUGraphicsPipeline(rp, H.image_pipe);
             SDL_GPUTextureSamplerBinding is = {H.images[d->image - 1], H.image_sampler};
@@ -605,7 +618,8 @@ static void emit(const HwVertex *v, int n, uint32_t flags, uint16_t tpage,
     RenderLayer layer = classify_layer(flags);
     H.layers[layer]++;
     bool depth = H.depth && g_pgxp && (flags & PRIM_DEPTH_OK) &&
-                 (layer == LAYER_WORLD_3D || layer == LAYER_TRANSPARENT_3D);
+                 (layer == LAYER_WORLD_3D || layer == LAYER_TRANSPARENT_3D ||
+                  (layer == LAYER_VIEWMODEL_3D && !(flags & PRIM_SEMI)));
     if (H.ndraws + 2 > MAX_DRAWS)
         flush_draws();
     if (depth && g_trace_pgxp) g_pgxp_stats.depth++;
@@ -908,7 +922,8 @@ static void hw_triangle(const GpuState *s, const GVtx v[3], uint32_t flags,
             if (flags & PRIM_TEXTURED) g_pgxp_stats.semi_tex++;
         }
     }
-    if (all_tracked && (g_pgxp_depth || surface))
+    if (all_tracked && (g_pgxp_depth || surface ||
+        (g_pgxp_world && (flags & PRIM_WEAPON) && !(flags & PRIM_SEMI))))
         flags |= PRIM_DEPTH_OK;
     if (all_tracked && !all_precise) {
         if (g_trace_pgxp)
@@ -927,9 +942,22 @@ static void hw_triangle(const GpuState *s, const GVtx v[3], uint32_t flags,
         if (all_precise)
             hv[i].w = persp_w(v[i].fz);
     }
-    if (surface && all_tracked && !g_pgxp_depth && !(flags & PRIM_SEMI) &&
-        v[0].grid && v[1].grid && v[2].grid)
-        grid_order(hv, tpage, clut);
+    if (surface && all_tracked && !g_pgxp_depth && !(flags & PRIM_SEMI)) {
+        if (v[0].grid && v[1].grid && v[2].grid)
+            grid_order(hv, tpage, clut);
+        /* The two mirrored 8x32 ladder strips overlap at their ends.
+         * Break the near-coplanar tie in the same vertical direction
+         * on both faces. Keep the centre line at the original depth. */
+        if (all_precise && (flags & PRIM_TEXTURED) && tpage == 20 &&
+            ((clut == 28352 && v[0].uv_rect == 0x3fff20f8u) ||
+             (clut == 28416 && v[0].uv_rect == 0x3ff720f0u))) {
+            float direction = (hv[0].y - hv[1].y) * (hv[0].v - hv[1].v) +
+                              (hv[1].y - hv[2].y) * (hv[1].v - hv[2].v);
+            float slope = direction > 0 ? 0.00016f : -0.00016f;
+            for (int k = 0; k < 3; k++)
+                hv[k].w *= 1.0f + (hv[k].v - 47.5f) * slope;
+        }
+    }
     emit(hv, 3, flags, tpage, s);
 }
 

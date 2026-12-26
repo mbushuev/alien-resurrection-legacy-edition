@@ -41,6 +41,16 @@ void win32_setup_console(const char *data_dir) {
     freopen(path, "a", stdout);
 }
 
+/* Coarse scheduled thread time, used only by the optional frame trace.
+ * A long wall interval can include preemption or a blocked API call. */
+uint64_t win32_thread_time_us(void) {
+    FILETIME created, exited, kernel, user;
+    if (!GetThreadTimes(GetCurrentThread(), &created, &exited, &kernel, &user)) return 0;
+    uint64_t k = ((uint64_t)kernel.dwHighDateTime << 32) | kernel.dwLowDateTime;
+    uint64_t u = ((uint64_t)user.dwHighDateTime << 32) | user.dwLowDateTime;
+    return (k + u) / 10;
+}
+
 static pD3DCompile g_d3dcompile;
 
 /* d3dcompiler_47.dll is present and compiles shader model 5.1 with

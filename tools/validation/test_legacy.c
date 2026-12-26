@@ -106,6 +106,47 @@ static void encounters(void) {
         assert(result(site,4)==4);
         half(0x120142,21);
     }
+    word(0x12002c,0x10000);
+    cpu.r[18]=0x80100000;
+    unsigned rolls=0, heat=0;
+    for (unsigned tick=1; tick<=60; tick++) {
+        word(0xa49c4,tick);
+        rolls += !result(SITE_WARRIOR_DODGE,0);
+        assert(result(SITE_WARRIOR_DODGE,1)==1);
+        heat += result(SITE_DAMAGE_FIRE,1);
+        assert(result(SITE_DAMAGE_FIRE,1)==(tick%3==1 ? 3u : 0u));
+    }
+    assert(rolls==20 && heat==60);
+    word(0x12002c,0);
+    word(0xa49c4,61);
+    assert(result(SITE_WARRIOR_DODGE,0)==0);
+    cpu.r[18]=0;
+    assert(result(SITE_DAMAGE_FIRE,1)==1);
+    cpu.r[8]=cpu.r[21]=cpu.r[17];
+    half(0x122006,6);
+    assert(result(SITE_NAV_DIST,3072)==3072);
+    half(0x120142,15);
+    assert(result(SITE_NAV_DIST,2048)==2048);
+    assert(result(SITE_NAV_DIST,3072)==10240);
+    assert(result(SITE_NAV_DIST,1024)==(uint32_t)-6144);
+    assert(result(SITE_NAV_DIST,65536)==65536);
+    cpu.r[3]=0;
+    assert(result(SITE_ANIMATION,280)==260);
+    half(0x122006,7);
+    word(0x120060,0x80124000);
+    half(0x1243fa,210);
+    assert(result(SITE_ANIMATION,300)==200);
+    half(0x1243fa,40);
+    assert(result(SITE_ANIMATION,280)==280);
+    word(0x120060,0);
+    half(0x122006,9);
+    assert(result(SITE_ANIMATION,270)==270 && result(SITE_NAV_DIST,3072)==3072);
+    word(0xa86a4,3);
+    cpu.r[18]=0x80100000;
+    assert(result(SITE_DAMAGE_FIRE,3)==3);
+    word(0xa86a4,1);
+    cpu.r[8]=cpu.r[21]=0;
+    half(0x122006,0);
     /* A blocked soldier can test a sidestep twice per normal update.
      * The preview reads the next value without spending another draw. */
     half(0x120142,15);

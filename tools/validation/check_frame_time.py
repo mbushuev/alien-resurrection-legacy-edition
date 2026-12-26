@@ -99,11 +99,59 @@ def marking(args):
                 gun_median=statistics.median(gun), gun_peak=max(gun), mesh_frames=len(meshes))
 
 
+def measure_sweep(directory):
+    """Use the same screen landmarks on both builds, independent of the depth buffer."""
+    import cv2
+    import numpy as np
+    # Inner regions only. Avoid the moving world at the silhouette.
+    boxes = [(1405, 899, 1487, 987), (1515, 934, 1675, 990), (1560, 1015, 1710, 1106),
+             (1753, 1115, 1878, 1155), (1530, 1107, 1662, 1186), (1435, 1020, 1496, 1049)]
+    landmarks = {}
+    with Path(__file__).with_name("ladder_sweep.csv").open(newline="") as stream:
+        for f, side, *points in list(csv.reader(stream))[1:]:
+            landmarks[int(f), int(side)] = np.float32(points).reshape(4, 2)
+    target = np.float32([[0, 0], [39, 0], [0, 599], [39, 599]])
+    sides, changes, previous = [[], []], [], None
+    for f in range(19812, 19876):
+        im = cv2.imread(str(directory / f"{f}.png"))
+        if im is None or im.shape[:2] != (1200, 2133):
+            raise ValueError(f"Missing or wrong size at {f}")
+        for side in range(2):
+            if (f, side) in landmarks:
+                # Warp only for measurement. Each strip moves across the screen.
+                matrix = cv2.getPerspectiveTransform(landmarks[f, side], target)
+                tile = cv2.warpPerspective(im[:, :, 2], matrix, (40, 600))
+                sides[side].append(tile[12:95, 5:35].mean())
+        gun = np.concatenate([im[y:t, x:r].reshape(-1, 3) for x, y, r, t in boxes])
+        if previous is not None:
+            changes.append(int((cv2.absdiff(gun, previous).max(axis=1) > 8).sum()))
+        previous = gun
+    if any(len(side) != 10 or min(side) < 10 for side in sides):
+        raise ValueError("Incomplete or blank ladder sample")
+    left, right = [float(np.abs(np.diff(side)).max()) for side in sides]
+    return dict(pistol_median=statistics.median(changes), pistol_peak=max(changes),
+                left_peak=round(left, 2), right_peak=round(right, 2))
+
+
+def sweep(args):
+    if not args.state:
+        raise ValueError("The yaw sweep needs the private 19799 save")
+    opts = ["--load-state", f"800:{args.state}", "--frames", "19890", "--trace-pgxp",
+            "--mouse", "19815:18:4:0", "--mouse", "19833:34:-4:0", "--mouse", "19867:18:4:0"]
+    for f in range(19812, 19876):
+        opts += ["--shot", f"{f}:{f}.png"]
+    launch(args, opts)
+    result = measure_sweep(args.out)
+    if result["pistol_peak"] > 20 or max(result["left_peak"], result["right_peak"]) > 4:
+        raise ValueError(result)
+    return result
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for key in ("exe", "cue", "textures", "out"):
         parser.add_argument(key, type=Path)
-    parser.add_argument("route", choices=("arrow", "1.1", "7.8", "7.9", "8.4"))
+    parser.add_argument("route", choices=("arrow", "sweep", "1.1", "7.8", "7.9", "8.4"))
     parser.add_argument("--state", type=Path, help="19799 for arrow, or 2170 from a matching section")
     parser.add_argument("--window", action="store_true",
                         help="Measure the actual Vulkan swapchain and silent SDL output stream")
@@ -113,10 +161,12 @@ def main():
         value = getattr(args, key)
         if value:
             setattr(args, key, value.resolve(strict=True))
-    if args.window and args.route == "arrow":
+    if args.window and args.route in ("arrow", "sweep"):
         parser.error("Use headless capture for the ladder view")
     if args.route == "arrow":
         result = marking(args)
+    elif args.route == "sweep":
+        result = sweep(args)
     else:
         level, section = map(int, args.route.split("."))
         dest = f"{section*256+level:x}:2"

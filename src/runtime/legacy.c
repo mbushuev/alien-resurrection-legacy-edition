@@ -209,6 +209,32 @@ uint32_t legacy_result(const CPU *c, LegacySite site, uint32_t original) {
             return 1;
         return crossed(now, delta, 8) ? 0 : 1;
     }
+    case SITE_DAMAGE_FIRE:
+        /* Overheat damage is 10 * elapsed, before difficulty scaling.
+         * Group the player's one-tick samples at the observed three-tick
+         * damage cadence. Keep the guest's own heat and immunity tests. */
+        if (delta == 1 && c->r[18] == mem_r32(0xa49e8))
+            return now % 3 == 1 ? 3 : 0;
+        return original;
+    case SITE_WARRIOR_DODGE:
+        /* In close pursuit the range check leads to a 1/15 roll on the
+         * shared table. Poll at the same cadence as the close run below.
+         * Out of range, no roll should ever be introduced. */
+        if (!original && delta == 1 && (mem_r32(c->r[17] + 44) & 0x10000) &&
+            !crossed(now, delta, 3))
+            return 1;
+        return original;
+    case SITE_NAV_DIST: {
+        /* The stuck test rounds Q12 displacement before comparing with
+         * two units. In a one-tick soldier walk, count slow progress down
+         * to 3/16 of a unit. Scale only the small values being rounded.
+         * Zero and real collisions still advance the stuck timer. */
+        int32_t d = (int32_t)(original - 2048u);
+        if (delta == 1 && d > -8192 && d < 8192 &&
+            mem_r16(c->r[8] + 322) == 15 && mem_r16(mem_r32(c->r[8] + 100) + 6) == 6)
+            return (uint32_t)(d * 8 + 2048);
+        return original;
+    }
     case SITE_STEP_CURSOR:
     case SITE_STEP_OFFSET: {
         /* Failed line of sight can ask for a new sidestep on every
@@ -278,6 +304,17 @@ uint32_t legacy_result(const CPU *c, LegacySite site, uint32_t original) {
         return (uint32_t)(distance / (reference * (delta + 1)));
     }
     case SITE_ANIMATION:
+        /* In the soldier trace the blend into the run lasts 6 vs 9
+         * ticks. Scale just that blend, never the run loop (40..50).
+         * The final approach also finishes about one pose early over
+         * 14 pose intervals. Keep attack clips at their own rates. */
+        if (delta == 1 && (int32_t)original > 100 && mem_r16(c->r[21] + 322) == 15) {
+            unsigned action = mem_r16(mem_r32(c->r[21] + 100) + 6);
+            if (action == 6)
+                original -= original / 14;
+            else if (action == 7 && mem_r16(mem_r32(c->r[21] + 96) + 0x3fa) > 50)
+                original -= original / 3;
+        }
         /* Carry the discarded half for odd speed * step, including
          * speed 1. r3 still holds the unshifted product in its high half. */
         return original + (((c->r[3] >> 16) & 1u) && !(now & 1));

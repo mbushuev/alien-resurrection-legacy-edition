@@ -83,10 +83,12 @@ def walk(args, route):
             # 13 at tick 1096. Reject the old transition via 3/598.
             strike = next((r for r in actors if r[1:3] == (29, 15) and
                            1060 <= ticks.get(r[0], 0) <= 1110 and r[15] < 20), None)
-            require(strike and (strike[15], strike[18]) == (6, 13), name+" soldier opening")
+            require(strike and (strike[15], strike[18]) == (6, 13)
+                    and abs(ticks[strike[0]]-1096) <= 5, name+" soldier opening")
             follow = next((r for r in actors if r[1:3] == (29, 15) and
                            1198 <= ticks.get(r[0], 0) <= 1222 and r[15] < 10), None)
-            require(follow and (follow[15], follow[18]) == (6, 13), name+" soldier follow-up")
+            require(follow and (follow[15], follow[18]) == (6, 13)
+                    and abs(ticks[follow[0]]-1216) <= 5, name+" soldier follow-up")
         if (level, section) == (7, 9):
             require(any(r[0] in ticks and r[5] == 1100 and r[13] < 4100*4096 for r in game),
                     name+" player caught on the corner")
@@ -96,6 +98,12 @@ def walk(args, route):
                            1188 <= ticks.get(r[0], 0) <= 1212 and (r[15] < 200 or r[15] >= 350)), None)
             require(follow and (follow[15], follow[18]) == (352, 426)
                     and abs(ticks[follow[0]]-1199) <= 4, name+" warrior second strike")
+            actions = [(ticks[r[0]], r[3]) for r in records(lines, "mind")
+                       if r[1:3] == (7, 21) and 1100 <= ticks.get(r[0], 0) <= 1300]
+            starts = [(t, a) for (t, a), (_, prev) in zip(actions[1:], actions)
+                      if a != prev and 9 <= a <= 15]
+            require([a for _, a in starts[:3]] == [14, 14, 10]
+                    and abs(starts[2][0]-1272) <= 14, name+" warrior sequence")
             # DuckStation gave 32/168. At one decrement per refresh
             # the range check had almost expired (43/16).
             ai = next((r for r in records(lines, "mind") if r[1:3] == (7, 21)
@@ -125,6 +133,13 @@ def walk(args, route):
             moving = next((r[5] for r in positions if r[11:14:2] != positions[0][11:14:2]), 0)
             require(abs(moving-1066) <= 10, name+" scripted release")
     hits = [(y[0], x[9]-y[9]) for x, y in zip(game, game[1:]) if y[0] > 2200 and x[9] > y[9]]
+    if mode == "legacy" and (level, section) == (7, 8):
+        require(len(hits) >= 4 and abs(ticks[hits[0][0]]-1135) <= 4 and
+                all(d == 36 and ticks[f]-ticks[hits[0][0]] == i*3
+                    for i, (f, d) in enumerate(hits[:4])), name+" overheat cadence")
+    if mode == "legacy" and (level, section) == (7, 9):
+        require(len(hits) >= 2 and all(d == 983 and abs(ticks[f]-ref) <= 8
+                for (f, d), ref in zip(hits, (1151, 1217))), name+" melee damage")
     if level == 8:
         if mode != "stock":
             reference = (1494, 1624, 1683, 1876, 2076)

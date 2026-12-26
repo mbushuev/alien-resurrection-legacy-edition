@@ -14,6 +14,7 @@ typedef struct {
     FILE *fp;
     uint32_t start;   /* absolute LBA of first sector in this file */
     uint32_t sectors;
+    uint32_t next;    /* relative sector at the current stream position */
 } BinFile;
 
 typedef struct {
@@ -87,6 +88,7 @@ bool disc_open(const char *cue_path) {
             g_files[cur_file].fp = fp;
             g_files[cur_file].sectors = (uint32_t)(sz / 2352);
             g_files[cur_file].start = g_total;
+            g_files[cur_file].next = UINT32_MAX;
             g_total += g_files[cur_file].sectors;
         } else if (!strncmp(p, "TRACK", 5)) {
             int n;
@@ -123,8 +125,17 @@ bool disc_read_sector(uint32_t lba, uint8_t *raw) {
     for (int i = 0; i < g_nfiles; i++) {
         BinFile *b = &g_files[i];
         if (lba >= b->start && lba < b->start + b->sectors) {
-            fseek(b->fp, (long)(lba - b->start) * 2352, SEEK_SET);
-            return fread(raw, 1, 2352, b->fp) == 2352;
+            /* Keep stdio read-ahead for sequential XA and level streaming.
+             * A failed or partial read invalidates the cursor. Save loads
+             * and interleaved file reads still use absolute sector numbers. */
+            uint32_t sector = lba - b->start;
+            if (sector != b->next && fseek(b->fp, (long)sector * 2352, SEEK_SET)) {
+                b->next = UINT32_MAX;
+                return false;
+            }
+            bool ok = fread(raw, 1, 2352, b->fp) == 2352;
+            b->next = ok ? sector + 1 : UINT32_MAX;
+            return ok;
         }
     }
     memset(raw, 0, 2352);
