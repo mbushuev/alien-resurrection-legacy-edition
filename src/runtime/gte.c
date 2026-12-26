@@ -209,7 +209,7 @@ static void rtp(CPU *c, int v, int sf, int lm, int last) {
         double hy = (double)(int32_t)C[OFY] / 65536.0 * zf + yf * hh;
         if (zf == 0.0) /* w = 0 means unknown: put it just behind the eye */
             zf = -1.0 / 4096.0;
-        pgxp_gte_push((float)hx, (float)hy, (float)zf, D[SXY2]);
+        pgxp_gte_push((float)hx, (float)hy, (float)zf, D[SXY2], q == 0x1FFFF);
     }
     if (last) {
         /* depth cue factor IR0 = DQB + DQA * H / SZ. In game the scene is lit

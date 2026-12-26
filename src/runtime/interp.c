@@ -38,16 +38,36 @@ static inline uint32_t sx16(uint32_t v) { return (uint32_t)(int32_t)(int16_t)v; 
 typedef struct {
     int reg;
     uint32_t val;
+    PgxpWord shadow;
 } PendingLoad;
 
+static inline void retire_load(CPU *c, const PendingLoad *load) {
+    c->r[load->reg] = load->val;
+    if (g_pgxp)
+        pgxp_commit((unsigned)load->reg, load->shadow);
+}
+
 void interp_run(CPU *c, uint32_t pc, uint32_t stop_ra) {
-    PendingLoad pend = {0, 0};
+    PendingLoad pend = {0};
     uint32_t next_pc = pc + 4;
+    uint32_t weapon_return = UINT32_MAX;
+    uint32_t weapon_pc = rg(0x80020848u) & 0x1FFFFFFFu;
     bool in_delay = false;
     uint32_t branch_target = 0;
     bool branch_taken = false;
 
     for (;;) {
+        /* Observe the weapon pass without installing an optional override.
+         * Its packets may reach DMA after the function has returned. */
+        if (g_pgxp_depth && g_pgxp && !in_delay) {
+            if (pc == weapon_return) {
+                weapon_return = UINT32_MAX;
+                g_pgxp_weapon = false;
+            } else if ((pc & 0x1FFFFFFFu) == weapon_pc && !g_pgxp_weapon) {
+                weapon_return = c->r[31];
+                g_pgxp_weapon = true;
+            }
+        }
         if (pc == stop_ra && !in_delay)
             break;
         uint32_t p = pc & 0x1FFFFFFFu;
@@ -120,15 +140,11 @@ void interp_run(CPU *c, uint32_t pc, uint32_t stop_ra) {
             case 0x1B: cpu_divu(c, RS, RT); break;
             case 0x20: case 0x21:
                 wr_reg = rd; wr_val = RS + RT;
-                if (fn == 0x21 && rd && (rs == 0) != (rt == 0))
-                    PGXP_MOV((int)rd, (int)(rs ? rs : rt));
                 break;
             case 0x22: case 0x23: wr_reg = rd; wr_val = RS - RT; break;
             case 0x24: wr_reg = rd; wr_val = RS & RT; break;
             case 0x25:
                 wr_reg = rd; wr_val = RS | RT;
-                if (rd && (rs == 0) != (rt == 0))
-                    PGXP_MOV((int)rd, (int)(rs ? rs : rt));
                 break;
             case 0x26: wr_reg = rd; wr_val = RS ^ RT; break;
             case 0x27: wr_reg = rd; wr_val = ~(RS | RT); break;
@@ -154,16 +170,12 @@ void interp_run(CPU *c, uint32_t pc, uint32_t stop_ra) {
         case 0x07: is_branch = true; take = (int32_t)RS > 0; target = pc + 4 + (simm << 2); break;
         case 0x08: case 0x09:
             wr_reg = rt; wr_val = RS + simm;
-            if (imm == 0 && rs && rt)
-                PGXP_MOV((int)rt, (int)rs);
             break;
         case 0x0A: wr_reg = rt; wr_val = (int32_t)RS < (int32_t)simm; break;
         case 0x0B: wr_reg = rt; wr_val = RS < simm; break;
         case 0x0C: wr_reg = rt; wr_val = RS & imm; break;
         case 0x0D:
             wr_reg = rt; wr_val = RS | imm;
-            if (imm == 0 && rs && rt)
-                PGXP_MOV((int)rt, (int)rs);
             break;
         case 0x0E: wr_reg = rt; wr_val = RS ^ imm; break;
         case 0x0F: wr_reg = rt; wr_val = imm << 16; break;
@@ -176,8 +188,6 @@ void interp_run(CPU *c, uint32_t pc, uint32_t stop_ra) {
             if (rs & 0x10) gte_command(c, w & 0x1FFFFFF);
             else if (rs == 0) {
                 pend.reg = (int)rt; pend.val = gte_read_data(c, (int)rd);
-                if (rd >= 12 && rd <= 15 && rt)
-                    PGXP_MFC2((int)rt, (int)rd);
             }
             else if (rs == 2) { pend.reg = (int)rt; pend.val = gte_read_ctrl(c, (int)rd); }
             else if (rs == 4) {
@@ -192,8 +202,6 @@ void interp_run(CPU *c, uint32_t pc, uint32_t stop_ra) {
         case 0x22: { uint32_t base = (cur_load.reg == (int)rt) ? cur_load.val : RT; pend.reg = (int)rt; pend.val = mem_lwl(base, RS + simm); break; }
         case 0x23:
             pend.reg = (int)rt; pend.val = mem_r32(RS + simm);
-            if (rt)
-                PGXP_LW((int)rt, RS + simm);
             break;
         case 0x24: pend.reg = (int)rt; pend.val = mem_r8(RS + simm); break;
         case 0x25: pend.reg = (int)rt; pend.val = mem_r16(RS + simm); break;
@@ -203,7 +211,6 @@ void interp_run(CPU *c, uint32_t pc, uint32_t stop_ra) {
         case 0x2A: mem_swl(RS + simm, RT); break;
         case 0x2B:
             mem_w32(RS + simm, RT);
-            PGXP_SW(RS + simm, (int)rt);
             break;
         case 0x2E: mem_swr(RS + simm, RT); break;
         case 0x32:
@@ -213,12 +220,17 @@ void interp_run(CPU *c, uint32_t pc, uint32_t stop_ra) {
             break;
         case 0x3A:
             mem_w32(RS + simm, gte_read_data(c, (int)rt));
-            if (rt >= 12 && rt <= 15)
-                PGXP_SWC2(RS + simm, (int)rt);
             break;
         default: hle_invalid(c, pc, w);
         }
 
+        if (g_pgxp) {
+            if (pend.reg)
+                pend.shadow = pgxp_load_word(w, RS + simm,
+                    cur_load.reg == (int)rt ? &cur_load.shadow : NULL);
+            if ((op >= 0x28 && op <= 0x2B) || op == 0x2E || op == 0x3A)
+                pgxp_store_word(w, RS + simm);
+        }
         if (g_trace_pgxp && g_pgxp) {
             if ((op >= 0x28 && op <= 0x2B) || op == 0x2E || op == 0x3A)
                 pgxp_trace_write(RS + simm, pc, w);
@@ -226,9 +238,11 @@ void interp_run(CPU *c, uint32_t pc, uint32_t stop_ra) {
                 wr_val != RS && wr_val != RT)
                 pgxp_trace_op(pc, w, (int)rs, op == 0 ? (int)rt : 0, RS, RT);
         }
+        if (wr_reg && g_pgxp)
+            pgxp_alu(w, RS, RT, wr_val);
         /* retire the previous load (unless this instruction overwrote it) */
         if (cur_load.reg && cur_load.reg != (int)wr_reg)
-            c->r[cur_load.reg] = cur_load.val;
+            retire_load(c, &cur_load);
         if (wr_reg)
             c->r[wr_reg] = wr_val;
         if (pend.reg == 0)
@@ -286,7 +300,7 @@ void interp_run(CPU *c, uint32_t pc, uint32_t stop_ra) {
                     pc = loads == g_state_loads ? back : c->r[31];
                     next_pc = pc + 4;
                     if (pend.reg) {
-                        c->r[pend.reg] = pend.val;
+                        retire_load(c, &pend);
                         pend.reg = 0;
                     }
                     continue;
@@ -303,7 +317,7 @@ void interp_run(CPU *c, uint32_t pc, uint32_t stop_ra) {
                 pc = ret;
                 next_pc = pc + 4;
                 if (pend.reg) {
-                    c->r[pend.reg] = pend.val;
+                    retire_load(c, &pend);
                     pend.reg = 0;
                 }
                 continue;
@@ -318,8 +332,10 @@ void interp_run(CPU *c, uint32_t pc, uint32_t stop_ra) {
         pc = next_pc;
         next_pc = pc + 4;
     }
+    if (weapon_return != UINT32_MAX)
+        g_pgxp_weapon = false;
     if (pend.reg)
-        c->r[pend.reg] = pend.val;
+        retire_load(c, &pend);
     c->r[0] = 0;
 }
 

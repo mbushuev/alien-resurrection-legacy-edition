@@ -9,6 +9,7 @@
  */
 #pragma once
 #include <stdint.h>
+#include "pgxp.h"
 #include <string.h>
 
 #ifdef __cplusplus

@@ -64,7 +64,7 @@ def main():
                     'static const ShaderBlob %s = {%s_spirv, sizeof %s_spirv, %s_hlsl, %s_msl};'
                     % (ident, ident, ident, ident, ident),
                     '']
-    with open(OUT, 'w') as f:
+    with open(OUT, 'w', encoding='utf-8', newline='\n') as f:
         f.write('\n'.join(out))
     print('wrote', os.path.relpath(OUT, ROOT))
 

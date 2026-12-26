@@ -49,6 +49,7 @@ typedef struct {
     int blend;      /* -1 none, 0..3 semi mode */
     uint32_t pass;  /* 0 all, 1 opaque texels, 2 stp texels */
     int sx, sy, sw, sh; /* scissor in native pixels */
+    bool depth;
     int image;          /* replacement image + 1, 0 = game textures */
 } DrawCmd;
 
@@ -64,11 +65,14 @@ static struct {
     SDL_Window *win;
     RenderConfig cfg;
     int S;
+    SDL_GPUTexture *depth;
+    bool depth_clear;
+    uint64_t depth_frame;
     SDL_GPUTexture *vram, *vram_read, *upload, *tmp, *offscreen;
     int off_w, off_h;
     SDL_GPUBuffer *vbuf;
     SDL_GPUTransferBuffer *vtb, *tex_tb, *dl_tb;
-    SDL_GPUGraphicsPipeline *draw_pipe[5]; /* none, mode0..3 */
+    SDL_GPUGraphicsPipeline *draw_pipe[2][5]; /* none, mode0..3 */
     SDL_GPUGraphicsPipeline *blit_pipe;
     SDL_GPUGraphicsPipeline *disp_pipe, *disp_off_pipe;
     SDL_GPUSampler *nearest, *linear, *image_sampler;
@@ -150,7 +154,7 @@ static SDL_GPUColorTargetBlendState image_blend_state(void) {
 }
 
 static SDL_GPUGraphicsPipeline *make_draw_pipeline(SDL_GPUShader *vs, SDL_GPUShader *fs,
-                                                   SDL_GPUColorTargetBlendState blend) {
+                                                   SDL_GPUColorTargetBlendState blend, bool depth, bool opaque) {
     SDL_GPUVertexBufferDescription vbd = {
         .slot = 0, .pitch = sizeof(HwVertex),
         .input_rate = SDL_GPU_VERTEXINPUTRATE_VERTEX};
@@ -174,6 +178,13 @@ static SDL_GPUGraphicsPipeline *make_draw_pipeline(SDL_GPUShader *vs, SDL_GPUSha
         .target_info = {.color_target_descriptions = &ctd,
                         .num_color_targets = 1},
     };
+    if (H.depth) {
+        ci.target_info.has_depth_stencil_target = true;
+        ci.target_info.depth_stencil_format = SDL_GPU_TEXTUREFORMAT_D32_FLOAT;
+        ci.depth_stencil_state.enable_depth_test = depth;
+        ci.depth_stencil_state.enable_depth_write = depth && opaque;
+        ci.depth_stencil_state.compare_op = SDL_GPU_COMPAREOP_GREATER_OR_EQUAL;
+    }
     SDL_GPUGraphicsPipeline *p = SDL_CreateGPUGraphicsPipeline(H.dev, &ci);
     if (!p)
         fatal("draw pipeline: %s", SDL_GetError());
@@ -346,7 +357,13 @@ static void flush_draws(void) {
     SDL_GPUColorTargetInfo ct = {.texture = H.vram,
                                  .load_op = SDL_GPU_LOADOP_LOAD,
                                  .store_op = SDL_GPU_STOREOP_STORE};
-    SDL_GPURenderPass *rp = SDL_BeginGPURenderPass(H.cmd, &ct, 1, NULL);
+    SDL_GPUDepthStencilTargetInfo dt = {
+        .texture = H.depth, .clear_depth = 0.0f,
+        .load_op = H.depth_clear ? SDL_GPU_LOADOP_CLEAR : SDL_GPU_LOADOP_LOAD,
+        .store_op = SDL_GPU_STOREOP_STORE,
+        .stencil_load_op = SDL_GPU_LOADOP_DONT_CARE, .stencil_store_op = SDL_GPU_STOREOP_DONT_CARE};
+    SDL_GPURenderPass *rp = SDL_BeginGPURenderPass(H.cmd, &ct, 1, H.depth ? &dt : NULL);
+    H.depth_clear = false;
     SDL_GPUBufferBinding vb = {H.vbuf, at};
     SDL_BindGPUVertexBuffers(rp, 0, &vb, 1);
     SDL_GPUTextureSamplerBinding ts = {H.vram_read, H.nearest};
@@ -356,6 +373,7 @@ static void flush_draws(void) {
     SDL_GPUViewport vp = {0, 0, 1024.0f * H.S, 512.0f * H.S, 0, 1};
     SDL_SetGPUViewport(rp, &vp);
     int cur_blend = -2;
+    bool cur_depth = false;
     uint32_t cur_pass = 99;
     for (uint32_t i = 0; i < H.ndraws; i++) {
         DrawCmd *d = &H.draws[i];
@@ -370,8 +388,9 @@ static void flush_draws(void) {
             cur_blend = -2;
             continue;
         }
-        if (d->blend != cur_blend) {
-            SDL_BindGPUGraphicsPipeline(rp, H.draw_pipe[d->blend + 1]);
+        if (d->blend != cur_blend || d->depth != cur_depth) {
+            cur_depth = d->depth;
+            SDL_BindGPUGraphicsPipeline(rp, H.draw_pipe[cur_depth][d->blend + 1]);
             if (d->blend == 0) {
                 SDL_FColor k = {0.5f, 0.5f, 0.5f, 0.5f};
                 SDL_SetGPUBlendConstants(rp, k);
@@ -445,7 +464,7 @@ static void before_textured(const GpuState *s, uint16_t tpage, uint16_t clut,
         refresh_read();
 }
 
-static void push_draw(int blend, uint32_t pass, uint32_t first, uint32_t count,
+static void push_draw(bool depth, int blend, uint32_t pass, uint32_t first, uint32_t count,
                       const GpuState *s) {
     int sx = s->area_x1, sy = s->area_y1;
     int sw = s->area_x2 - s->area_x1 + 1, sh = s->area_y2 - s->area_y1 + 1;
@@ -453,7 +472,7 @@ static void push_draw(int blend, uint32_t pass, uint32_t first, uint32_t count,
         return;
     if (H.ndraws) {
         DrawCmd *l = &H.draws[H.ndraws - 1];
-        if (!l->image && l->blend == blend && l->pass == pass && l->sx == sx && l->sy == sy &&
+        if (!l->image && l->depth == depth && l->blend == blend && l->pass == pass && l->sx == sx && l->sy == sy &&
             l->sw == sw && l->sh == sh && l->first + l->count == first) {
             l->count += count;
             return;
@@ -461,7 +480,7 @@ static void push_draw(int blend, uint32_t pass, uint32_t first, uint32_t count,
     }
     if (H.ndraws >= MAX_DRAWS)
         flush_draws();
-    H.draws[H.ndraws++] = (DrawCmd){first, count, blend, pass, sx, sy, sw, sh, 0};
+    H.draws[H.ndraws++] = (DrawCmd){first, count, blend, pass, sx, sy, sw, sh, depth, 0};
 }
 
 static uint32_t make_info0(uint16_t tpage, uint32_t flags, const GpuState *s) {
@@ -482,6 +501,13 @@ static uint32_t texwin(const GpuState *s) {
  * semi-transparency passes. */
 static void emit(const HwVertex *v, int n, uint32_t flags, uint16_t tpage,
                  const GpuState *s) {
+    bool depth = H.depth && g_pgxp && (flags & PRIM_WORLD) &&
+                 !(flags & (PRIM_WS_2D | PRIM_WS_SPRITE | PRIM_WS_FULL));
+    if (depth && H.depth_frame != g_gpu_flip_counter) {
+        flush_draws();
+        H.depth_clear = true;
+        H.depth_frame = g_gpu_flip_counter;
+    }
     if (H.nverts + (uint32_t)n * 2 > MAX_VERTS)
         flush_draws();
     /* bounding box; clipped near-camera geometry can lie far outside VRAM */
@@ -503,12 +529,12 @@ static void emit(const HwVertex *v, int n, uint32_t flags, uint16_t tpage,
     H.nverts += (uint32_t)n;
     int mode = (tpage >> 5) & 3;
     if (!(flags & PRIM_SEMI)) {
-        push_draw(-1, 0, first, (uint32_t)n, s);
+        push_draw(depth, -1, 0, first, (uint32_t)n, s);
     } else if (flags & PRIM_TEXTURED) {
-        push_draw(-1, 1, first, (uint32_t)n, s);
-        push_draw(mode, 2, first, (uint32_t)n, s);
+        push_draw(depth, -1, 1, first, (uint32_t)n, s);
+        push_draw(depth, mode, 2, first, (uint32_t)n, s);
     } else {
-        push_draw(mode, 0, first, (uint32_t)n, s);
+        push_draw(depth, mode, 0, first, (uint32_t)n, s);
     }
     mark_dirty(x1, y1, x2, y2);
 }
@@ -680,6 +706,8 @@ static void hw_triangle(const GpuState *s, const GVtx v[3], uint32_t flags,
     }
     uint32_t info0 = make_info0(tpage, flags, s);
     uint32_t tw = texwin(s);
+    if (!all_tracked)
+        flags &= ~(uint32_t)PRIM_WORLD;
     if (all_tracked && !all_precise) {
         if (g_trace_pgxp)
             g_pgxp_stats.clipped++;
@@ -883,6 +911,10 @@ static void hw_vram_write(const GpuState *s, int x, int y, int w, int h,
 }
 
 static void hw_fill(int x, int y, int w, int h, uint16_t color) {
+    if (H.depth && w >= 256 && h >= 128) {
+        flush_draws();
+        H.depth_clear = true;
+    }
     g_gpu_sw.fill(x, y, w, h, color);
     /* a fill ignores draw area and mask: queue an untextured quad */
     GpuState full = {0};
@@ -988,7 +1020,7 @@ static void hw_image_quad(const GpuState *s, int image, const float xy[8], const
                                          .r = rgba[0], .g = rgba[1], .b = rgba[2], .a = rgba[3],
                                          .u = uv[k * 2], .v = uv[k * 2 + 1], .w = 1.0f};
     }
-    H.draws[H.ndraws++] = (DrawCmd){first, 6, -1, 0, s->area_x1, s->area_y1, sw, sh, image + 1};
+    H.draws[H.ndraws++] = (DrawCmd){first, 6, -1, 0, s->area_x1, s->area_y1, sw, sh, false, image + 1};
     mark_dirty(s->area_x1, s->area_y1, s->area_x2, s->area_y2);
 }
 
@@ -1315,6 +1347,16 @@ bool render_init(SDL_Window *win, const RenderConfig *cfg) {
              cfg->vsync_paced ? " (paced by display refresh)" : "");
     }
     int W = 1024 * H.S, Ht = 512 * H.S;
+    if (g_pgxp && g_pgxp_depth) {
+        SDL_GPUTextureCreateInfo dt = {.type = SDL_GPU_TEXTURETYPE_2D,
+            .format = SDL_GPU_TEXTUREFORMAT_D32_FLOAT,
+            .usage = SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET, .width = (Uint32)W,
+            .height = (Uint32)Ht, .layer_count_or_depth = 1, .num_levels = 1};
+        H.depth = SDL_CreateGPUTexture(H.dev, &dt);
+        if (!H.depth)
+            fatal("PGXP depth: %s", SDL_GetError());
+        H.depth_clear = true;
+    }
     H.vram = make_texture(W, Ht, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER);
     H.vram_read = make_texture(W, Ht, SDL_GPU_TEXTUREUSAGE_SAMPLER | SDL_GPU_TEXTUREUSAGE_COLOR_TARGET);
     H.tmp = make_texture(W, Ht, SDL_GPU_TEXTUREUSAGE_SAMPLER | SDL_GPU_TEXTUREUSAGE_COLOR_TARGET);
@@ -1348,11 +1390,12 @@ bool render_init(SDL_Window *win, const RenderConfig *cfg) {
 
     SDL_GPUShader *vs = make_shader(&k_draw_vert, SDL_GPU_SHADERSTAGE_VERTEX, 0, 1);
     SDL_GPUShader *fs = make_shader(&k_draw_frag, SDL_GPU_SHADERSTAGE_FRAGMENT, 1, 1);
-    for (int m = -1; m < 4; m++)
-        H.draw_pipe[m + 1] = make_draw_pipeline(vs, fs, blend_state(m));
+    for (int z = 0; z <= (H.depth != NULL); z++)
+        for (int m = -1; m < 4; m++)
+            H.draw_pipe[z][m + 1] = make_draw_pipeline(vs, fs, blend_state(m), z != 0, m == -1);
     SDL_ReleaseGPUShader(H.dev, fs);
     fs = make_shader(&k_hd_frag, SDL_GPU_SHADERSTAGE_FRAGMENT, 1, 0);
-    H.image_pipe = make_draw_pipeline(vs, fs, image_blend_state());
+    H.image_pipe = make_draw_pipeline(vs, fs, image_blend_state(), false, false);
     SDL_ReleaseGPUShader(H.dev, vs);
     SDL_ReleaseGPUShader(H.dev, fs);
     H.blit_pipe = make_blit_pipeline();

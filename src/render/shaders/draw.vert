@@ -14,7 +14,8 @@ layout(set = 1, binding = 0) uniform VUni { vec2 vram_size; vec2 pad; } u;
 
 void main() {
     vec2 n = in_pos / u.vram_size * 2.0 - 1.0;
-    gl_Position = vec4(n.x * in_w, -n.y * in_w, 0.0, in_w);
+    // Reverse Z. The nearest clipped depth maps to 1 after the divide.
+    gl_Position = vec4(n.x * in_w, -n.y * in_w, min(in_w, 1.0/64.0 + 0.001), in_w);
     v_col = in_col;
     v_uv = in_uv;
     v_info = in_info;

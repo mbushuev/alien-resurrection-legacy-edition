@@ -1275,6 +1275,17 @@ static void parse_args(int argc, char **argv) {
             /* development: run the game code in the interpreter even in a
              * recompiled build (as interpreted release builds do) */
             g_interp_only = true;
+        } else if (!strcmp(a, "--pgxp-cpu")) {
+            g_cfg.pgxp = g_pgxp_cpu = true;
+        } else if (!strcmp(a, "--pgxp-cache")) {
+            g_pgxp_cache = true;
+        } else if (!strcmp(a, "--pgxp-cull")) {
+            g_pgxp_cull = true;
+        } else if (!strcmp(a, "--pgxp-depth")) {
+            g_pgxp_depth = true;
+        } else if (!strcmp(a, "--pgxp-tolerance") && v) {
+            g_pgxp_tolerance = (float)atof(v);
+            i++;
         } else if (!strcmp(a, "--pgxp")) {
             g_cfg.pgxp = true;
         } else if (!strcmp(a, "--hd-textures")) {

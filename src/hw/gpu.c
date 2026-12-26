@@ -262,6 +262,7 @@ static void draw_polygon(const uint32_t *w) {
         return;
     uint32_t cmd = w[0] >> 24;
     bool shaded = (cmd >> 4) & 1, quad = (cmd >> 3) & 1, tex = (cmd >> 2) & 1;
+    bool weapon = false;
     int nv = quad ? 4 : 3;
     GVtx v[4];
     uint16_t clut = 0, tpage = S.tpage;
@@ -274,8 +275,10 @@ static void draw_polygon(const uint32_t *w) {
         v[k].precise = v[k].tracked = false;
         if (g_pgxp) {
             PgxpVtx p;
-            if (pgxp_lookup(g_fifo_addr[i], w[i], &p)) {
+            if (pgxp_lookup(g_fifo_addr[i], w[i], &p) ||
+                (g_ot_slot >= WS_OVERLAY_SLOTS && pgxp_cached(w[i], &p))) {
                 float ox = (float)S.off_x, oy = (float)S.off_y, sx, sy;
+                weapon |= p.weapon;
                 v[k].tracked = true;
                 v[k].hx = p.x + ox * p.w;
                 v[k].hy = p.y + oy * p.w;
@@ -321,6 +324,8 @@ static void draw_polygon(const uint32_t *w) {
             flags |= ws_classify(xs, ys, nv, !tex);
         }
     }
+    if (g_ot_slot >= WS_OVERLAY_SLOTS && !weapon)
+        flags |= PRIM_WORLD;
     queue_triangle(v, flags);
     if (quad)
         queue_triangle(v + 1, flags);

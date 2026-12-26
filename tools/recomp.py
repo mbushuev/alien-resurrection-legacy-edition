@@ -48,6 +48,14 @@ class FuncEmitter:
         return decode(self.exe.word(pc), pc)
 
     # ---------------------------------------------------------------
+    def traced_alu(self, i, dst, expr):
+        if not dst:
+            return self.W(dst, expr)
+        # Read both operands before a write to either source register.
+        return (f"{{ uint32_t v_ = {expr}; if (unlikely(g_pgxp)) "
+                f"pgxp_alu({hx(i.word)}, {self.R(i.rs)}, {self.R(i.rt)}, v_); "
+                f"{self.W(dst, 'v_')} }}")
+
     def emit_simple(self, i, wr_override=None):
         """Emit a non-control-flow instruction. wr_override: if given,
         the loaded value goes into this C variable instead of R(rt)."""
@@ -60,6 +68,13 @@ class FuncEmitter:
             if wr_override is not None and n == wr_override[0]:
                 return f"{wr_override[1]} = {expr};"
             return W(n, expr)
+
+        def load_shadow(address):
+            if not rt:
+                return ""
+            expr = f"pgxp_load_word({hx(i.word)}, {address}, NULL)"
+            action = f"sh_ = {expr}" if wr_override else f"pgxp_commit({rt}, {expr})"
+            return f"if (unlikely(g_pgxp)) {action};"
 
         k = i.kind
         if k == "alu":
@@ -87,12 +102,7 @@ class FuncEmitter:
                     "mflo": "c->lo",
                 }
                 if m in ops:
-                    code = dst(rd, ops[m])
-                    # register moves keep PGXP precision data
-                    if wr_override is None and m in ("addu", "or") and rd != 0 \
-                            and (rs == 0) != (rt == 0):
-                        code += f" PGXP_MOV({rd}, {rs or rt});"
-                    return code
+                    return self.traced_alu(i, rd, ops[m])
                 if m == "mthi":
                     return f"c->hi = {R(rs)};"
                 if m == "mtlo":
@@ -112,11 +122,7 @@ class FuncEmitter:
                     ops[m] = hx(simm)
                 if rs == 0 and m == "ori":
                     ops[m] = f"0x{imm:X}u"
-                code = dst(rt, ops[m])
-                if wr_override is None and m in ("addiu", "addi", "ori") \
-                        and imm == 0 and rs != 0 and rt != 0:
-                    code += f" PGXP_MOV({rt}, {rs});"
-                return code
+                return self.traced_alu(i, rt, ops[m])
         if k == "mult":
             if m == "mult":
                 return (f"{{ int64_t p = (int64_t)(int32_t){R(rs)} * "
@@ -136,22 +142,14 @@ class FuncEmitter:
                   "lh": "(uint32_t)(int32_t)(int16_t)MEM_R16",
                   "lhu": "(uint32_t)MEM_R16",
                   "lw": "MEM_R32"}
-            if m == "lw" and wr_override is None and rt != 0:
-                return (f"{{ uint32_t a_ = {ea}; {self.W(rt, 'MEM_R32(a_)')} "
-                        f"PGXP_LW({rt}, a_); }}")
-            if m in fn:
-                return dst(rt, f"{fn[m]}({ea})")
-            if m == "lwl":
-                return dst(rt, f"mem_lwl({R(rt)}, {ea})")
-            if m == "lwr":
-                return dst(rt, f"mem_lwr({R(rt)}, {ea})")
+            expr = (f"{fn[m]}(a_)" if m in fn else f"mem_{m}({R(rt)}, a_)")
+            return (f"{{ uint32_t a_ = {ea}; {dst(rt, expr)} "
+                    f"{load_shadow('a_')} }}")
         if k == "store":
             fn = {"sb": "MEM_W8", "sh": "MEM_W16", "sw": "MEM_W32",
                   "swl": "mem_swl", "swr": "mem_swr"}
-            if m == "sw":
-                return (f"{{ uint32_t a_ = {ea}; MEM_W32(a_, {R(rt)}); "
-                        f"PGXP_SW(a_, {rt}); }}")
-            return f"{fn[m]}({ea}, {R(rt)});"
+            return (f"{{ uint32_t a_ = {ea}; {fn[m]}(a_, {R(rt)}); "
+                    f"if (unlikely(g_pgxp)) pgxp_store_word({hx(i.word)}, a_); }}")
         if k == "lwc2":
             if 12 <= rt <= 15:
                 return (f"{{ uint32_t a_ = {ea}; gte_write_data(c, {rt}, "
@@ -165,9 +163,7 @@ class FuncEmitter:
         if k == "cop2":
             if m == "mfc2":
                 code = dst(rt, f"gte_read_data(c, {rd})")
-                if 12 <= rd <= 15 and wr_override is None and rt != 0:
-                    code += f" PGXP_MFC2({rt}, {rd});"
-                return code
+                return code + " " + load_shadow("0")
             if m == "cfc2":
                 return dst(rt, f"gte_read_ctrl(c, {rd})")
             if m == "mtc2":
@@ -213,11 +209,12 @@ class FuncEmitter:
             if i.rt in rd_ and not pair:
                 self.warnings.append(
                     f"load-delay hazard at {i.pc:08x} ({REG[i.rt]})")
-                code = "{ uint32_t ld_ = 0; "
+                code = "{ uint32_t ld_ = 0; PgxpWord sh_ = {0}; "
                 code += self.emit_simple(i, wr_override=(i.rt, "ld_")) + " "
                 code += self.emit_simple(nxt) + " "
                 if i.rt not in wr:
                     code += self.W(i.rt, "ld_")
+                    code += f" if (unlikely(g_pgxp)) pgxp_commit({i.rt}, sh_);"
                 code += " }"
                 return code, True
         return self.emit_simple(i), False

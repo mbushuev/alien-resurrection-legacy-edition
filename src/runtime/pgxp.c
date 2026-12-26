@@ -1,16 +1,27 @@
 #include "pgxp.h"
+#include <math.h>
 #include <stdlib.h>
 
 #include "psx.h"
 
-bool g_pgxp;
+bool g_pgxp_weapon;
+bool g_pgxp, g_pgxp_cpu, g_pgxp_cull, g_pgxp_cache, g_pgxp_depth;
+float g_pgxp_tolerance = 2.0f;
 
-static PgxpVtx g_gte[3];          /* SXY0..SXY2 */
-static PgxpVtx g_gpr[32];
-static PgxpVtx g_ram_sh[0x200000 / 4];
-static PgxpVtx g_spad_sh[0x400 / 4];
+static PgxpVtx g_gte[3];
+static PgxpWord g_gpr[32], g_ram_sh[0x200000 / 4], g_spad_sh[0x400 / 4];
 
-static inline PgxpVtx *mem_slot(uint32_t a) {
+/* Projected coordinates remain homogeneous. A nonzero generation validates
+ * X/Y and its Z divisor, while separate byte tags validate each axis.
+ * A ring slot is never accepted after it has been reused. */
+#define PROJECTIONS 65536u
+typedef struct { PgxpVtx v; uint32_t id; } Projection;
+static Projection pool[PROJECTIONS];
+static uint32_t serial;
+typedef struct { uint64_t frame; uint32_t key, id; } CacheSlot;
+static CacheSlot cache[8192];
+
+static PgxpWord *mem_slot(uint32_t a) {
     uint32_t p = a & 0x1FFFFFFFu;
     if (p < 0x00800000u)
         return &g_ram_sh[(p & 0x1FFFFC) >> 2];
@@ -20,17 +31,86 @@ static inline PgxpVtx *mem_slot(uint32_t a) {
 }
 
 void pgxp_reset(void) {
-    /* w = 0 marks an entry as unknown */
     memset(g_gte, 0, sizeof g_gte);
     memset(g_gpr, 0, sizeof g_gpr);
     memset(g_ram_sh, 0, sizeof g_ram_sh);
     memset(g_spad_sh, 0, sizeof g_spad_sh);
+    memset(cache, 0, sizeof cache);
+    memset(pool, 0, sizeof pool);
+    serial = 0;
+    g_pgxp_weapon = false;
 }
 
-void pgxp_gte_push(float x, float y, float w, uint32_t raw) {
+static PgxpWord tag(PgxpVtx v) {
+    if (!v.w)
+        return (PgxpWord){0};
+    serial += 4;
+    if (!serial) {
+        pgxp_reset();
+        serial = 4;
+    }
+    pool[(serial >> 2) % PROJECTIONS] = (Projection){v, serial};
+    return (PgxpWord){{serial, serial+1, serial+2, serial+3}};
+}
+
+static const PgxpVtx *projection(uint32_t id) {
+    id &= ~3u;
+    Projection *p = &pool[(id >> 2) % PROJECTIONS];
+    return id && p->id == id ? &p->v : NULL;
+}
+
+static CacheSlot *cache_slot(uint32_t raw) {
+    return &cache[((raw ^ (raw >> 16)) * 2654435761u) >> 19];
+}
+
+static bool in_tol(const PgxpVtx *v) {
+    if (!g_pgxp_cpu || g_pgxp_tolerance <= 0 || v->w < PGXP_NEAR || v->saturated)
+        return true;
+    int x = (int16_t)v->raw, y = (int16_t)(v->raw >> 16);
+    /* Saturated SXY and near-plane projections need homogeneous clipping. */
+    if (x <= -1024 || x >= 1023 || y <= -1024 || y >= 1023)
+        return true;
+    float sx = v->x / v->w, sy = v->y / v->w;
+    /* Only apply the tolerance inside the visible game projection.
+     * Off-screen endpoints can have much larger fixed-point error. */
+    if (sx < 0 || sx >= 384 || sy < 0 || sy >= 240)
+        return true;
+    bool ok = fabsf(sx - (float)x) <= g_pgxp_tolerance &&
+              fabsf(sy - (float)y) <= g_pgxp_tolerance;
+    if (!ok && g_trace_pgxp)
+        LOGI("tol", "%d %d %.3f %.3f %.3f", x, y, (double)sx, (double)sy, (double)v->w);
+    return ok;
+}
+
+bool pgxp_cached(uint32_t raw, PgxpVtx *out) {
+    if (!g_pgxp_cache || !g_pgxp_cpu)
+        return false;
+    CacheSlot *slot = cache_slot(raw);
+    if (slot->frame != g_gpu_frame_counter || slot->key != raw)
+        return false;
+    const PgxpVtx *p = projection(slot->id);
+    if (!p || p->raw != raw || !in_tol(p))
+        return false;
+    *out = *p;
+    if (g_trace_pgxp)
+        g_pgxp_stats.recovered++;
+    return true;
+}
+
+void pgxp_gte_push(float x, float y, float w, uint32_t raw, bool saturated) {
     g_gte[0] = g_gte[1];
     g_gte[1] = g_gte[2];
-    g_gte[2] = (PgxpVtx){x, y, w, raw};
+    g_gte[2] = (PgxpVtx){x, y, w, raw, g_pgxp_weapon, saturated};
+    if (g_pgxp_cpu && g_pgxp_cache && w >= PGXP_NEAR) {
+        CacheSlot *slot = cache_slot(raw);
+        if (slot->frame == g_gpu_frame_counter && slot->key == raw && slot->frame) {
+            const PgxpVtx *prev = projection(slot->id);
+            if (!prev || prev->w != w || prev->x != x || prev->y != y)
+                slot->id = 0; /* ambiguous integer projection */
+        } else {
+            *slot = (CacheSlot){g_gpu_frame_counter, raw, tag(g_gte[2]).byte[0]};
+        }
+    }
 }
 
 void pgxp_gte_set(int reg, const PgxpVtx *v) {
@@ -50,8 +130,8 @@ void pgxp_gte_set(int reg, const PgxpVtx *v) {
  * near-camera polygon or keep a back face. The homogeneous positions give
  * the true winding: det[x y w] = w0·w1·w2 × the screen-space value, and
  * its sign stays the orientation of the triangle as seen from the eye
- * when some w <= 0. Only those cases are corrected (keeping the integer
- * magnitude); everything else gets the hardware result. */
+ * when some w <= 0. Basic corrects clamped values. Full culling also handles
+ * thin triangles, preserving the original integer magnitude. */
 int64_t pgxp_nclip(int64_t n, const uint32_t sxy[3]) {
     const PgxpVtx *v = g_gte;
     bool clamped = false;
@@ -63,82 +143,197 @@ int64_t pgxp_nclip(int64_t n, const uint32_t sxy[3]) {
             sy < -1024.0f || sy > 1023.0f)
             clamped = true;
     }
-    if (!clamped)
+    if (!clamped && !g_pgxp_cull)
         return n;
     double det = (double)v[0].x * ((double)v[1].y * v[2].w - (double)v[1].w * v[2].y) -
                  (double)v[0].y * ((double)v[1].x * v[2].w - (double)v[1].w * v[2].x) +
                  (double)v[0].w * ((double)v[1].x * v[2].y - (double)v[1].y * v[2].x);
     if (det == 0.0)
-        return n;
+        return g_pgxp_cull ? 0 : n;
     int64_t m = n < 0 ? -n : n;
     if (m == 0)
         m = 1;
     return det > 0.0 ? m : -m;
 }
 
-bool pgxp_lookup(uint32_t addr, uint32_t word, PgxpVtx *out) {
-    if (!addr)
+/* An axis survives only when both of its bytes belong to the same
+ * halfword and still match the value consumed by the guest. */
+static const PgxpVtx *axis(PgxpWord word, int i, uint32_t value, float *h) {
+    uint32_t a = word.byte[i];
+    if (!a || (a & 1u) || word.byte[i+1] != a + 1)
+        return NULL;
+    const PgxpVtx *p = projection(a);
+    if (!p || (uint16_t)(p->raw >> ((a & 2) * 8)) != (uint16_t)(value >> (i*8)))
+        return NULL;
+    *h = (a & 2) ? p->y : p->x;
+    return p;
+}
+
+static bool unpack(PgxpWord word, uint32_t raw, PgxpVtx *out) {
+    float x, y;
+    const PgxpVtx *a = axis(word, 0, raw, &x);
+    const PgxpVtx *b = axis(word, 2, raw, &y);
+    if (!a || !b)
         return false;
-    PgxpVtx *s = mem_slot(addr);
-    if (!s || s->raw != word || s->w == 0.0f)
-        return false;
-    *out = *s;
+    if (a == b) {
+        *out = (PgxpVtx){x, y, a->w, raw, a->weapon, a->saturated};
+    } else {
+        /* Sprites often take the horizontal and vertical coordinates
+         * from two projected corners. Preserve each projection separately. */
+        if (!g_pgxp_cpu || a->w < PGXP_NEAR || b->w < PGXP_NEAR)
+            return false;
+        float z = 0.5f * (a->w + b->w);
+        *out = (PgxpVtx){x / a->w * z, y / b->w * z, z, raw, a->weapon || b->weapon, a->saturated || b->saturated};
+    }
     return true;
 }
 
-/* --- recompiler hooks ------------------------------------------------ */
-
-void pgxp_mfc2(int rt, int rd) {
-    if (rt == 0)
-        return;
-    int i = rd == 15 ? 2 : rd - 12;
-    g_gpr[rt] = g_gte[i];
+bool pgxp_lookup(uint32_t addr, uint32_t word, PgxpVtx *out) {
+    PgxpWord *s = addr ? mem_slot(addr) : NULL;
+    return s && unpack(*s, word, out) && in_tol(out);
 }
 
-void pgxp_mtc2(int rd, int rt) {
-    PgxpVtx v = g_gpr[rt];
-    if (v.raw != g_cpu->r[rt])
-        v.raw = ~g_cpu->r[rt];
-    pgxp_gte_set(rd, &v);
+void pgxp_commit(unsigned reg, PgxpWord word) {
+    if (reg)
+        g_gpr[reg] = word;
 }
 
-void pgxp_swc2(uint32_t addr, int rd) {
-    PgxpVtx *s = mem_slot(addr);
-    if (s)
-        *s = g_gte[rd == 15 ? 2 : rd - 12];
+static PgxpVtx gte_value(unsigned reg) {
+    if (reg < 12 || reg > 15)
+        return (PgxpVtx){0};
+    return g_gte[reg == 15 ? 2 : reg - 12];
 }
 
-void pgxp_lwc2(int rd, uint32_t addr) {
-    PgxpVtx *s = mem_slot(addr);
-    PgxpVtx v = s ? *s : (PgxpVtx){0, 0, 0, 0};
-    uint32_t cur = mem_r32(addr);
-    if (v.raw != cur)
-        v.raw = ~cur;
-    pgxp_gte_set(rd, &v);
+PgxpWord pgxp_load_word(uint32_t insn, uint32_t addr, const PgxpWord *forward) {
+    unsigned op = insn >> 26, rt = (insn >> 16) & 31;
+    if (op == 0x12 && ((insn >> 21) & 31) == 0)
+        return tag(gte_value((insn >> 11) & 31));
+    PgxpWord zero = {0}, *s = mem_slot(addr);
+    if (op == 0x23)
+        return s ? *s : zero;
+    if (!g_pgxp_cpu)
+        return zero;
+    unsigned k = addr & 3;
+    if (op == 0x21 || op == 0x25) {
+        if (s && !(k & 1))
+            memcpy(zero.byte, s->byte + k, 2 * sizeof(uint32_t));
+        return zero;
+    }
+    if (op != 0x22 && op != 0x26)
+        return zero;
+    PgxpWord result = forward ? *forward : g_gpr[rt];
+    if (!s)
+        s = &zero;
+    if (op == 0x22)
+        memcpy(result.byte + 3 - k, s->byte, (k + 1) * sizeof(uint32_t));
+    else
+        memcpy(result.byte, s->byte + k, (4 - k) * sizeof(uint32_t));
+    return result;
 }
 
-void pgxp_lw(int rt, uint32_t addr) {
-    if (rt == 0)
-        return;
-    PgxpVtx *s = mem_slot(addr);
-    if (s)
-        g_gpr[rt] = *s;
-}
-
-void pgxp_sw(uint32_t addr, int rt) {
-    PgxpVtx *s = mem_slot(addr);
+void pgxp_store_word(uint32_t insn, uint32_t addr) {
+    PgxpWord *s = mem_slot(addr);
     if (!s)
         return;
-    if (rt != 0 && g_gpr[rt].raw == g_cpu->r[rt])
-        *s = g_gpr[rt];
-    else
-        s->raw = ~mem_r32(addr); /* overwritten by an untracked value */
+    unsigned op = insn >> 26, rt = (insn >> 16) & 31, k = addr & 3;
+    PgxpWord v = g_gpr[rt];
+    if (op == 0x2B) {
+        *s = v;
+    } else if (op == 0x3A) {
+        *s = tag(gte_value(rt));
+    } else if (!g_pgxp_cpu) {
+        *s = (PgxpWord){0};
+    } else if (op == 0x2A) {
+        memcpy(s->byte, v.byte + 3 - k, (k + 1) * sizeof(uint32_t));
+    } else if (op == 0x2E) {
+        memcpy(s->byte + k, v.byte, (4 - k) * sizeof(uint32_t));
+    } else if (op == 0x29 && !(k & 1)) {
+        memcpy(s->byte + k, v.byte, 2 * sizeof(uint32_t));
+    } else {
+        s->byte[k] = v.byte[0];
+    }
 }
 
-void pgxp_mov(int rd, int rs) {
-    if (rd != 0)
-        g_gpr[rd] = g_gpr[rs];
+void pgxp_alu(uint32_t w, uint32_t a, uint32_t b, uint32_t result) {
+    unsigned op = w >> 26, fn = w & 63, rs = (w >> 21) & 31, rt = (w >> 16) & 31;
+    unsigned dest = op ? rt : (w >> 11) & 31;
+    if (!dest)
+        return;
+    PgxpWord x = g_gpr[rs], y = g_gpr[rt], out = {0};
+    if ((!op && (fn == 0x21 || fn == 0x25) && (!rs || !rt)) ||
+        ((op == 8 || op == 9 || op == 13) && !(w & 65535))) {
+        out = op || rs ? x : y;
+    } else if (g_pgxp_cpu) {
+        if (op) {
+            y = (PgxpWord){0};
+            b = op == 8 || op == 9 ? (uint32_t)(int32_t)(int16_t)w : (w & 65535);
+        }
+        if (!op && (fn == 0 || fn == 2 || fn == 3 || fn == 4 || fn == 6 || fn == 7)) {
+            unsigned shift = fn & 4 ? a & 31 : (w >> 6) & 31;
+            if (!(shift & 7)) {
+                unsigned n = shift / 8;
+                if (fn & 2)
+                    memcpy(out.byte, y.byte + n, (4-n) * sizeof(uint32_t));
+                else
+                    memcpy(out.byte + n, y.byte, (4-n) * sizeof(uint32_t));
+            }
+        } else if (op == 12 || op == 13 || (!op && (fn == 36 || fn == 37))) {
+            for (int i = 0; i < 4; i++) {
+                unsigned shift = i * 8;
+                unsigned mask = op == 12 || (!op && fn == 36) ? 255u : 0u;
+                if (x.byte[i] && ((b >> shift) & 255) == mask)
+                    out.byte[i] = x.byte[i];
+                else if (y.byte[i] && ((a >> shift) & 255) == mask)
+                    out.byte[i] = y.byte[i];
+            }
+        } else if (op == 8 || op == 9 || (!op && fn >= 32 && fn <= 35)) {
+            bool sub = !op && (fn & 2);
+            for (int i = 0; i <= 2; i += 2) {
+                float hx = 0, hy = 0;
+                const PgxpVtx *p = axis(x, i, a, &hx);
+                const PgxpVtx *q = axis(y, i, b, &hy);
+                if (!p && !q)
+                    continue;
+                if ((p && p->w < PGXP_NEAR) || (q && q->w < PGXP_NEAR))
+                    continue;
+                float z = p ? p->w : q->w;
+                float da = p ? hx/p->w - (float)(int16_t)(a >> (8*i)) : 0;
+                float db = q ? hy/q->w - (float)(int16_t)(b >> (8*i)) : 0;
+                float v = ((float)(int16_t)(result >> (8*i)) + da + (sub ? -db : db)) * z;
+                PgxpWord t = tag((PgxpVtx){v, v, z, result, (p && p->weapon) || (q && q->weapon), false});
+                out.byte[i] = t.byte[i];
+                out.byte[i+1] = t.byte[i+1];
+            }
+        }
+        /* LUI and unrelated computations intentionally clear old tags. */
+    }
+    g_gpr[dest] = out;
 }
+
+void pgxp_mfc2(int rt, int rd) { pgxp_commit((unsigned)rt, tag(gte_value((unsigned)rd))); }
+void pgxp_mtc2(int rd, int rt) {
+    PgxpVtx v = {0};
+    unpack(g_gpr[rt], g_cpu->r[rt], &v);
+    pgxp_gte_set(rd, &v);
+}
+void pgxp_swc2(uint32_t addr, int rd) {
+    PgxpWord *s = mem_slot(addr);
+    if (s) *s = tag(gte_value((unsigned)rd));
+}
+void pgxp_lwc2(int rd, uint32_t addr) {
+    PgxpVtx v = {0};
+    pgxp_lookup(addr, mem_r32(addr), &v);
+    pgxp_gte_set(rd, &v);
+}
+void pgxp_lw(int rt, uint32_t addr) {
+    PgxpWord *s = mem_slot(addr);
+    pgxp_commit((unsigned)rt, s ? *s : (PgxpWord){0});
+}
+void pgxp_sw(uint32_t addr, int rt) {
+    PgxpWord *s = mem_slot(addr);
+    if (s) *s = g_gpr[rt];
+}
+void pgxp_mov(int rd, int rs) { pgxp_commit((unsigned)rd, g_gpr[rs]); }
 
 bool g_trace_pgxp;
 PgxpStats g_pgxp_stats;
@@ -179,8 +374,9 @@ void pgxp_trace_miss(uint32_t addr) {
 }
 
 void pgxp_trace_op(uint32_t pc, uint32_t op, int rs, int rt, uint32_t a, uint32_t b) {
-    if ((rs && g_gpr[rs].w && g_gpr[rs].raw == a) ||
-        (rt && g_gpr[rt].w && g_gpr[rt].raw == b))
+    float h;
+    if ((rs && (axis(g_gpr[rs], 0, a, &h) || axis(g_gpr[rs], 2, a, &h))) ||
+        (rt && (axis(g_gpr[rt], 0, b, &h) || axis(g_gpr[rt], 2, b, &h))))
         note_site("alu", (Writer){pc, op});
 }
 

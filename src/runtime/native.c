@@ -565,8 +565,11 @@ void ALIEN_8001EEC0(CPU *c) {
 
 void ALIEN_80020848__orig(CPU *c);
 void ALIEN_80020848(CPU *c) {
+    bool old = g_pgxp_weapon;
+    g_pgxp_weapon = g_pgxp_depth && g_pgxp;
     if (g_fov_deg <= 0) {
         ALIEN_80020848__orig(c);
+        g_pgxp_weapon = old;
         return;
     }
     /* the offset this frame's H was set up with */
@@ -575,6 +578,7 @@ void ALIEN_80020848(CPU *c) {
     if (off)
         gte_write_ctrl(c, 26, (uint32_t)((int32_t)h - off));
     ALIEN_80020848__orig(c);
+    g_pgxp_weapon = old;
     if (off)
         gte_write_ctrl(c, 26, h);
 }

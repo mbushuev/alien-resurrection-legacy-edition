@@ -22,6 +22,7 @@ typedef struct PgxpVtx {
      * an unknown entry. */
     float x, y, w;
     uint32_t raw;  /* the packed SXY value this entry describes */
+    bool weapon, saturated;
 } PgxpVtx;
 
 /* nearest depth at which a projection is used as a screen position; the
@@ -36,7 +37,7 @@ extern bool g_pgxp;
 void pgxp_reset(void);
 
 /* GTE side */
-void pgxp_gte_push(float x, float y, float w, uint32_t raw);
+void pgxp_gte_push(float x, float y, float w, uint32_t raw, bool saturated);
 void pgxp_gte_set(int reg, const PgxpVtx *v);
 /* NCLIP of SXY0..SXY2 with the integer result `n`, corrected (see pgxp.c) */
 int64_t pgxp_nclip(int64_t n, const uint32_t sxy[3]);
@@ -78,3 +79,15 @@ void pgxp_trace_frame(void);
 void pgxp_trace_write(uint32_t addr, uint32_t pc, uint32_t instruction);
 void pgxp_trace_miss(uint32_t addr);
 void pgxp_trace_op(uint32_t pc, uint32_t op, int rs, int rt, uint32_t a, uint32_t b);
+
+/* Each byte carries a projection generation and source byte index. This
+ * preserves independently packed axes even through unaligned word pairs. */
+typedef struct { uint32_t byte[4]; } PgxpWord;
+extern bool g_pgxp_weapon;
+extern bool g_pgxp_cpu, g_pgxp_cull, g_pgxp_cache, g_pgxp_depth;
+extern float g_pgxp_tolerance;
+PgxpWord pgxp_load_word(uint32_t instruction, uint32_t addr, const PgxpWord *forward);
+void pgxp_commit(unsigned reg, PgxpWord word);
+void pgxp_store_word(uint32_t instruction, uint32_t addr);
+void pgxp_alu(uint32_t instruction, uint32_t left, uint32_t right, uint32_t result);
+bool pgxp_cached(uint32_t raw, PgxpVtx *out);
