@@ -19,7 +19,8 @@ def check_beam(work):
         with Image.open(work/f"{t}.png") as img:
             require(img.size == (640, 480), "2x 4:3 required")
             region = img.convert("RGB").crop((320, 254, 380, 314))
-            return sum(r > 18 and r-g > 12 and r-b > 10 for r, g, b in region.getdata())
+            pixels = region.get_flattened_data() if hasattr(region, "get_flattened_data") else region.getdata()
+            return sum(r > 18 and r-g > 12 and r-b > 10 for r, g, b in pixels)
 
     idle = red(2220)
     active = [red(t) for t in range(2229, 2241)]
