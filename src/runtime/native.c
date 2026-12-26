@@ -323,6 +323,7 @@ void ALIEN_800524F0(CPU *c) {
     if (!amount || count < 0 || mem_r32(DEMO_PLAYBACK))
         return;
     count += amount - (int32_t)mem_r32(PICKUP_AMOUNTS + (code + 22) * 4);
+    if (g_legacy_active && legacy_gameplay() && count > INT16_MAX) count = INT16_MAX;
     mem_w16(mem_r32(INVENTORY_PTR) + 12 + (code - 48) * 2, (uint16_t)count);
     c->r[2] = (uint32_t)count;
 }

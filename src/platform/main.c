@@ -971,6 +971,21 @@ void platform_vblank(void) {
              valid ? (int32_t)mem_r32(obj + 0x30) : 0,
              valid ? (int32_t)mem_r32(obj + 0x34) : 0,
              valid ? (int32_t)mem_r32(obj + 0x38) : 0);
+        uint32_t inv = mem_r32(0x800A49F0u) & 0x1fffffu;
+        uint32_t state = mem_r32(0x800A49ECu) & 0x1fffffu;
+        if (valid && inv >= 0x10000 && inv <= 0x1fffb0 &&
+            state >= 0x10000 && state <= 0x1fff80) {
+            unsigned weapon = mem_r8(obj + 0x170);
+            uint32_t ammo = inv + 12 + 2 * (weapon - 48u);
+            bool armed = weapon >= 48 && weapon < 56;
+            LOGI("arms", "%ld %u %d %d %u %u %u %u %u %u %u %u",
+                 g_frame, weapon, armed ? (int16_t)mem_r16(ammo) : 0,
+                 armed ? (int16_t)mem_r16(ammo + 16) : 0,
+                 mem_r8(state + 0x36), mem_r8(state + 0x37),
+                 mem_r32(0x800BDC18u), mem_r16(0x800A88C4u),
+                 mem_r16(0x8011B3CEu), mem_r32(0x800A4A14u),
+                 mem_r32(inv + 4), mem_r16(obj + 0x142));
+        }
     }
     if (opt.trace_av) {
         int bytes = g_audio ? SDL_GetAudioStreamQueued(g_audio) : -1;

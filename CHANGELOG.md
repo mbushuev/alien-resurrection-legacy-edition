@@ -1,5 +1,12 @@
 # Alien Resurrection: Legacy Edition changelog
 
+## v0.1.0-dev — USA combat preview
+
+- Timed continuous flames and fuel at a nominal 30 Hz during Legacy 60 FPS gameplay.
+- Guarded empty reloads, finite ammo overflow and full object pools in Legacy gameplay.
+- Reduced early rejection of close world geometry with Legacy 60 FPS and PGXP CPU enabled.
+- Added private combat fixtures and a regression check for the speech interrupt used by doors.
+
 ## v0.1.0-dev — Gameplay timing preview
 
 - Added a USA gameplay-only 60 FPS target to Legacy with corrections for hazards, animation rounding, object and AI timers. Kept stock timing for Vanilla and attract mode.

@@ -6,7 +6,8 @@
 
 uint8_t g_ram[0x200000], g_scratch[0x400];
 GameRegion g_region = REGION_USA;
-bool g_extra_ammo;
+bool g_extra_ammo, g_pgxp, g_pgxp_cpu, g_trace_pgxp;
+PgxpStats g_pgxp_stats;
 uint32_t rg(uint32_t addr) { return addr; }
 uint32_t bus_read32(uint32_t a) { (void)a; abort(); }
 uint32_t bus_read16(uint32_t a) { (void)a; abort(); }
@@ -83,9 +84,51 @@ int main(void) {
     assert(result(SITE_ACID,9)==0);
     word(0xa86a4,1);
     assert(legacy_skip_contact());
+    cpu.r[21]=3;
+    cpu.r[23]=0x80120000;
+    word(0xbdc18,1);
+    assert(result(SITE_FLAME_ACTIVE,1)==1);
+    g_ram[0x120034]=1;
+    assert(!result(SITE_FLAME_ACTIVE,1) && result(SITE_FLAME_BUSY,0)==1);
+    assert(result(SITE_FLAME_COST,1)==1);
+    word(0xbdc18,0);
+    assert(result(SITE_FLAME_COST,1)==0);
+    assert(result(SITE_FLAME_ACTIVE,1)==1 && !result(SITE_FLAME_BUSY,0));
+    word(0xbdc18,1);
+    word(0xa49c4,10);
+    assert(result(SITE_FLAME_ACTIVE,1)==1 && !result(SITE_FLAME_BUSY,0));
+    word(0xa49c4,9);
+    word(0xa86a4,2);
+    assert(result(SITE_FLAME_ACTIVE,1)==1);
+    word(0xa86a4,1);
+    cpu.r[21]=2;
+    assert(result(SITE_FLAME_ACTIVE,1)==1);
+    cpu.r[14]=64;
+    assert(result(SITE_NEAR_Q0,256)==256);
+    g_pgxp=g_pgxp_cpu=g_trace_pgxp=true;
+    for (LegacySite site=SITE_NEAR_Q0; site<=SITE_NEAR_Q3; site++) {
+        for (unsigned z=0; z<300; z++) {
+            cpu.r[14]=z;
+            assert(result(site,256)==(z>=64 && z<256 ? 64u : 256u));
+        }
+    }
+    assert(g_pgxp_stats.near_world==6*192);
+    cpu.r[14]=128;
+    g_pgxp_cpu=false;
+    assert(result(SITE_NEAR_Q0,256)==256);
+    g_pgxp_cpu=true;
+    for (unsigned i=0; i<96; i++) g_ram[0x10d1d0+388*i+384]=1;
+    assert(!result(SITE_SPAWN_MAX,10));
+    g_ram[0x10d1d0+388*95+384]=0;
+    assert(result(SITE_SPAWN_MAX,10)==10);
+    assert(!result(SITE_RELOAD_CAP,60));
+    cpu.r[6]=0xffffffffu;
+    assert(result(SITE_RELOAD_CAP,60)==60);
+    cpu.r[6]=0;
     assert(result(SITE_PISTOL,255)==255);
     g_legacy_60=false;
     g_legacy_balance=true;
+    assert(result(SITE_NEAR_Q0,256)==256);
     assert(!legacy_skip_contact() && result(SITE_ACID,9)==9);
     assert(result(SITE_PISTOL,255)==256 && result(SITE_PISTOL,250)==250);
     cpu.r[7]=9;

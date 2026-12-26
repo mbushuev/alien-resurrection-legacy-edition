@@ -495,6 +495,7 @@ void pgxp_trace_frame(void) {
          s->corrected, s->clipped, s->recovered);
     LOGI("tags", "%u %u %u %u %u %u %u %u", frame, s->tracked[3], s->tracked[2],
          s->tracked[1], s->tracked[0], s->behind, s->distant, s->tolerance);
+    if (s->near_world) LOGI("near", "%u %u", frame, s->near_world);
     memset(s, 0, sizeof *s);
     for (unsigned i = 0; i < 1024; i++) {
         Site *p = &sites[i];

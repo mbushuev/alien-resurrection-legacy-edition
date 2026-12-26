@@ -7,7 +7,7 @@
 bool g_legacy_active;
 bool g_legacy_60, g_legacy_balance;
 
-const uint8_t g_legacy_sites[0x80000 / 4] = {
+const uint8_t g_legacy_sites[LEGACY_SITE_END / 4] = {
 #define SITE(name, pc, word) [(pc) >> 2] = SITE_##name,
 #include "legacy_sites.inc"
 #undef SITE
@@ -95,6 +95,24 @@ static uint32_t balance_result(const CPU *c, LegacySite site, uint32_t original)
 
 uint32_t legacy_result(const CPU *c, LegacySite site, uint32_t original) {
     if (!g_legacy_active || !playing()) return original;
+    /* The reload helper treats a combined total of zero like an
+     * unlimited reserve. If both counts are zero, take its "full"
+     * exit instead. A negative reserve still means unlimited. */
+    if (site == SITE_RELOAD_CAP)
+        return !c->r[7] && !c->r[6] ? 0 : original;
+    if (site == SITE_PICKUP && c->r[7] >= 8 && c->r[7] < 16 && c->r[6] <= INT16_MAX) {
+        uint32_t amount = g_legacy_balance ? balance_result(c, site, original) : original;
+        uint32_t room = INT16_MAX - c->r[6];
+        return amount > room ? room : amount;
+    }
+    if (site == SITE_SPAWN_MAX) {
+        /* Mirror the free-slot scan at 0x3cb14. This caller uses the
+         * allocator's -1 result as an index. Take its normal capacity
+         * exit, so it can retry without consuming the wave. */
+        unsigned i = 0;
+        while (i < 96 && mem_r8(0x10d1d0 + 388*i + 384)) i++;
+        if (i == 96) return 0;
+    }
     if (site >= SITE_PISTOL)
         return g_legacy_balance ? balance_result(c, site, original) : original;
     if (!g_legacy_60) return original;
@@ -118,6 +136,32 @@ uint32_t legacy_result(const CPU *c, LegacySite site, uint32_t original) {
         /* Carry the discarded half for odd speed * step, including
          * speed 1. r3 still holds the unshifted product in its high half. */
         return original + (((c->r[3] >> 16) & 1u) && !(now & 1));
+    case SITE_FLAME_COST:
+        /* On release the guest must still stop the effect immediately.
+         * Do not charge a second unit one tick after the previous one. */
+        return c->r[21] == 3 && delta == 1 && (now & 1) &&
+               !(mem_r32(0x800BDC18u) & 1) ? 0 : original;
+    case SITE_FLAME_ACTIVE: case SITE_FLAME_BUSY: {
+        /* Continuous weapon 3 emits its flame and spends one fuel unit
+         * per visit. Hold both on alternate refreshes, but still process
+         * release, reload and hand animation. The later stack flag must
+         * also report "busy" to keep the pilot sound from restarting. */
+        if (c->r[21] != 3 || delta != 1 || !(now & 1) ||
+            !(mem_r32(0x800BDC18u) & 1)) return original;
+        uint32_t state = c->r[23] & 0x1fffffffu;
+        if (state < 0x10000 || state > 0x1fffc0 || !mem_r8(state + 0x34)) return original;
+        return site == SITE_FLAME_ACTIVE ? 0 : 1;
+    }
+    case SITE_NEAR_Q0: case SITE_NEAR_T0: case SITE_NEAR_Q1:
+    case SITE_NEAR_T1: case SITE_NEAR_Q2: case SITE_NEAR_Q3:
+        /* The world loops reject a polygon if max(SZ) / 2 is below
+         * 256, before the hardware renderer can clip it. Keep the actual
+         * depth key and leave the first 16 ordering slots for overlays. */
+        if (g_pgxp && g_pgxp_cpu && c->r[14] >= 64 && c->r[14] < 256) {
+            if (g_trace_pgxp) g_pgxp_stats.near_world++;
+            return 64;
+        }
+        return original;
     case SITE_OBJECT_CD: case SITE_SPAWN_CD: {
         /* The guest already subtracted one. Count elapsed half-rate
          * ticks without skipping visibility, cleanup or moving geometry. */

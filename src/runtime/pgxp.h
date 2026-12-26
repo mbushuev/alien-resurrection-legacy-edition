@@ -77,7 +77,7 @@ void pgxp_mov(int rd, int rs);
 extern bool g_trace_pgxp;
 typedef struct {
     unsigned precise[4], span, nclip, nonpositive, corrected, clipped, recovered;
-    unsigned tracked[4], behind, distant, tolerance;
+    unsigned tracked[4], behind, distant, tolerance, near_world;
 } PgxpStats;
 extern PgxpStats g_pgxp_stats;
 void pgxp_trace_frame(void);

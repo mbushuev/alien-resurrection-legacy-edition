@@ -55,7 +55,8 @@ typedef enum LegacySite {
  * A wrapped original must follow that choice too, including PAL remaps. */
 bool interpret_original(CPU *c, uint32_t usa_pc);
 extern bool g_legacy_active;
-extern const uint8_t g_legacy_sites[0x80000 / 4];
+#define LEGACY_SITE_END 0xa8000u
+extern const uint8_t g_legacy_sites[LEGACY_SITE_END / 4];
 uint32_t legacy_result(const CPU *c, LegacySite site, uint32_t value);
 
 typedef void (*RecompFunc)(CPU *c);

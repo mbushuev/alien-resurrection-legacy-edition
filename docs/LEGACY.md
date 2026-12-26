@@ -22,9 +22,21 @@ Updates that already use elapsed refreshes retain that clock. Selected counters
 that advanced with every call now use a nominal 30 Hz reference. This includes
 periodic acid and fire checks, two AI checks, a slow animation rounding case,
 oscillating and pulsing objects, barrier phase, object and spawn cooldowns,
-and continuous water or gas contact. Individual breath changes still run
+continuous water or gas contact and flamethrower emission and fuel use. Individual breath changes still run
 immediately. The original game could slow below 30 FPS, so a fixed reference
 does not reproduce every slowdown. The target depends on scene and host load.
+
+## Gameplay fixes
+
+With either USA gameplay option enabled, a reload with an empty magazine
+and no reserve leaves both at zero. Finite ammo pickups stop at 32767 to
+keep the signed count positive. Negative reserves still mean infinite ammo.
+When all 96 object slots are occupied, an enemy spawner waits for space
+without spending a spawn. Switch off both options for the stock routines.
+
+With Legacy 60 FPS and PGXP CPU enabled, selected world polygons close to
+the camera reach the renderer for clipping. This preserves the depth order.
+It cannot recover geometry behind the camera or repair level collision.
 
 ## Optional balance
 
@@ -52,13 +64,14 @@ still need playtesting.
 Use private working directories with a local USA disc. From the repository
 root, with SDL3 available, run the following for either build. Substitute
 the relevant executable paths. The optional target verifies the instruction
-sites on Track 1 and calls the USA pickup, contact and breath functions
-with test objects. No save file is used.
+sites on Track 1, exercises inventory, spawns and breathing with synthetic
+objects, and checks the speech interrupt used by some doors.
 
 ```sh
 cmake --build build-local/rc --target legacy_guest_test -j 8
 build-local/rc/legacy_guest_test "../ISO/Alien Resurrection (USA) (Track 1).bin"
 python -B tools/validation/check_gameplay.py build-local/rc/AlienResurrectionLE "../ISO/Alien Resurrection (USA).cue" build-local/room
+python -B tools/validation/check_combat.py build-local/rc/AlienResurrectionLE "../ISO/Alien Resurrection (USA).cue" build-local/combat --stock
 ```
 
 The second check uses Vulkan. It writes local screenshots, logs and a numeric
@@ -66,4 +79,13 @@ summary. Pass `--duck PATH/duckstation.log` from `capture_duck.py --gpu` for
 the CD timing comparison. The first-room route has no usable firearm. It
 measures movement, section loading and audio generation. It cannot certify
 weapon handling, projectile damage, all collisions or later story triggers.
-See the [stage 3 measurements](research/2026-12-26-stage3.md).
+See the [room measurements](research/2026-12-26-stage3.md).
+
+The combat check starts directly in level 7 section 8 and supplies weapons
+and scripted inputs in test RAM. It checks all eight weapon slots, release,
+reload, replay after state load and the two marine spawners. Use a new
+directory. Keep its temporary save state, logs and RAM dumps private.
+The optional `--stock` adds original-rate weapon controls. The `arms` rows
+in `--trace-game` contain frame, weapon, magazine, reserve, two action bytes,
+buttons, interaction, active enemies, section status, inventory bits and
+player type. See the [combat measurements](research/2026-12-26-combat.md).
