@@ -106,31 +106,35 @@ def measure_sweep(directory):
     # Inner regions only. Avoid the moving world at the silhouette.
     boxes = [(1405, 899, 1487, 987), (1515, 934, 1675, 990), (1560, 1015, 1710, 1106),
              (1753, 1115, 1878, 1155), (1530, 1107, 1662, 1186), (1435, 1020, 1496, 1049)]
+    # The shot sees the previous submission. The measured landmarks
+    # already include that offset. 0/1 are the broad faces, 2/3 are
+    # the narrow inner faces. Keep the two upper bands separate.
     landmarks = {}
     with Path(__file__).with_name("ladder_sweep.csv").open(newline="") as stream:
         for f, side, *points in list(csv.reader(stream))[1:]:
             landmarks[int(f), int(side)] = np.float32(points).reshape(4, 2)
     target = np.float32([[0, 0], [39, 0], [0, 599], [39, 599]])
-    sides, changes, previous = [[], []], [], None
+    sides, changes, previous = [[], [], [], []], [], None
     for f in range(19812, 19876):
         im = cv2.imread(str(directory / f"{f}.png"))
         if im is None or im.shape[:2] != (1200, 2133):
             raise ValueError(f"Missing or wrong size at {f}")
-        for side in range(2):
+        for side in range(4):
             if (f, side) in landmarks:
                 # Warp only for measurement. Each strip moves across the screen.
                 matrix = cv2.getPerspectiveTransform(landmarks[f, side], target)
                 tile = cv2.warpPerspective(im[:, :, 2], matrix, (40, 600))
-                sides[side].append(tile[12:95, 5:35].mean())
+                sides[side].append((tile[12:95, 5:35].mean(), tile[99:130, 5:35].mean()))
         gun = np.concatenate([im[y:t, x:r].reshape(-1, 3) for x, y, r, t in boxes])
         if previous is not None:
             changes.append(int((cv2.absdiff(gun, previous).max(axis=1) > 8).sum()))
         previous = gun
-    if any(len(side) != 10 or min(side) < 10 for side in sides):
+    if any(len(side) != 10 or np.min(side) < 10 for side in sides):
         raise ValueError("Incomplete or blank ladder sample")
-    left, right = [float(np.abs(np.diff(side)).max()) for side in sides]
+    left, right, inner_l, inner_r = [float(np.abs(np.diff(side, axis=0)).max()) for side in sides]
     return dict(pistol_median=statistics.median(changes), pistol_peak=max(changes),
-                left_peak=round(left, 2), right_peak=round(right, 2))
+                left_peak=round(left, 2), right_peak=round(right, 2),
+                inner_left_peak=round(inner_l, 2), inner_right_peak=round(inner_r, 2))
 
 
 def sweep(args):
@@ -143,6 +147,8 @@ def sweep(args):
     launch(args, opts)
     result = measure_sweep(args.out)
     if result["pistol_peak"] > 20 or max(result["left_peak"], result["right_peak"]) > 4:
+        raise ValueError(result)
+    if max(result["inner_left_peak"], result["inner_right_peak"]) > 1.5:
         raise ValueError(result)
     return result
 
