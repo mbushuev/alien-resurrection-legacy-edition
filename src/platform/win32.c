@@ -4,7 +4,7 @@
  * - Console: the release is a GUI program (no console window). When it is
  *   started from a terminal it attaches to that console so command-line
  *   options and logs work as on other systems; otherwise log output goes
- *   to alien.log in the data folder, for bug reports.
+ *   to AlienResurrectionLE.log in the data folder, for bug reports.
  * - HLSL: the Direct3D 12 backend needs DXBC shaders. The generated HLSL
  *   (shaders_gen.h) is compiled at start-up with d3dcompiler_47.dll, which
  *   ships with Windows 10 and 11.
@@ -19,10 +19,15 @@
 
 #include <SDL3/SDL.h>
 
+#include "identity.h"
 #include "../render/render.h"
 #include "../runtime/psx.h"
 
 void win32_setup_console(const char *data_dir) {
+    /* Preserve pipes and files selected by test runners. */
+    DWORD output = GetFileType(GetStdHandle(STD_ERROR_HANDLE));
+    if (output == FILE_TYPE_PIPE || output == FILE_TYPE_DISK)
+        return;
     if (AttachConsole(ATTACH_PARENT_PROCESS)) {
         freopen("CONOUT$", "w", stdout);
         freopen("CONOUT$", "w", stderr);
@@ -30,7 +35,7 @@ void win32_setup_console(const char *data_dir) {
     }
     char path[1100];
     SDL_CreateDirectory(data_dir);
-    snprintf(path, sizeof path, "%s/alien.log", data_dir);
+    snprintf(path, sizeof path, "%s/" ARLE_ID ".log", data_dir);
     if (freopen(path, "w", stderr))
         setvbuf(stderr, NULL, _IONBF, 0);
     freopen(path, "a", stdout);

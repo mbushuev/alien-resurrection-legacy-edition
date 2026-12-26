@@ -1,11 +1,14 @@
-Alien Resurrection - native port for Linux
-==========================================
+Alien Resurrection: Legacy Edition
+Original vision. Modern hardware.
 
-A native version of the PlayStation game Alien Resurrection (USA). You need
-your own copy of the game: a disc image of Alien Resurrection (USA,
-SLUS-00633) as a .cue sheet with its .bin track files. This download
-contains no part of the game - neither data nor code. The game's code is
-read from your disc image when you play.
+Vanilla Restoration is a development build. This unofficial independent
+fan project is based on AlienReRecomp by Diego de Dios and contributors.
+The original PlayStation game was developed by Argonaut Games.
+There is no official affiliation or endorsement.
+
+Use your own legally obtained Alien Resurrection disc image.
+Keep the CUE and its BIN files together. No game code or assets are
+included. Initial validation targets the USA release SLUS-00633.
 
 Requirements
 ------------
@@ -17,30 +20,29 @@ Requirements
 
 Getting started
 ---------------
-1. Extract the archive anywhere (keep the lib folder next to the program).
-2. Run ./AlienResurrection (from a terminal, or double-click it if your
-   file manager runs programs).
-3. Choose "Select disc image" and pick your Alien Resurrection (USA).cue.
-4. Adjust Settings and Controls if you like, then "Start game".
+1. Keep the package contents together.
+2. Open ./AlienResurrectionLE.
+3. Choose Select disc image if needed, then Start game.
 
-Optional: to get a menu entry, edit AlienResurrection.desktop so that Exec=
-and Icon= point to this folder, and copy it to ~/.local/share/applications/.
+F2 opens the host settings. F11 toggles fullscreen. Use a controller
+or WASD and arrows, Space to accept and Backspace to cancel.
+Mouse look, quick saves and gameplay enhancements are optional.
+The original contains flashing lights. Settings offers a limiter
+for some level lights. Movies and demos are unaffected.
 
-In game: F2 (or Select+Start on a controller) opens the pause menu with
-settings and controls, F11 toggles fullscreen, F12 saves a screenshot.
-F5 quick saves anywhere (one slot, quicksave.state next to the memory
-cards) and F9 returns to that moment.
+For desktop integration edit Exec and Icon in AlienResurrectionLE.desktop.
 
 Files
 -----
-Settings (config.ini) and memory card saves (memcard0.mcr) are stored in:
-    ~/.local/share/AlienResurrectionPort/AlienResurrection/
-
-If the game stutters on an older PC, lower Settings > Frame rate boost.
-Run it from a terminal to see its log when reporting a problem.
+~/.local/share/AlienResurrectionLE/ or $XDG_DATA_HOME/AlienResurrectionLE/
+Settings are in config.ini. Save at a station to write memcard0.mcr.
+With the game closed, use --import-card PATH to copy a raw 128 KiB card
+only if memcard0.mcr is absent. Use --save-dir DIR for a new profile.
+Never point this option at another application's save directory.
+Run from a terminal to see the log.
 
 Licenses
 --------
-LICENSE.txt covers the port's own code. SDL 3 (zlib license) and Dear ImGui
-(MIT license) are included under licenses/. Alien Resurrection is a
-trademark of its owners; this project is not affiliated with them.
+See LICENSE.txt for the MIT license, CREDITS.md for attribution and
+licenses/ for SDL3 and Dear ImGui. All rights to the game and its
+trademarks remain with their owners.

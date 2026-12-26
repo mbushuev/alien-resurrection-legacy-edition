@@ -1,5 +1,5 @@
 #!/bin/sh
-# Build the Linux release: AlienResurrection-<version>-linux-<arch>.tar.gz in
+# Build the Linux release: AlienResurrectionLE-<version>-linux-<arch>.tar.gz in
 # build-linux-<arch>/release/, containing no game code (GAME_CODE=interpreted):
 # players point it at their own disc image.
 #
@@ -51,20 +51,21 @@ cmake -S . -B $OUT -G Ninja -DCMAKE_BUILD_TYPE=Release -DGAME_CODE=interpreted \
     -DPORT_LINUX_PACKAGE=ON -DCMAKE_PREFIX_PATH="$SDL_PREFIX" >/dev/null
 cmake --build $OUT -j "$JOBS"
 
-VERSION=$(sed -n 's/^#define PORT_VERSION "\(.*\)"/\1/p' src/platform/launcher.h)
-NAME=AlienResurrection-$VERSION-linux-$ARCH
+VERSION=$(cat VERSION)
+NAME=AlienResurrectionLE-$VERSION-linux-$ARCH
 PKG=$OUT/release/$NAME
 rm -rf "$PKG" "$PKG.tar.gz"
 mkdir -p "$PKG/lib" "$PKG/licenses"
-cp $OUT/AlienResurrection "$PKG/"
+cp $OUT/AlienResurrectionLE "$PKG/"
 cp -R $OUT/textures "$PKG/"
-strip "$PKG/AlienResurrection"
+strip "$PKG/AlienResurrectionLE"
 cp -L "$SDL_PREFIX/lib/libSDL3.so.0" "$PKG/lib/libSDL3.so.0"
 strip --strip-unneeded "$PKG/lib/libSDL3.so.0"
-cp packaging/icon/icon_1024.png "$PKG/AlienResurrection.png"
-cp packaging/linux/AlienResurrection.desktop "$PKG/"
+cp packaging/icon/icon_1024.png "$PKG/AlienResurrectionLE.png"
+cp packaging/linux/AlienResurrectionLE.desktop "$PKG/"
 cp packaging/linux/README.txt "$PKG/README.txt"
 cp LICENSE "$PKG/LICENSE.txt"
+cp CREDITS.md "$PKG/CREDITS.md"
 cp "$SDL_SRC/LICENSE.txt" "$PKG/licenses/SDL3.txt"
 cp third_party/imgui/LICENSE.txt "$PKG/licenses/imgui.txt"
 (cd $OUT/release && tar -czf "$NAME.tar.gz" "$NAME")

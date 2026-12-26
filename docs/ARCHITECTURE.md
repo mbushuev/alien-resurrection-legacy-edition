@@ -1,4 +1,6 @@
-# Architecture
+# Alien Resurrection: Legacy Edition — architecture
+
+This document builds on the original AlienReRecomp technical notes by Diego de Dios and contributors. Historical verification figures describe upstream experiments. See [Vanilla Restoration](VANILLA.md) for active defaults and [local measurements](research/2026-12-26-windows.md) for ARLE test coverage.
 
 The port keeps the original game logic intact by translating the MIPS
 machine code to C, and replaces everything *underneath* the game (BIOS,
@@ -123,7 +125,7 @@ texels blend. CPU→VRAM uploads, VRAM copies and fills are GPU operations; VRAM
   the game window before the emulated machine starts; it creates its own
   GPU device and releases the window to the game renderer when the player
   presses Start. It validates the chosen disc image (`discinfo.c`: cue sheet
-  resolution, `SYSTEM.CNF` must boot `SLUS_006.33`). Its background art is
+  resolution, `SYSTEM.CNF` must boot `SLUS_006.33` or `SLES_029.13`). Its background art is
   `launcher_art.png` from the port's `textures` folder. Navigation is
   handled by the pages themselves (rows, columns in the bindings table) so
   keyboard and controller behave the same; mouse hover and clicks work too.
@@ -262,10 +264,10 @@ in), so the setting stops at 300%.
   to the display refresh (smooth, no judder) and the audio stream's playback
   rate is nudged to keep ~60 ms buffered; otherwise a timer paces at the PS1
   rate (59.82 Hz).
-* The emulated CPU runs at 300% by default (`--cpu-speed`), which keeps heavy
-  scenes at 60 fps. The game scales its logic by the number of vblanks elapsed
+* The default CPU estimate is 100% (`--cpu-speed 100`), fixed at two
+  cycles per instruction. Above 100%, adaptive boost can raise the budget. The game scales its logic by the number of vblanks elapsed
   since the previous frame, with the exceptions found so far in enemy leaps and flickering lights (below).
-* That setting is a floor: the budget adapts to the game
+* With boost enabled, the setting is a floor. The budget adapts to the game
   (`src/runtime/native.c`). The frame routine ends by waiting for the next
   refresh (`0x80030E68`, wrapped), so the instructions between two of those
   calls are the frame's real work. The budget follows the recent peak plus 25%,
@@ -284,8 +286,8 @@ in), so the setting stops at 300%.
   at higher CPU speeds.
 * While a level section loads in the background (from the trigger until the
   player walks into the new section) the game caps itself at 20 fps with
-  `VSync(3)`. The `VSync` wrapper turns that call into a counter read, so
-  the frame rate stays at 60.
+  `VSync(3)`. The `VSync` wrapper preserves that call at 100%. Only boosted
+  runs use the upstream counter-read shortcut.
 
 ### Precision geometry (PGXP, `src/runtime/pgxp.c`)
 
@@ -338,9 +340,8 @@ feature; the software renderer always draws the original way.
 
 ### Sprint (`src/runtime/native.c`)
 
-Holding Shift, or clicking the left stick on a controller (latched until the
-stick returns to centre; replaces L3), makes the player move faster
-(`--sprint-speed`, default 190 %). The player update (`0x8005ECBC`) converts the left stick into a
+With Sprint enabled, holding Shift makes the player move faster
+(`--sprint-speed`, 190% when enabled). The default controller layout retains L3. The player update (`0x8005ECBC`) converts the left stick into a
 target speed and calls a helper (`0x8005E8E8`) that accelerates the
 player's current speed towards it and produces the frame's displacement,
 which then goes through the normal collision code. The native wrapper of
@@ -352,13 +353,14 @@ smoothly.
 ### Ammo pickups (`src/runtime/native.c`)
 
 Shotgun shells, pulse rifle clips, grenade shells, laser clips and rocket shells
-give more than in the original, with no setting. The game's amount table also
+give more only when Extra ammunition is enabled. The game's amount table also
 sets starting ammo, so a wrapper around the function that counts a pickup
 (`0x800524F0`) adds the difference instead of changing the table. Attract-mode
 demos keep the original amounts.
 
 ### Map (`src/runtime/automap.c`)
 
+Map tracking and the map hotkey require the optional Map setting.
 The walls come from the collision BSP of the current section, which the game
 keeps in RAM (format in `FINDINGS.md`). Slicing it at one height clips the
 room's box against each node down to the leaves, leaving 2D regions open at
@@ -386,7 +388,7 @@ pass (`launcher.cpp`), in window space, so widescreen does not affect it.
 The game's timing mostly follows the frame step, but one part of a leap does
 not, and with the frame rate boost leaps came out several times as high and far
 (issue #17). A wrapper around the move routine (`0x80050730`), only
-when called by the leap update at a step of 1, takes two thirds of the leap's
+when boosted and called by the leap update at a step of 1, takes two thirds of the leap's
 push back out of the velocity the routine stored; see `FINDINGS.md`. Steps of 2 or
 more and demos are left alone, so the original frame rates behave as they did.
 
@@ -394,16 +396,16 @@ more and demos are left alone, so the original frame rates behave as they did.
 
 Lights attached to level objects are updated by `0x80080FE4`, and some of its
 modes act once per call, so at 60 fps random flashes came twice as often and half
-as long. A wrapper runs those modes (0, 1, 5, 6, 7) every other vblank at a step
+as long. When boosted, a wrapper runs those modes (0, 1, 5, 6, 7) every other vblank at a step
 of 1, with the step set to 2 for the call so the animation clock in the same
-routine keeps its speed. Modes 0, 1, 5 and 7 may also brighten at most once per 20
+routine keeps its speed. The separate opt-in flash limiter lets modes 0, 1, 5 and 7 brighten at most once per 20
 vblanks, 3 times a second, shared across these lights: a later rise is undone. This
 covers these lights only, not muzzle flashes, explosions or other effects. Demos are
 left alone, because a flash held back changes the use of random numbers.
 
 ### Texture replacement
 
-2D sprites can be drawn from high resolution images. A pack is a folder with a
+The opt-in HD textures feature can draw 2D sprites from high resolution images. A pack is a folder with a
 `replacements.ini` and PNGs (`src/render/texpack.c`):
 
 ```ini
@@ -459,14 +461,13 @@ amount in the inventory object (`[0x800A49F0]+0x44`, capacity 1200). The
 flashlight update (`0x800625CC`, called every frame for the player) drains
 it by one per vblank while the light is on, switches the light off when it
 is empty (about 20 seconds), and otherwise recharges it by two per vblank;
-an empty flashlight cannot be switched on. With the option on (default;
-`--no-infinite-flashlight` or the Settings page turn it off) the native
+an empty flashlight cannot be switched on. With the option on (`--infinite-flashlight`) the native
 wrapper fills the battery before and after the update, so it never runs
 down and the HUD shows 100%. Not during attract demos.
 
 ### Quick save (`src/runtime/savestate.c`)
 
-F5 / F9 (bindable; also in the pause menu) save and restore the whole
+With Quick save enabled, F5 / F9 save and restore the whole
 emulated machine: CPU and GTE registers, RAM and scratchpad, the scheduler,
 interrupt registers, BIOS bookkeeping, DMA, timers, GPU state and VRAM (read
 back from the renderer, re-uploaded after a load), CD controller and its
@@ -558,16 +559,24 @@ Two wrappers apply them (see
   the game has not turned for 4 vblanks (menus, pause), so it is never
   applied late.
 
-"Responsive sticks" (on by default) covers both sticks; `--original-stick`
+"Responsive sticks" (off by default) covers both sticks; `--original-stick`
 leaves the game's handling alone. Nothing changes during attract demos, and
 with the sticks centred and no mouse input the command block is what the
 game built (headless runs are identical to the original).
 
 ### Option defaults
 
-`main` (`0x80020350`) is wrapped to set the "Invert Y" option to off before
-the game starts; the original shipped with inverted look. Options saved in a
-player's save game still take precedence (the game restores them at boot).
+The game now runs `main` (`0x80020350`) directly, leaving its initial Invert Y byte intact.
+The game restores its own saved options at boot. No upstream config files are imported.
+
+### Storage
+
+`SDL_GetPrefPath(NULL, "AlienResurrectionLE")` or the explicit `--save-dir` selects
+the root for settings, quick state and cards. Blank slots stay in memory until a
+write. `--import-card` checks size, MC signature, checksums and block references
+before creating the first slot exclusively. The runtime refuses to replace
+unreadable, short or unrecognized images. Existing card writes stage a complete
+image in the same folder and check for external edits before renaming it.
 
 ## Windows
 
@@ -575,7 +584,7 @@ player's save game still take precedence (the game restores them at boot).
   `tools/build_windows.sh`); MSVC is not supported because the generated
   code uses GNU C extensions.
 * GUI program (`SDL_main.h` supplies `WinMain`). Started from a terminal it
-  attaches to that console; otherwise stdout/stderr go to `alien.log` in the
+  respects redirection or attaches to that console. Otherwise output goes to `AlienResurrectionLE.log` in the
   data folder (`src/platform/win32.c`).
 * The manifest selects UTF-8 as the process code page, so `fopen`,
   `opendir` and friends accept the UTF-8 paths SDL hands out (user names or

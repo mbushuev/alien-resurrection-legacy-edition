@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Alien Resurrection: Legacy Edition
+Comment=Unofficial preservation project based on AlienReRecomp. Requires your own disc.
+# Replace /path/to with the folder you extracted the game to
+Exec=/path/to/AlienResurrectionLE
+Icon=/path/to/AlienResurrectionLE.png
+Terminal=false
+Categories=Game;ActionGame;

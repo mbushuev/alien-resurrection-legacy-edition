@@ -234,6 +234,9 @@ void pad_set_analog(int port, uint8_t rx, uint8_t ry, uint8_t lx, uint8_t ly);
 void pad_get_sticks(int port, uint8_t *rx, uint8_t *ry, uint8_t *lx, uint8_t *ly);
 
 /* ---- game enhancements (native.c) ---- */
+extern bool g_extra_ammo;
+extern bool g_limit_flashes;
+extern bool g_automap_enabled;
 extern bool g_sprint;      /* sprint input held this frame */
 extern int g_sprint_pct;   /* player movement speed while sprinting, percent */
 extern bool g_infinite_flashlight; /* flashlight battery never runs down */

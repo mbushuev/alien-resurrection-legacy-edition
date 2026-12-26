@@ -1,0 +1,7 @@
+#pragma once
+#define ARLE_TITLE "@ARLE_TITLE@"
+#define ARLE_ID "@PROJECT_NAME@"
+#define ARLE_COMMIT "@ARLE_COMMIT@"
+/* Keep the compact semantic version in the existing save-state field. */
+#define PORT_VERSION "@ARLE_VERSION@"
+#define ARLE_BUILD "v" PORT_VERSION " (" ARLE_COMMIT ")"

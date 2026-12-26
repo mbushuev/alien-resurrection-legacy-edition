@@ -2,7 +2,7 @@
  * Native frontend (SDL3): window/presentation, input, audio, frame pacing,
  * and the vblank driver that ties the emulated hardware timing to the host.
  *
- * Usage: alien [options]
+ * Usage: AlienResurrectionLE [options]
  *   --cue PATH       disc image cue sheet
  *   --exe NAME       start executable (default SLUS_006.33; ALIEN.BIN skips
  *                    the intro movies)
@@ -24,6 +24,7 @@
 #include "../render/render.h"
 #include "../runtime/camera.h"
 #include "../runtime/psx.h"
+#include "../runtime/memcard.h"
 #include "../runtime/pgxp.h"
 #include "../runtime/savestate.h"
 #include "../hw/texrep.h"
@@ -72,12 +73,13 @@ static struct {
     bool show_fps;
     bool no_pgxp;
     const char *save_dir;
+    const char *import_card;
     bool no_launcher;
     const char *launcher_shot, *launcher_page, *launcher_keys;
     const char *overlay_shot;
     const char *textures;   /* texture pack folder, instead of the usual ones */
-} opt = {.max_frames = -1, .scale = 3.0f, .render_scale = 4, .smooth = true,
-       .mouse_sens = 6.0f, .fuzz_from = -1, .aspect = 16.0f / 9.0f};
+} opt = {.max_frames = -1, .scale = 3.0f, .render_scale = 1, .smooth = false,
+       .mouse_sens = 6.0f, .fuzz_from = -1, .aspect = 4.0f / 3.0f};
 
 static SDL_Window *g_win;
 static bool g_gpu_ok;
@@ -357,7 +359,7 @@ static void poll_input(void) {
         input_read(&g_cfg, g_pad, g_mouse_captured ? g_mouse_buttons : 0, &in);
         if (overlay_combo())
             in.buttons &= (uint16_t)~(PAD_SELECT | PAD_START);
-        if (map_combo(&map))
+        if (g_cfg.automap && map_combo(&map))
             in.buttons &= (uint16_t)~(PAD_SELECT | PAD_DOWN);
         if (g_input_hold) {
             /* the key or button that closed the overlay is still down */
@@ -382,7 +384,7 @@ static void poll_input(void) {
         ql_held = in.quick_load;
         static bool map_held;
         map |= in.map;
-        if (map && !map_held)
+        if (g_cfg.automap && map && !map_held)
             g_map_open = !g_map_open;
         map_held = map;
         if (g_mouse_captured && g_cfg.mouse_look)
@@ -450,7 +452,7 @@ static void audio_rate_control(void) {
 }
 
 /* SDL's own log (e.g. why a GPU backend was rejected) goes where ours goes:
- * the console, or alien.log on Windows */
+ * the console, or AlienResurrectionLE.log on Windows */
 static void SDLCALL sdl_log_output(void *ud, int category, SDL_LogPriority prio, const char *msg) {
     (void)ud, (void)category, (void)prio;
     fprintf(stderr, "[SDL] %s\n", msg);
@@ -461,17 +463,17 @@ void platform_show_gpu_error(SDL_Window *win) {
     char text[1400];
     snprintf(text, sizeof text,
 #ifdef __APPLE__
-             "Alien Resurrection needs a Mac with Metal graphics, and no Metal device "
+             ARLE_TITLE " needs a Mac with Metal graphics, and no Metal device "
              "could be opened.\n\n"
              "Start it from Terminal to see the details."
 #elif defined(_WIN32)
-             "Alien Resurrection needs a graphics card with Vulkan or Direct3D 12 "
+             ARLE_TITLE " needs a graphics card with Vulkan or Direct3D 12 "
              "support, and neither could be used.\n\n"
              "Update the graphics driver. In a virtual machine, make sure 3D "
              "acceleration is enabled.\n\n"
-             "Details are in alien.log in:\n%s", platform_data_dir()
+             "Details are in AlienResurrectionLE.log in:\n%s", platform_data_dir()
 #else
-             "Alien Resurrection needs a Vulkan graphics driver, and none could be "
+             ARLE_TITLE " needs a Vulkan graphics driver, and none could be "
              "used.\n\n"
              "Install your distribution's Vulkan driver (Mesa: mesa-vulkan-drivers or "
              "vulkan-radeon / vulkan-intel; NVIDIA: the proprietary driver). In a "
@@ -480,23 +482,22 @@ void platform_show_gpu_error(SDL_Window *win) {
 #endif
     );
     LOGE("main", "no usable GPU device");
-    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Alien Resurrection", text, win);
+    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, ARLE_TITLE, text, win);
 }
 
 const char *platform_data_dir(void) {
     static char dir[1024];
-    if (!dir[0] && opt.save_dir) {
-        snprintf(dir, sizeof dir, "%s", opt.save_dir);
-    } else if (!dir[0]) {
-        const char *pref = SDL_GetPrefPath("AlienResurrectionPort", "AlienResurrection");
-        if (pref) {
-            snprintf(dir, sizeof dir, "%s", pref);
-            size_t n = strlen(dir);
-            if (n && (dir[n - 1] == '/' || dir[n - 1] == '\\'))
-                dir[n - 1] = 0;
-        } else {
-            snprintf(dir, sizeof dir, "saves");
+    if (!dir[0]) {
+        char *pref = opt.save_dir ? NULL : SDL_GetPrefPath(NULL, ARLE_ID);
+        const char *path = opt.save_dir ? opt.save_dir : pref;
+        if (!path || !*path || SDL_strlcpy(dir, path, sizeof dir) >= sizeof dir) {
+            fprintf(stderr, ARLE_TITLE ": invalid data directory\n");
+            exit(1);
         }
+        SDL_free(pref);
+        size_t n = strlen(dir);
+        if (n > 1 && (dir[n - 1] == '/' || dir[n - 1] == '\\'))
+            dir[n - 1] = 0;
     }
     return dir;
 }
@@ -517,7 +518,7 @@ static void fps_tick(void) {
         LOGI("fps", "frame %ld: game %.1f fps", g_frame, fps);
     } else {
         char t[96];
-        snprintf(t, sizeof t, "Alien Resurrection - %.0f fps", fps);
+        snprintf(t, sizeof t, ARLE_TITLE " - %.0f fps", fps);
         SDL_SetWindowTitle(g_win, t);
     }
 }
@@ -534,6 +535,14 @@ static float settings_aspect(const Settings *c) {
     return c->widescreen ? (float)c->aspect_w / (float)c->aspect_h : 4.0f / 3.0f;
 }
 
+static void apply_extras(const Settings *c) {
+    g_extra_ammo = c->extra_ammo;
+    g_limit_flashes = c->limit_flashes;
+    g_automap_enabled = c->automap;
+    if (!c->automap)
+        g_map_open = false;
+}
+
 static void apply_camera(const Settings *c) {
     g_stick_direct = c->stick_direct;
     g_cam_stick_speed = c->stick_speed;
@@ -541,11 +550,14 @@ static void apply_camera(const Settings *c) {
     g_cam_stick_curve = g_stick_curves[c->stick_curve].exponent;
 }
 
+static void load_texture_packs(void);
+
 /* Apply what changed in g_cfg since the last call (overlay edits).
  * Bindings and mouse look are read from g_cfg directly. Internal
  * resolution, vsync and skip intro only take effect at the next start. */
 static void apply_live(void) {
     Settings *c = &g_cfg, *a = &g_applied;
+    apply_extras(c);
     if (c->pgxp != a->pgxp) {
         bool on = c->pgxp && !opt.software;
         if (on && !g_pgxp)
@@ -576,7 +588,7 @@ static void apply_live(void) {
     if (c->show_fps != a->show_fps) {
         opt.show_fps = c->show_fps;
         if (!c->show_fps)
-            SDL_SetWindowTitle(g_win, "Alien Resurrection");
+            SDL_SetWindowTitle(g_win, ARLE_TITLE);
         LOGI("overlay", "frame rate display %s", c->show_fps ? "on" : "off");
     }
     if (c->sprint != a->sprint || c->sprint_pct != a->sprint_pct) {
@@ -584,7 +596,7 @@ static void apply_live(void) {
         LOGI("overlay", "sprint speed %d%%", g_sprint_pct);
     }
     if (c->hd_textures != a->hd_textures) {
-        g_texrep_on = c->hd_textures;
+        load_texture_packs();
         LOGI("overlay", "HD textures %s", c->hd_textures ? "on" : "off");
     }
     if (c->infinite_flashlight != a->infinite_flashlight) {
@@ -770,9 +782,11 @@ static void script_tick(void) {
 /* a player's own pack, then the one that comes with the port: rules are tried in
  * the order they were loaded */
 static void load_texture_packs(void) {
+    static bool loaded;
     g_texrep_on = g_cfg.hd_textures;
-    if (!g_gpu_ok)
+    if (!g_texrep_on || !g_gpu_ok || loaded)
         return;
+    loaded = true;
     if (opt.textures) {
         render_load_texture_pack(opt.textures);
         return;
@@ -1003,7 +1017,7 @@ void platform_vblank(void) {
                 /* screenshot; Shift+F12 dumps the whole VRAM */
                 bool vram = (e.key.mod & SDL_KMOD_SHIFT) != 0;
                 char p[64];
-                snprintf(p, sizeof p, "%s_%05ld.png", vram ? "vram" : "shot", g_frame);
+                snprintf(p, sizeof p, ARLE_ID "_%s_%05ld.png", vram ? "vram" : "shot", g_frame);
                 write_shot(p, vram);
             } else if (!e.key.repeat &&
                        (e.key.scancode == SDL_SCANCODE_F11 ||
@@ -1087,7 +1101,10 @@ static void parse_args(int argc, char **argv) {
         } else if (!strcmp(a, "--frames") && v) {
             opt.max_frames = atol(v), i++;
         } else if (!strcmp(a, "--help") || !strcmp(a, "-h")) {
-            printf("usage: alien [options]\n"
+            printf(ARLE_TITLE " " ARLE_BUILD "\n"
+                   "Usage: " ARLE_ID " [options]\n"
+                   "  --version       show build information and exit\n"
+                   "  --import-card PATH  import a raw card to an empty slot and exit\n"
                    "Without options the launcher opens (disc image, settings, controls).\n"
                    "Settings given here override config.ini for this run.\n"
                    "  --play          start the game directly (no launcher)\n"
@@ -1095,18 +1112,21 @@ static void parse_args(int argc, char **argv) {
                    "  --skip-intro    skip the boot loader and intro movies\n"
                    "  --language ID   European disc: en, fr, de, it or es\n"
                    "  --fullscreen    start in fullscreen\n"
-                   "  --aspect W:H    display aspect, e.g. 16:9 (default), 16:10, 21:9, 4:3\n"
-                   "  --scale N       internal resolution multiplier (default 4)\n"
+                   "  --aspect W:H    display aspect, e.g. 4:3 (default), 16:9, 16:10, 21:9\n"
+                   "  --scale N       internal resolution multiplier (default 1)\n"
                    "  --renderer sw   software renderer\n"
                    "  --sharp         nearest-neighbour scaling to the window\n"
                    "  --no-vsync      present immediately (may tear, lowest latency)\n"
                    "  --show-fps      show the game's frame rate in the window title\n"
+                   "  --pgxp, --hd-textures, --extra-ammo, --automap, --infinite-flashlight\n"
+                   "                  enable optional enhancements for this run\n"
+                   "  --limit-flashes  enable the optional flash limiter\n"
                    "  --no-pgxp       original integer geometry and affine textures\n"
 #ifndef __APPLE__
                    "  --gpu-driver API  auto (default), vulkan or direct3d12\n"
 #endif
-                   "  --cpu-speed PCT emulated CPU speed in percent (default 300; 100 = original)\n"
-                   "  --sprint-speed PCT  movement speed while Shift is held (default 190; 100 = off)\n"
+                   "  --cpu-speed PCT emulated CPU speed in percent (default 100, original)\n"
+                   "  --sprint-speed PCT  movement speed while Shift is held (default 100, off)\n"
                    "  --no-infinite-flashlight  the flashlight battery runs down as in the original\n"
                    "  --fov DEG       horizontal field of view in degrees, up to 100 (default:\n"
                    "                  original, 67 at 16:9 and 53 at 4:3)\n"
@@ -1119,7 +1139,7 @@ static void parse_args(int argc, char **argv) {
                    "                  (two frames of delay, 38%% dead zone)\n"
                    "  --save-dir DIR  folder for the memory card images\n"
                    "In game, F2 (or Select + Start held on a controller) opens the settings overlay.\n"
-                   "See README.md for testing and debugging options.\n");
+                   "See docs/BUILDING.md for testing and debugging options.\n");
             exit(0);
         } else if ((!strcmp(a, "--disc") || !strcmp(a, "--cue")) && v) {
             snprintf(g_cfg.disc, sizeof g_cfg.disc, "%s", v), i++;
@@ -1200,6 +1220,11 @@ static void parse_args(int argc, char **argv) {
             if (g_cfg.sprint)
                 g_cfg.sprint_pct = pct > 300 ? 300 : pct;
             i++;
+        } else if (!strcmp(a, "--import-card") && v) {
+            opt.import_card = v, i++;
+        } else if (!strcmp(a, "--version")) {
+            puts(ARLE_TITLE " " ARLE_BUILD);
+            exit(0);
         } else if (!strcmp(a, "--save-dir") && v) {
             opt.save_dir = v, i++;
         } else if (!strcmp(a, "--gpu-driver") && v) {
@@ -1209,11 +1234,24 @@ static void parse_args(int argc, char **argv) {
             /* development: run the game code in the interpreter even in a
              * recompiled build (as interpreted release builds do) */
             g_interp_only = true;
+        } else if (!strcmp(a, "--pgxp")) {
+            g_cfg.pgxp = true;
+        } else if (!strcmp(a, "--hd-textures")) {
+            g_cfg.hd_textures = true;
+        } else if (!strcmp(a, "--extra-ammo")) {
+            g_cfg.extra_ammo = true;
+        } else if (!strcmp(a, "--limit-flashes")) {
+            g_cfg.limit_flashes = true;
+        } else if (!strcmp(a, "--automap")) {
+            g_cfg.automap = true;
+        } else if (!strcmp(a, "--infinite-flashlight")) {
+            g_cfg.infinite_flashlight = true;
         } else if (!strcmp(a, "--no-pgxp")) {
             g_cfg.pgxp = false;
         } else if (!strcmp(a, "--no-hd-textures")) {
             g_cfg.hd_textures = false;
         } else if (!strcmp(a, "--textures") && v) {
+            g_cfg.hd_textures = true;
             opt.textures = v, i++;
         } else if (!strcmp(a, "--no-infinite-flashlight")) {
             g_cfg.infinite_flashlight = false;
@@ -1363,6 +1401,7 @@ static void parse_args(int argc, char **argv) {
 /* Runtime values from the settings (after the launcher). */
 static void apply_settings(const Settings *c) {
     opt.aspect = settings_aspect(c);
+    apply_extras(c);
     opt.render_scale = c->internal_scale;
     opt.no_pgxp = !c->pgxp;
     opt.no_vsync = !c->vsync;
@@ -1385,6 +1424,7 @@ static void apply_settings(const Settings *c) {
 int main(int argc, char **argv) {
     /* settings: defaults, then config.ini (interactive runs only, so test
      * runs are reproducible), then command-line overrides */
+    SDL_SetAppMetadata(ARLE_TITLE, ARLE_BUILD, "org.alien-resurrection-legacy-edition.AlienResurrectionLE");
     settings_defaults(&g_cfg);
     bool headless = false;
     for (int i = 1; i < argc; i++) {
@@ -1394,7 +1434,7 @@ int main(int argc, char **argv) {
             opt.save_dir = argv[++i];
     }
 #ifdef _WIN32
-    /* window icon from the executable's icon resource (alien.rc) */
+    /* Use the executable icon for the window. */
     SDL_SetHint(SDL_HINT_WINDOWS_INTRESOURCE_ICON, "1");
     SDL_SetHint(SDL_HINT_WINDOWS_INTRESOURCE_ICON_SMALL, "1");
     {
@@ -1402,6 +1442,7 @@ int main(int argc, char **argv) {
         win32_setup_console(platform_data_dir());
     }
 #endif
+    LOGI("ARLE", "%s %s", ARLE_TITLE, ARLE_BUILD);
     SDL_SetLogOutputFunction(sdl_log_output, NULL);
     SDL_SetLogPriority(SDL_LOG_CATEGORY_GPU, SDL_LOG_PRIORITY_INFO);
     if (!headless) {
@@ -1409,10 +1450,16 @@ int main(int argc, char **argv) {
     }
     g_saved = g_cfg;
     parse_args(argc, argv);
+    if (opt.import_card)
+        return memcard_import(opt.import_card) ? 0 : 1;
     if (!g_cfg.disc[0]) {
-        /* convenience default: a disc image folder next to the binary's cwd */
-        char cue[1024];
-        if (disc_resolve("AlienResurrectionBinary", cue, sizeof cue))
+        /* An unpacked build may sit beside the player's ISO directory. */
+        const char *base = SDL_GetBasePath();
+        char sibling[1100], cue[1024];
+        snprintf(sibling, sizeof sibling, "%s../ISO", base ? base : "");
+        if (disc_resolve("ISO", cue, sizeof cue) ||
+            (base && disc_resolve(sibling, cue, sizeof cue)) ||
+            disc_resolve("AlienResurrectionBinary", cue, sizeof cue))
             snprintf(g_cfg.disc, sizeof g_cfg.disc, "%s", cue);
     }
     bool launcher = !opt.headless && (!opt.no_launcher || opt.launcher_shot || opt.launcher_page);
@@ -1432,7 +1479,7 @@ int main(int argc, char **argv) {
     if (!opt.headless) {
         float aspect = g_cfg.widescreen ? (float)g_cfg.aspect_w / (float)g_cfg.aspect_h
                                         : 4.0f / 3.0f;
-        g_win = SDL_CreateWindow("Alien Resurrection", (int)(240 * opt.scale * aspect),
+        g_win = SDL_CreateWindow(ARLE_TITLE, (int)(240 * opt.scale * aspect),
                                  (int)(240 * opt.scale), SDL_WINDOW_RESIZABLE |
                                  SDL_WINDOW_HIGH_PIXEL_DENSITY);
         if (!g_win) {
@@ -1452,13 +1499,19 @@ int main(int argc, char **argv) {
             return 0;
     }
     apply_settings(&g_cfg);
+    LOGI("ARLE", "CPU %d%%, aspect %.3f, scale %dx, PGXP %d, HD %d, extra ammo %d, "
+         "sprint %d%%, flashlight lock %d, map %d, quick save %d, flash limiter %d, "
+         "direct sticks %d, mouse look %d, skip intro %d",
+         g_cfg.cpu_pct, opt.aspect, opt.render_scale, g_cfg.pgxp, g_cfg.hd_textures,
+         g_extra_ammo, g_sprint_pct, g_infinite_flashlight, g_automap_enabled, g_cfg.quick_save,
+         g_limit_flashes, g_stick_direct, g_cfg.mouse_look, g_cfg.skip_intro);
     char cue[1024] = "";
     {
         char what[160];
         DiscStatus ds = disc_check(g_cfg.disc, cue, sizeof cue, what, sizeof what);
         if (ds == DISC_NONE || ds == DISC_NOT_FOUND) {
             fprintf(stderr, "Disc image not found%s%s. Choose it in the launcher, or pass it with --disc:\n"
-                            "  alien --disc \"/path/to/Alien Resurrection (USA).cue\"\n",
+                            "  " ARLE_ID " --disc \"/path/to/Alien Resurrection (USA).cue\"\n",
                     g_cfg.disc[0] ? ": " : "", g_cfg.disc);
             return 1;
         }

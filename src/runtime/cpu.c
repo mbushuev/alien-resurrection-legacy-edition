@@ -6,16 +6,14 @@
 #include <stdlib.h>
 
 #include "psx.h"
+#include "identity.h"
 #include "savestate.h"
 
 CPU *g_cpu;
 int g_log_level = LOG_INFO;
 uint32_t g_watch_lo, g_watch_len;
-/* Default: 3x the original CPU throughput (about 0.67 cycles/insn), which
- * keeps the game at a steady 60 fps in heavy scenes. The game's logic is
- * scaled by elapsed vblanks, so this only removes slowdowns.
- * --cpu-speed 100 restores original timing (2 cycles/insn = 32). */
-uint32_t g_cycle_scale = 32 * 100 / 300;
+/* Original throughput estimate, two cycles per instruction. */
+uint32_t g_cycle_scale = 32;
 
 void mem_watch_hit(uint32_t addr, uint32_t val, int size) {
     LOGI("watch", "store%d [%08X] = %08X  pc~%08X ra=%08X frame-cycles=%lld",
@@ -47,7 +45,7 @@ static void dump_state(CPU *c) {
 _Noreturn void fatal(const char *fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
-    fprintf(stderr, "FATAL: ");
+    fprintf(stderr, ARLE_ID " " ARLE_BUILD " FATAL: ");
     vfprintf(stderr, fmt, ap);
     fputc('\n', stderr);
     va_end(ap);
@@ -361,7 +359,8 @@ int cpu_exception_depth(void) { return g_exc_depth; }
 void cpu_take_interrupt(CPU *c) {
     LOGD("irq", "take interrupt istat=%03X imask=%03X pc~%08X", g_istat, g_imask, c->pc);
     uint32_t saved_r[32];
-    uint32_t saved_hi = c->hi, saved_lo = c->lo, saved_pc = c->pc;
+    /* Keep special registers in memory across the non-local interrupt return. */
+    volatile uint32_t saved_hi = c->hi, saved_lo = c->lo, saved_pc = c->pc;
     memcpy(saved_r, c->r, sizeof saved_r);
 
     /* exception entry: push the KU/IE stack, record cause */

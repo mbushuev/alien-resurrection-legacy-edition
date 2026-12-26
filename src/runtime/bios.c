@@ -357,8 +357,7 @@ void bios_load_exe(CPU *c, const char *path, bool run) {
     if (!load_exe_bytes(c, buf, size))
         fatal("LoadExec: %s is not a PS-X EXE", name);
     free(buf);
-    char base[64];
-    snprintf(base, sizeof base, "%s", path_basename(name));
+    const char *base = path_basename(name);
     region_exe_loaded(base);
     const Module *m = module_find_by_exe(base);
     if (!m)

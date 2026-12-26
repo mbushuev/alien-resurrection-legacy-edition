@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
-  <assemblyIdentity type="win32" name="AlienResurrectionPort" version="@PORT_VERSION@.0" processorArchitecture="amd64"/>
-  <description>Alien Resurrection native port</description>
+  <assemblyIdentity type="win32" name="@PROJECT_NAME@" version="@PROJECT_VERSION@.0" processorArchitecture="amd64"/>
+  <description>@ARLE_TITLE@</description>
   <application xmlns="urn:schemas-microsoft-com:asm.v3">
     <windowsSettings>
       <!-- file APIs take UTF-8 paths (user names, disc folders with non-ASCII characters) -->

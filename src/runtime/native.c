@@ -54,7 +54,7 @@ void SLUS_800163D4(CPU *c) { vsync_wait(c, rg(0x8001F6C8u)); }
 #define HOST_OVER_FRAMES   30          /* in a row, so a background hiccup does not count */
 #define HOST_RETRY_FRAMES  1800
 
-static uint32_t g_base_scale = 32 * 100 / 300;
+static uint32_t g_base_scale = NO_BOOST_SCALE;
 static uint32_t g_fastest_scale = MIN_CYCLE_SCALE;
 static int64_t g_frame_work_start = -1;
 static uint32_t g_peak_work;
@@ -138,7 +138,8 @@ void ALIEN_80030E68(CPU *c) {
 void ALIEN_80082AD4__orig(CPU *c);
 void ALIEN_80082AD4(CPU *c) {
     state_safe_point(c);
-    if ((c->r[31] & 0x1FFFFFFFu) == SECTION_LOAD_CAP_RA && (int32_t)c->r[4] == 3)
+    if (g_base_scale < NO_BOOST_SCALE && (c->r[31] & 0x1FFFFFFFu) == SECTION_LOAD_CAP_RA &&
+        (int32_t)c->r[4] == 3)
         c->r[4] = (uint32_t)-1;
     ALIEN_80082AD4__orig(c);
 }
@@ -181,7 +182,7 @@ void ALIEN_800A81BC(CPU *c) {
 #define DEMO_PLAYBACK  rg(0x800A48C4u)
 
 bool g_sprint;
-int g_sprint_pct = 190;
+int g_sprint_pct = 100;
 
 void ALIEN_8005E8E8__orig(CPU *c);
 void ALIEN_8005E8E8(CPU *c) {
@@ -205,7 +206,10 @@ void ALIEN_8005E8E8(CPU *c) {
 #define INVENTORY_PTR       rg(0x800A49F0u) /* gp+0x47C */
 #define FLASHLIGHT_CAPACITY rg(0x800A7B10u) /* 1200 vblanks of light */
 
-bool g_infinite_flashlight = true;
+bool g_infinite_flashlight;
+bool g_extra_ammo;
+bool g_limit_flashes;
+bool g_automap_enabled;
 
 static void flashlight_fill(void) {
     uint32_t inv = mem_r32(INVENTORY_PTR);
@@ -234,6 +238,8 @@ void ALIEN_800524F0__orig(CPU *c);
 void ALIEN_800524F0(CPU *c) {
     uint32_t code = c->r[4];
     ALIEN_800524F0__orig(c);
+    if (!g_extra_ammo)
+        return;
     int amount = ammo_pickup_amount(code);
     int32_t count = (int16_t)c->r[2];
     if (!amount || count < 0 || mem_r32(DEMO_PLAYBACK))
@@ -370,7 +376,7 @@ void ALIEN_800519D0(CPU *c) {
 
 float g_cam_mouse_x, g_cam_mouse_y;
 int g_cam_mouse_age;
-bool g_stick_direct = true;
+bool g_stick_direct;
 int g_stick_dead_zone = 10;
 float g_cam_stick_curve = 1.5f;
 int g_cam_stick_speed = 150;
@@ -498,20 +504,6 @@ void ALIEN_8005ECBC(CPU *c) {
     ALIEN_8005ECBC__orig(c);
 }
 
-/* main (0x80020350). Option defaults live in the options block at
- * 0x80096BBC (.data); at boot the game replaces them with the options
- * stored in the newest save on the memory card, if there is one. The
- * original ships with "Invert Y" (byte +0x0E) on; default it to off. A
- * player who prefers inverted look can still turn it on in Control Options
- * and it is restored from their saves. */
-#define OPT_INVERT_Y rg(0x80096BCAu)
-
-void ALIEN_80020350__orig(CPU *c);
-void ALIEN_80020350(CPU *c) {
-    mem_w8(OPT_INVERT_Y, 0);
-    ALIEN_80020350__orig(c);
-}
-
 /* Field of view. In game the frame's camera setup (0x8001EEC0) sets the
  * GTE projection distance H to 384 + the s16 at 0x800A476E, an offset the
  * game itself always leaves at 0 (reset at level start by 0x8005BF1C). The
@@ -605,7 +597,8 @@ static void draw_at_edges(CPU *c, void (*draw)(CPU *), int dy) {
 
 void ALIEN_80033A9C__orig(CPU *c);
 void ALIEN_80033A9C(CPU *c) {
-    automap_game_frame();
+    if (g_automap_enabled)
+        automap_game_frame();
     draw_at_edges(c, ALIEN_80033A9C__orig, 0);
 }
 
@@ -644,7 +637,8 @@ static int32_t less_push(int32_t velocity, int32_t push) {
 
 void ALIEN_80050730__orig(CPU *c);
 void ALIEN_80050730(CPU *c) {
-    bool leap = (c->r[31] & 0x1FFFFFFFu) == LEAP_MOVE_RA && mem_r32(FRAME_STEP) == 1 &&
+    bool leap = g_base_scale < NO_BOOST_SCALE &&
+                (c->r[31] & 0x1FFFFFFFu) == LEAP_MOVE_RA && mem_r32(FRAME_STEP) == 1 &&
                 mem_r32(DEMO_PLAYBACK) == 0;
     if (!leap) {
         ALIEN_80050730__orig(c);
@@ -711,12 +705,16 @@ void ALIEN_80080FE4(CPU *c) {
         ALIEN_80080FE4__orig(c);
         return;
     }
-    bool every_other = mem_r32(FRAME_STEP) == 1 && light_mode_in(c->r[4], LIGHT_MODES_PER_CALL);
+    bool every_other = g_base_scale < NO_BOOST_SCALE && mem_r32(FRAME_STEP) == 1 &&
+                       light_mode_in(c->r[4], LIGHT_MODES_PER_CALL);
     if (every_other && (mem_r32(VBLANK_COUNT) & 1))
         return;
     if (every_other)
         mem_w32(FRAME_STEP, 2);
-    light_update_limited(c);
+    if (g_limit_flashes)
+        light_update_limited(c);
+    else
+        ALIEN_80080FE4__orig(c);
     if (every_other)
         mem_w32(FRAME_STEP, 1);
 }

@@ -1,12 +1,14 @@
-Alien Resurrection - native port for Windows
-=============================================
+Alien Resurrection: Legacy Edition
+Original vision. Modern hardware.
 
-A native version of the PlayStation game Alien Resurrection (USA), made by
-reverse engineering the original executables. You need your own copy of
-the game: a disc image of Alien Resurrection (USA, SLUS-00633) as a .cue
-sheet with its .bin track files. This download contains no part of the
-game - neither data nor code. The game's code is read from your disc image
-when you play.
+Vanilla Restoration is a development build. This unofficial independent
+fan project is based on AlienReRecomp by Diego de Dios and contributors.
+The original PlayStation game was developed by Argonaut Games.
+There is no official affiliation or endorsement.
+
+Use your own legally obtained Alien Resurrection disc image.
+Keep the CUE and its BIN files together. No game code or assets are
+included. Initial validation targets the USA release SLUS-00633.
 
 Requirements
 ------------
@@ -15,34 +17,29 @@ Requirements
 
 Getting started
 ---------------
-1. Unzip this folder anywhere (keep SDL3.dll next to AlienResurrection.exe).
-2. Run AlienResurrection.exe.
-3. Choose "Select disc image" and pick your Alien Resurrection (USA).cue.
-4. Adjust Settings and Controls if you like, then "Start game".
+1. Keep the package contents together.
+2. Open AlienResurrectionLE.exe.
+3. Choose Select disc image if needed, then Start game.
 
-In game: F2 (or Select+Start on a controller) opens the pause menu with
-settings and controls, F11 toggles fullscreen, F12 saves a screenshot.
-F5 quick saves anywhere (one slot, quicksave.state next to the memory
-cards) and F9 returns to that moment.
+F2 opens the host settings. F11 toggles fullscreen. Use a controller
+or WASD and arrows, Space to accept and Backspace to cancel.
+Mouse look, quick saves and gameplay enhancements are optional.
+The original contains flashing lights. Settings offers a limiter
+for some level lights. Movies and demos are unaffected.
+
+Keep SDL3.dll next to the executable. If needed, try another graphics API.
 
 Files
 -----
-Settings (config.ini), memory card saves (memcard0.mcr) and the log file
-(alien.log) are stored in:
-    %APPDATA%\AlienResurrectionPort\AlienResurrection\
-
-Troubleshooting
----------------
-- The game stutters on an older PC: lower Settings > Frame rate boost.
-- The game does not start or looks wrong: in Settings, change "Graphics
-  API" to Direct3D 12 (or Vulkan), then restart.
-- alien.log in the folder above records what happened; include it when
-  reporting a problem.
-- Running from a command prompt shows the log there instead, and accepts
-  the command-line options listed by: AlienResurrection.exe --help
+%APPDATA%\AlienResurrectionLE\
+Settings are in config.ini. Save at a station to write memcard0.mcr.
+With the game closed, use --import-card PATH to copy a raw 128 KiB card
+only if memcard0.mcr is absent. Use --save-dir DIR for a new profile.
+Never point this option at another application's save directory.
+Windows writes AlienResurrectionLE.log when launched without a console.
 
 Licenses
 --------
-LICENSE.txt covers the port's own code. SDL 3 (zlib license) and Dear ImGui
-(MIT license) are included under licenses\. Alien Resurrection is a
-trademark of its owners; this project is not affiliated with them.
+See LICENSE.txt for the MIT license, CREDITS.md for attribution and
+licenses/ for SDL3 and Dear ImGui. All rights to the game and its
+trademarks remain with their owners.

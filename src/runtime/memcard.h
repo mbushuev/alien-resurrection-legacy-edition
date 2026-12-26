@@ -3,6 +3,7 @@
 #include <stdint.h>
 
 /* Memory card storage: standard 128 KiB raw images (.mcr), one per port. */
+bool memcard_import(const char *source);
 void memcard_init_all(void);
 bool memcard_present(int port);
 int memcard_create(int port, const char *name, int blocks);

@@ -1,5 +1,8 @@
 # Reverse-engineering findings
 
+> Historical AlienReRecomp research by Diego de Dios and contributors. Descriptions of port modifications and test results refer to the upstream revision. For ARLE defaults see [Vanilla Restoration](VANILLA.md).
+
+
 Observations about the *Alien Resurrection* (USA) disc and executables,
 gathered while building the port. Addresses are KSEG0 (`0x80…`); the
 executables are actually linked in KUSEG (`0x000…`), so pointers stored in

@@ -61,6 +61,9 @@ typedef struct Settings {
     bool show_fps;
     char gpu_driver[16];     /* Windows: "auto", "vulkan" or "direct3d12" */
     /* gameplay */
+    bool extra_ammo;         /* upstream pickup amounts */
+    bool limit_flashes;      /* upstream accessibility option */
+    bool automap;
     bool sprint;
     int sprint_pct;
     bool infinite_flashlight;  /* the flashlight battery never runs down */

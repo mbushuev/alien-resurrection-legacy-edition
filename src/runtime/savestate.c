@@ -22,7 +22,8 @@
  */
 #include <stdlib.h>
 
-#include "../platform/launcher.h" /* PORT_VERSION */
+#include "identity.h"
+#include <SDL3/SDL_filesystem.h>
 #include "pgxp.h"
 #include "psx.h"
 #include "savestate.h"
@@ -270,11 +271,8 @@ static bool write_file(const char *path, const Header *h, const uint8_t *data, s
         return false;
     bool ok = fwrite(h, sizeof *h, 1, f) == 1 && fwrite(data, 1, n, f) == n;
     ok &= fclose(f) == 0;
-    if (ok && rename(tmp, path)) {
-        /* Windows: rename does not replace an existing file */
-        remove(path);
-        ok = rename(tmp, path) == 0;
-    }
+    if (ok)
+        ok = SDL_RenamePath(tmp, path);
     if (!ok)
         remove(tmp);
     return ok;

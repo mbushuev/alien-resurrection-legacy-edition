@@ -1,10 +1,10 @@
 #!/bin/bash
-# Regenerate the README images and animations in docs/media from your own disc.
+# Generate local Alien Resurrection LE comparison media from your own disc.
 #
 #   tools/make_media.sh
 #
-# Needs a built ./build/alien, ffmpeg, and the disc image in
-# AlienResurrectionBinary/ (or DISC=path). Most captures are headless and
+# Needs a built ./build/AlienResurrectionLE, ffmpeg, and the disc image in
+# ../ISO/ (or DISC=path). Most captures are headless and
 # take seconds; the launcher and in-game overlay captures open a window
 # (about a minute; don't move the mouse over it). Uses a scratch save
 # folder, never your own config.ini or memory cards.
@@ -24,9 +24,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-BIN=${BIN:-./build/alien}
-DISC=${DISC:-AlienResurrectionBinary}
-OUT=docs/media
+BIN=${BIN:-./build/AlienResurrectionLE}
+DISC=${DISC:-../ISO}
+OUT=out/AlienResurrectionLE-media
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 mkdir -p "$OUT"
@@ -63,14 +63,14 @@ echo "comparison: original vs this port"
 headless --scale 1 --aspect 4:3 --no-pgxp --sharp --frames 2645 "${ALIEN_SCENE[@]}" \
     --shot 2643:"$TMP/orig.png"
 jpg "$TMP/orig.png" "$OUT/compare_original.jpg" 960 neighbor
-headless --scale 3 --frames 2645 "${ALIEN_SCENE[@]}" --shot 2643:"$TMP/port.png"
+headless --scale 3 --aspect 16:9 --pgxp --frames 2645 "${ALIEN_SCENE[@]}" --shot 2643:"$TMP/port.png"
 jpg "$TMP/port.png" "$OUT/compare_port.jpg" 1280
 
 echo "sprint"
 headless --scale 2 --frames 2492 "${NEW_GAME[@]}" --stick 2250:240:128:0:128:128 \
     --record 2250:120:2:"$TMP/run"
 headless --scale 2 --frames 2492 "${NEW_GAME[@]}" --stick 2250:240:128:0:128:128 \
-    --press 2250:sprint:240 --record 2250:120:2:"$TMP/sprint"
+    --sprint-speed 190 --press 2250:sprint:240 --record 2250:120:2:"$TMP/sprint"
 anim_pair "$TMP/run" "$TMP/sprint" "$OUT/sprint.webp" 640 30 1
 
 echo "enemy damage"
@@ -86,7 +86,7 @@ FLASH=(--poke 2255:8011bcbc:10000100 --press 2270:circle --frames 3602)
 headless --scale 3 "${NEW_GAME[@]}" "${FLASH[@]}" --no-infinite-flashlight \
     --shot 3600:"$TMP/flash_orig.png"
 jpg "$TMP/flash_orig.png" "$OUT/flashlight_original.jpg" 960
-headless --scale 3 "${NEW_GAME[@]}" "${FLASH[@]}" --shot 3600:"$TMP/flash_inf.png"
+headless --scale 3 --infinite-flashlight "${NEW_GAME[@]}" "${FLASH[@]}" --shot 3600:"$TMP/flash_inf.png"
 jpg "$TMP/flash_inf.png" "$OUT/flashlight_infinite.jpg" 960
 
 echo "launcher (opens a window)"
@@ -100,7 +100,7 @@ jpg "$TMP/launcher_controls.png" "$OUT/controls.jpg" 1280
 
 echo "in-game overlay (opens a window, about 40 seconds)"
 # pause menu, then Settings scrolled to the Gameplay and Enemy damage rows
-keys="F2,WAIT20,SHOT,Down,Down,Down,Return"
+keys="F2,WAIT20,SHOT,Down,Return"
 for i in $(seq 16); do keys="$keys,Down"; done
 keys="$keys,SHOT,Escape,Escape"
 rm -rf "$TMP/save" && mkdir -p "$TMP/save"
@@ -113,7 +113,7 @@ jpg "$TMP/overlay_2.png" "$OUT/settings.jpg" 1280
 echo "map (opens a window, about a minute)"
 rm -rf "$TMP/save" && mkdir -p "$TMP/save"
 "$BIN" --play --skip-intro --disc "$DISC" --save-dir "$TMP/save" "${NEW_GAME[@]}" \
-    --poke 622:800a4612:8:1 --poke 622:800a4613:5:1 --press 2900:cross:6 \
+    --automap --poke 622:800a4612:8:1 --poke 622:800a4613:5:1 --press 2900:cross:6 \
     --stick 3000:320:0:128:128:128 --stick 3325:35:128:128:0:128 \
     --shot 3375:"$TMP/map_game.png" --press 3380:map:2 --frames 3405 \
     --overlay-keys 3390:SHOT --overlay-shot "$TMP/map" > "$TMP/log.txt" 2>&1

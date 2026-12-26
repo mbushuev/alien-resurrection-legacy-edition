@@ -1,8 +1,7 @@
 /*
  * Start-up launcher (Dear ImGui, SDL GPU backend).
  *
- * Main menu over title art read from the player's own disc (a loading
- * screen from PACK.BIN), plus Settings and Controls pages styled after the
+ * Host menu over the bundled launcher artwork, plus Settings and Controls pages styled after the
  * game's own option screens: "OFF  ON" toggles, left/right choices and
  * segmented sliders. Works with mouse, keyboard and controller.
  *
@@ -412,8 +411,9 @@ void nav_item_post(int idx) {
 /* Vertical menu in the style of the game's front end, starting at y0.
  * Returns the item activated this frame (keyboard, controller or click),
  * or -1. Items flagged in `dim` are drawn faint but can still be chosen. */
-int menu(ImDrawList *dl, const char *const *items, int n, int *sel, float y0, const bool *dim) {
-    float size = 34 * L.U, step = size * 1.38f, cx = L.S.x * 0.5f;
+int menu(ImDrawList *dl, const char *const *items, int n, int *sel, float y0,
+         const bool *dim, float font_size = 34) {
+    float size = font_size * L.U, step = size * 1.38f, cx = L.S.x * 0.5f;
     if (nav_up()) *sel = (*sel + n - 1) % n;
     if (nav_down()) *sel = (*sel + 1) % n;
     int activate = nav_accept() ? *sel : -1;
@@ -442,16 +442,17 @@ int menu(ImDrawList *dl, const char *const *items, int n, int *sel, float y0, co
 }
 
 void draw_main(ImDrawList *dl) {
-    enum { M_START, M_DISC, M_SETTINGS, M_CONTROLS, M_QUIT, M_COUNT };
+    enum { M_START, M_DISC, M_SETTINGS, M_CONTROLS, M_ABOUT, M_QUIT, M_COUNT };
     static const char *const items[M_COUNT] = {"START GAME", "SELECT DISC IMAGE", "SETTINGS",
-                                               "CONTROLS", "QUIT"};
+                                               "CONTROLS", "ABOUT", "QUIT"};
     const bool ok = L.disc == DISC_OK;
-    float step = 34 * L.U * 1.38f;
-    float y0 = L.S.y * 0.60f;
-    if (L.S.y * 0.60f + step * M_COUNT > L.S.y * 0.90f)
-        y0 = L.S.y * 0.90f - step * M_COUNT;
-    const bool dim[M_COUNT] = {!ok, false, false, false, false};
-    int activate = menu(dl, items, M_COUNT, &L.menu_sel, y0, dim);
+    const float size = 28;
+    float step = size * L.U * 1.38f;
+    float y0 = fminf(L.S.y * 0.61f, L.S.y * 0.90f - step * M_COUNT);
+    text_spaced(dl, L.f_title, 21 * L.U, L.S.x * 0.5f, y0 - 43 * L.U, C_ACCENT,
+                L.art ? "LEGACY EDITION" : ARLE_TITLE, 5 * L.U);
+    const bool dim[M_COUNT] = {!ok};
+    int activate = menu(dl, items, M_COUNT, &L.menu_sel, y0, dim, size);
     switch (activate) {
     case M_START:
         if (ok) {
@@ -464,6 +465,16 @@ void draw_main(ImDrawList *dl) {
     case M_DISC: open_disc_dialog(); break;
     case M_SETTINGS: open_page(PAGE_SETTINGS); break;
     case M_CONTROLS: open_page(PAGE_CONTROLS); break;
+    case M_ABOUT:
+        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_INFORMATION, "About " ARLE_TITLE,
+            ARLE_TITLE "\n" ARLE_BUILD "  /  Vanilla Restoration\n"
+            "Original vision. Modern hardware.\n\n"
+            "Original PlayStation game by Argonaut Games (2000).\n"
+            "Recompilation and runtime by Diego de Dios and the AlienReRecomp contributors.\n"
+            "Legacy Edition focuses on preservation and restoration.\n\n"
+            "Unofficial fan project with no affiliation or endorsement.\n"
+            "Game content and trademarks belong to their respective owners.", L.win);
+        break;
     case M_QUIT: L.result = 0; break;
     default: break;
     }
@@ -492,8 +503,7 @@ void draw_main(ImDrawList *dl) {
         snprintf(ctl, sizeof ctl, "Keyboard & mouse");
     }
     SDL_free(pads);
-    char ver[64];
-    snprintf(ver, sizeof ver, "Version %s", PORT_VERSION);
+    const char *ver = "ARLE  " ARLE_BUILD;
     float vw = text_size(L.f_body, fs, ver).x;
     dl->AddText(L.f_body, fs, ImVec2(L.S.x - mx - vw, fy), C_DIM, ver);
     float cw = text_size(L.f_body, fs, ctl).x;
@@ -526,7 +536,7 @@ void draw_pause(ImDrawList *dl) {
     float step = 34 * L.U * 1.38f;
     float y0 = L.S.y * 0.5f - step * (float)n * 0.5f + 30 * L.U;
     menu_panel(dl, y0 - 128 * L.U, y0 + step * (float)n + 14 * L.U, 560 * L.U);
-    header(dl, "PAUSED", L.S.x * 0.5f, y0 - 92 * L.U);
+    header(dl, "ARLE  /  PAUSED", L.S.x * 0.5f, y0 - 92 * L.U);
     int sel = menu(dl, items, n, &L.menu_sel, y0, nullptr);
     int activate = sel >= 0 ? ids[sel] : -1;
     if (nav_back())
@@ -547,8 +557,7 @@ void draw_pause(ImDrawList *dl) {
     float fs = 17 * L.U, fy = L.S.y - fs - 18 * L.U, mx = 28 * L.U;
     dl->AddText(L.f_body, fs, ImVec2(mx, fy), C_DIM,
                 "F2 or Select + Start on a controller: resume");
-    char ver[64];
-    snprintf(ver, sizeof ver, "Version %s", PORT_VERSION);
+    const char *ver = "ARLE  " ARLE_BUILD;
     float vw = text_size(L.f_body, fs, ver).x;
     dl->AddText(L.f_body, fs, ImVec2(L.S.x - mx - vw, fy), C_DIM, ver);
 }
@@ -693,7 +702,11 @@ bool slider(const char *label, float *v, float lo, float hi, float step, const c
     if (r.right) nv += step;
     bool disabled = (GImGui->CurrentItemFlags & ImGuiItemFlags_Disabled) != 0;
     const int segs = 20;
-    float x0 = value_x(r), seg_w = 11 * L.U, gap = 3 * L.U, bw = segs * (seg_w + gap);
+    float x0 = value_x(r), gap = 3 * L.U;
+    // Leave room for "Original (53 degrees)" at 4:3 and for larger UI fonts.
+    float reserve = text_size(L.f_label, 19 * L.U, "Original (100 )").x + 36 * L.U;
+    float bw = fmaxf(90 * L.U, fminf(280 * L.U, r.r.Max.x - x0 - reserve));
+    float seg_w = bw / segs - gap;
     float h = r.r.GetHeight() * 0.42f, y = r.r.Min.y + (r.r.GetHeight() - h) * 0.5f;
     if (!disabled && ImGui::IsItemActive() && ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
         float mx = ImGui::GetIO().MousePos.x;
@@ -777,7 +790,7 @@ void description(ImDrawList *dl, const ImRect &r) {
 void draw_settings(ImDrawList *dl) {
     Settings *c = L.cfg;
     nav_begin();
-    ImRect cr = panel(dl, "SETTINGS");
+    ImRect cr = panel(dl, "ALIEN RESURRECTION LE  /  SETTINGS");
     float desc_h = 64 * L.U;
     ImGui::SetCursorScreenPos(cr.Min);
     ImGui::BeginChild("rows", ImVec2(cr.GetWidth(), cr.GetHeight() - desc_h), ImGuiChildFlags_None,
@@ -901,8 +914,17 @@ void draw_settings(ImDrawList *dl) {
         mark(&c->show_fps);
 
     section("GAMEPLAY");
+    if (toggle("Limit flashing lights", &c->limit_flashes,
+               "Reduce flashes from level lights. Movies and demo playback are unchanged."))
+        mark(&c->limit_flashes);
+    if (toggle("Extra ammunition", &c->extra_ammo,
+               "Increase ammo from five pickup types using the AlienReRecomp amounts."))
+        mark(&c->extra_ammo);
+    if (toggle("Map", &c->automap,
+               "Show visited rooms with M or Select + D-pad down."))
+        mark(&c->automap);
     if (toggle("Sprint", &c->sprint,
-               "Hold Shift (or click the left stick on a controller) to move faster. "
+               "Hold Shift to move faster. Assign a controller button in Controls. "
                "Added by this port; not part of the original game."))
         mark(&c->sprint);
     ImGui::BeginDisabled(!c->sprint);
@@ -928,17 +950,16 @@ void draw_settings(ImDrawList *dl) {
                     "effect the next time the game starts."
                   : "Start at the title menu, skipping the logos and the opening movie."))
         mark(&c->skip_intro);
-    static const char *const cpus[] = {"Original (100%)", "150%", "200%", "300% (recommended)",
+    static const char *const cpus[] = {"Original (100%)", "150%", "200%", "300%",
                                        "400%"};
     static const int cpv[] = {100, 150, 200, 300, 400};
-    int ci = 3;
+    int ci = 0;
     for (int i = 0; i < 5; i++)
         if (c->cpu_pct == cpv[i])
             ci = i;
     if (choice("Frame rate boost", &ci, cpus, 5,
-               "Emulated CPU speed. On original hardware busy scenes drop to 20-30 fps; 300% "
-               "keeps a steady 60 fps, with more in busy scenes if your computer can afford "
-               "it. 100% is never raised. The game's timing is unaffected.")) {
+               "100% uses a fixed CPU budget. Higher settings enable adaptive boost and "
+               "change timing, including the frame cap during section loads.")) {
         c->cpu_pct = cpv[ci];
         mark(&c->cpu_pct);
     }
@@ -1041,7 +1062,7 @@ bool bind_cell(const char *id, const char *text, int row, int col, float x, floa
 void draw_controls(ImDrawList *dl) {
     Settings *c = L.cfg;
     nav_begin();
-    ImRect cr = panel(dl, "CONTROLS");
+    ImRect cr = panel(dl, "ALIEN RESURRECTION LE  /  CONTROLS");
     float desc_h = 56 * L.U;
     ImGui::SetCursorScreenPos(cr.Min);
     ImGui::BeginChild("rows", ImVec2(cr.GetWidth(), cr.GetHeight() - desc_h), ImGuiChildFlags_None,

@@ -28,7 +28,7 @@ typedef struct Source {
     int u, v, w, h;
 } Source;
 
-bool g_texrep_on = true;
+bool g_texrep_on;
 
 static Group g_groups[MAX_GROUPS];
 static int g_ngroups;

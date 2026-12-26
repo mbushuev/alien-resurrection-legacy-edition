@@ -10,13 +10,13 @@
 set -e
 cd "$(dirname "$0")/.."
 ARCH=${ARCH:-amd64}
-IMAGE=alien-port-linux-build:$ARCH
+IMAGE=alien-resurrection-le-linux-build:$ARCH
 if ! docker image inspect $IMAGE >/dev/null 2>&1; then
-    docker rm -f alien-port-deps >/dev/null 2>&1 || true
-    docker run --platform linux/$ARCH --name alien-port-deps \
+    docker rm -f alien-resurrection-le-deps >/dev/null 2>&1 || true
+    docker run --platform linux/$ARCH --name alien-resurrection-le-deps \
         -v "$(pwd)/tools/linux":/deps:ro ubuntu:22.04 sh /deps/install_deps_ubuntu.sh
-    docker commit alien-port-deps $IMAGE >/dev/null
-    docker rm alien-port-deps >/dev/null
+    docker commit alien-resurrection-le-deps $IMAGE >/dev/null
+    docker rm alien-resurrection-le-deps >/dev/null
 fi
 docker run --rm --platform linux/$ARCH --memory 3g -e JOBS="${JOBS:-4}" \
     -v "$(pwd)":/src -w /src $IMAGE sh tools/build_linux.sh

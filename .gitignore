@@ -1,5 +1,13 @@
 # Original game data (copyrighted; never commit)
 AlienResurrectionBinary/
+ISO/
+*.iso
+*.chd
+*.state
+*.log
+config.ini
+*.mcs
+*.srm
 disc/
 *.bin
 *.cue

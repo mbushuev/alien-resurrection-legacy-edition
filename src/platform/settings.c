@@ -1,4 +1,5 @@
 #include "settings.h"
+#include "identity.h"
 
 #include <ctype.h>
 #include <stdio.h>
@@ -74,11 +75,11 @@ void settings_default_bindings(Settings *s) {
         {ACT_L2, SDL_SCANCODE_Q, 0, PAD_TRIGGER_L},
         {ACT_R1, SDL_SCANCODE_LCTRL, BIND_MOUSE + SDL_BUTTON_LEFT, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER},
         {ACT_R2, SDL_SCANCODE_F, BIND_MOUSE + SDL_BUTTON_RIGHT, PAD_TRIGGER_R},
-        {ACT_L3, SDL_SCANCODE_V, 0, -1},
+        {ACT_L3, SDL_SCANCODE_V, 0, SDL_GAMEPAD_BUTTON_LEFT_STICK},
         {ACT_R3, SDL_SCANCODE_B, BIND_MOUSE + SDL_BUTTON_MIDDLE, SDL_GAMEPAD_BUTTON_RIGHT_STICK},
         {ACT_START, SDL_SCANCODE_ESCAPE, SDL_SCANCODE_RETURN, SDL_GAMEPAD_BUTTON_START},
         {ACT_SELECT, SDL_SCANCODE_TAB, 0, SDL_GAMEPAD_BUTTON_BACK},
-        {ACT_SPRINT, SDL_SCANCODE_LSHIFT, SDL_SCANCODE_RSHIFT, SDL_GAMEPAD_BUTTON_LEFT_STICK},
+        {ACT_SPRINT, SDL_SCANCODE_LSHIFT, SDL_SCANCODE_RSHIFT, -1},
         {ACT_FAST_FORWARD, SDL_SCANCODE_GRAVE, 0, -1},
         {ACT_QUICK_SAVE, SDL_SCANCODE_F5, 0, -1},
         {ACT_QUICK_LOAD, SDL_SCANCODE_F9, 0, -1},
@@ -114,26 +115,30 @@ const struct StickCurve g_stick_curves[STICK_CURVES] = {
 void settings_defaults(Settings *s) {
     memset(s, 0, sizeof *s);
     s->skip_intro = false;
-    s->widescreen = true;
+    s->widescreen = false;
+    /* Remember this ratio only for players who enable widescreen. */
     s->aspect_w = 16, s->aspect_h = 9;
-    s->internal_scale = 4;
+    s->internal_scale = 1;
     s->view_distance = 100;
-    s->pgxp = true;
-    s->hd_textures = true;
+    s->pgxp = false;
+    s->hd_textures = false;
     s->vsync = true;
     snprintf(s->gpu_driver, sizeof s->gpu_driver, "auto");
-    s->smooth = true;
-    s->sprint = true;
+    s->smooth = false;
+    s->extra_ammo = false;
+    s->automap = false;
+    s->limit_flashes = false;
+    s->sprint = false;
     s->sprint_pct = 190;
-    s->infinite_flashlight = true;
-    s->quick_save = true;
-    s->cpu_pct = 300;
+    s->infinite_flashlight = false;
+    s->quick_save = false;
+    s->cpu_pct = 100;
     s->enemy_damage_pct = 100;
     for (int g = 0; g < DMG_GROUP_COUNT; g++)
         s->enemy_damage_group_pct[g] = 100;
-    s->mouse_look = true;
+    s->mouse_look = false;
     s->mouse_sens = 6.0f;
-    s->stick_direct = true;
+    s->stick_direct = false;
     s->stick_speed = 150;
     s->stick_dead_zone = 10;
     s->stick_curve = 1;
@@ -299,7 +304,7 @@ bool settings_load(Settings *s, const char *path) {
             char *e = strchr(line, ']');
             if (e)
                 *e = 0;
-            snprintf(sect, sizeof sect, "%s", line + 1);
+            SDL_strlcpy(sect, line + 1, sizeof sect);
             continue;
         }
         char *eq = strchr(line, '=');
@@ -335,7 +340,10 @@ bool settings_load(Settings *s, const char *path) {
                      (!strcmp(v, "auto") || !strcmp(v, "vulkan") || !strcmp(v, "direct3d12")))
                 snprintf(s->gpu_driver, sizeof s->gpu_driver, "%s", v);
         } else if (!strcmp(sect, "gameplay")) {
-            if (!strcmp(k, "sprint")) s->sprint = parse_bool(v);
+            if (!strcmp(k, "extra_ammo")) s->extra_ammo = parse_bool(v);
+            else if (!strcmp(k, "limit_flashes")) s->limit_flashes = parse_bool(v);
+            else if (!strcmp(k, "automap")) s->automap = parse_bool(v);
+            else if (!strcmp(k, "sprint")) s->sprint = parse_bool(v);
             else if (!strcmp(k, "sprint_speed")) s->sprint_pct = clampi(atoi(v), 100, 300);
             else if (!strcmp(k, "infinite_flashlight")) s->infinite_flashlight = parse_bool(v);
             else if (!strcmp(k, "quick_save")) s->quick_save = parse_bool(v);
@@ -388,7 +396,7 @@ bool settings_save(const Settings *s, const char *path) {
     if (!f)
         return false;
     const char *tf[2] = {"false", "true"};
-    fprintf(f, "# Alien Resurrection native port settings (written by the launcher)\n\n");
+    fprintf(f, "# " ARLE_TITLE " settings (written by the launcher)\n\n");
     fprintf(f, "[game]\ndisc = %s\nskip_intro = %s\n", s->disc, tf[s->skip_intro]);
     fprintf(f, "# European disc: en, fr, de, it or es (ask = the game's language screen)\n");
     fprintf(f, "language = %s\n\n", s->language[0] ? s->language : "ask");
@@ -403,7 +411,9 @@ bool settings_save(const Settings *s, const char *path) {
             tf[s->widescreen], s->aspect_w, s->aspect_h, fov, s->view_distance, s->internal_scale,
             tf[s->pgxp], tf[s->hd_textures], tf[s->vsync], tf[s->smooth], tf[s->fullscreen], tf[s->show_fps],
             s->gpu_driver);
-    fprintf(f, "[gameplay]\nsprint = %s\nsprint_speed = %d\ninfinite_flashlight = %s\n"
+    fprintf(f, "[gameplay]\nextra_ammo = %s\nlimit_flashes = %s\nautomap = %s\n",
+            tf[s->extra_ammo], tf[s->limit_flashes], tf[s->automap]);
+    fprintf(f, "sprint = %s\nsprint_speed = %d\ninfinite_flashlight = %s\n"
                "quick_save = %s\ncpu_speed = %d\n\n",
             tf[s->sprint], s->sprint_pct, tf[s->infinite_flashlight], tf[s->quick_save],
             s->cpu_pct);

@@ -5,7 +5,10 @@
 #   3. statically recompile both executables -> src/gen/{alien,slus}
 set -e
 cd "$(dirname "$0")/.."
-BIN="AlienResurrectionBinary/Alien Resurrection (USA) (Track 1).bin"
+BIN="${TRACK1:-../ISO/Alien Resurrection (USA) (Track 1).bin}"
+if [ -z "${TRACK1:-}" ] && [ ! -f "$BIN" ]; then
+    BIN="AlienResurrectionBinary/Alien Resurrection (USA) (Track 1).bin"
+fi
 PY="python3 -I"
 
 [ -f disc/ALIEN.BIN ] || $PY tools/extract_iso.py "$BIN" disc

@@ -20,6 +20,8 @@
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
     <string>${MACOSX_BUNDLE_SHORT_VERSION_STRING}</string>
+    <key>CFBundleGetInfoString</key>
+    <string>${ARLE_TITLE} v${ARLE_VERSION} (${ARLE_COMMIT})</string>
     <key>CFBundleVersion</key>
     <string>${MACOSX_BUNDLE_BUNDLE_VERSION}</string>
     <key>LSApplicationCategoryType</key>

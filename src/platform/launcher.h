@@ -14,8 +14,7 @@
 extern "C" {
 #endif
 
-/* CI stamps the real version (tools/set_version.sh) */
-#define PORT_VERSION "0.0.0-dev"
+#include "identity.h"
 
 /* Runs the launcher in `win` until the player starts the game (returns
  * true) or quits (false). `cfg` holds the settings for this run and is
