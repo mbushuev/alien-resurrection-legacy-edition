@@ -263,9 +263,14 @@ in), so the setting stops at 300%.
 * Presentation uses vsync. When the display runs at ~60 Hz, frames are paced
   to the display refresh (smooth, no judder) and the audio stream's playback
   rate is nudged to keep ~60 ms buffered; otherwise a timer paces at the PS1
-  rate (59.82 Hz).
-* The default CPU estimate is 100% (`--cpu-speed 100`), fixed at two
-  cycles per instruction. Above 100%, adaptive boost can raise the budget. The game scales its logic by the number of vblanks elapsed
+  rate (about 59.83 Hz).
+* The default interpreter uses one base clock per instruction, with extra clocks
+  for RAM reads and instruction cache misses. GPUSTAT bit 26 reflects queued
+  drawing work. Both estimates use the guest clock. The HLE BIOS charges for
+  disc access on LoadExec and the initial memory card directory scan. The CD
+  model includes pause, seek and spin-up time. See the [timing log](research/2026-12-26-timing.md).
+* Boost and recompiled execution keep their prior instruction budgets. Above
+  100%, adaptive boost can raise the budget. The game scales its logic by the number of vblanks elapsed
   since the previous frame, with the exceptions found so far in enemy leaps and flickering lights (below).
 * With boost enabled, the setting is a floor. The budget adapts to the game
   (`src/runtime/native.c`). The frame routine ends by waiting for the next

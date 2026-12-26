@@ -7,7 +7,7 @@ Alien Resurrection: Legacy Edition uses the USA PlayStation release as its first
 | Area | AlienReRecomp at the fork | ARLE v0.1.0-dev |
 | --- | --- | --- |
 | Rendering | Widescreen, 4×, PGXP, replacement artwork and filtered scaling | 4:3, 1×, original geometry, disc textures, sharp scaling |
-| Timing | 300% adaptive, load cap bypass | 100% fixed, original VSync(3) during section loads |
+| Timing | 300% adaptive, load cap bypass | 100% with RAM, instruction cache and GPU waits, original VSync(3) during section loads |
 | Controls | Faster direct sticks, direct mouse look, sprint on left click | Game stick path, left click sends L3, game's own Invert Y |
 | Ammo pickups | 8 / 90 / 9 / 80 / 8 | Original routine for shotgun, pulse rifle, grenade, laser and rocket |
 | Other changes | Sprint, infinite flashlight, map, quick save and flash limiting | Opt-in in Settings |
@@ -15,9 +15,17 @@ Alien Resurrection: Legacy Edition uses the USA PlayStation release as its first
 
 `aspect = 16:9` is the preferred ratio **when widescreen is enabled**. Likewise, sprint speed and stick curve fields are inactive until their corresponding switches are on. With unmodified timing, wrapped light and leap functions run the guest routines. Enabling the flash limiter is a separate choice. Headless runs default to the software renderer. Interactive play uses SDL GPU.
 
+## USA timing checks
+
+The [post-intro log](research/2026-12-26-timing.md) compares matched CD commands
+through the start of the second attract demo. Run `python tools/compare_timing.py --check`
+to check the recorded series. Pass a new headless log as the first argument
+to compare a build against the same reference. The smoke margins are one second
+per measured interval and three FPS per summary statistic.
+
 ## Validation still needed
 
-1. Compare equivalent boot, menu, level and demo events at matched inputs and align measurement windows. Distinguish vblank cadence from displayed frames. Check the original section-load transition, enemy leaps, lights and RNG on real gameplay.
+1. Compare active gameplay at matched inputs and verify additional demo and menu cycles. Distinguish vblank cadence from displayed frames. Check the original section-load transition, enemy leaps, lights and RNG on real gameplay.
 2. Measure ammo gained from each pickup, flashlight runtime, enemy damage across difficulties, and stick latency. Check original audio and video sync, speech and all CD tracks by playing the local disc.
 3. Finish every level. Exercise save, load and overwrite at real stations on disposable profiles, including imported saves. Check repeated boots and long sessions for stability.
 4. Repeat on supported Windows renderers, Linux, Steam Deck and macOS. Verify the European release separately, especially 50 Hz timing. The inherited HLE BIOS, simplified CPU timing, CD model and European NTSC override remain limitations.

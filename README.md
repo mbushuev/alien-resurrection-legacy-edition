@@ -21,7 +21,7 @@ Development takes place on [`vanilla-restoration`](https://github.com/mbushuev/a
 
 The immediate objective is to establish a verified, faithful implementation of the original PlayStation game before introducing any additional gameplay or rendering modernization.
 
-Alien Resurrection LE (ARLE) is in development. Initial testing covers the USA disc, the opening movies, menu, attract mode and the beginning of level one. Timing and gameplay parity remain under investigation. See the [Windows research log](docs/research/2026-12-26-windows.md) and [validation plan](docs/VANILLA.md).
+Alien Resurrection LE (ARLE) is in development. Initial testing covers the USA disc, the opening movies, menu, attract mode and the beginning of level one. Timing and gameplay parity remain under investigation. See the [Windows research log](docs/research/2026-12-26-windows.md), [post-intro timing comparison](docs/research/2026-12-26-timing.md) and [validation plan](docs/VANILLA.md).
 
 ## Start playing
 
