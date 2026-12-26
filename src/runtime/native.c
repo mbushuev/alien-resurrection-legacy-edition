@@ -178,10 +178,9 @@ void legacy_load_budget(uint32_t mask, uint32_t work) {
     if (!g_legacy_60) return;
     uint32_t scale = (mask >> 4) & 15, used = mask >> 8;
     /* A quick load from the menu can precede the first gameplay wait.
-     * A saved boost is evidence that the serialized player was live.
-     * Restore it before executing even one update at the menu budget. */
-    if (!g_legacy_active && scale >= MIN_CYCLE_SCALE && scale <= 8)
-        legacy_frame(true);
+     * Re-evaluate the restored player before the next update. Older
+     * saves have no recorded scale and still need the gameplay budget. */
+    legacy_frame(true);
     if (!g_legacy_active) return;
     uint32_t peak = work & 0x1ffffffu, calm = work >> 25;
     g_frame_work_start = -1;

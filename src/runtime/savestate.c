@@ -302,19 +302,20 @@ static bool write_file(const char *path, const Header *h, const uint8_t *data, s
  * Check the actual saved RA slots, not stale words in outgoing argument
  * space which happen to point after a call. Offsets from the VSync SP
  * are 16, 24+32, 24+40+28 and 24+40+32+20. */
+static const struct { uint32_t offset, ra, store; } display_frames[] = {
+    { 16, 0x85834, 0x85f94 }, { 56, 0x843b4, 0x85828 },
+    { 92, 0x1fcc0, 0x84330 }, { 116, 0x20220, 0x1fbe4 }
+};
+
 static bool display_chain(const CPU *c) {
-    static const struct { uint32_t offset, ra, store; } frames[] = {
-        { 16, 0x85834, 0x85f94 }, { 56, 0x843b4, 0x85828 },
-        { 92, 0x1fcc0, 0x84330 }, { 116, 0x20220, 0x1fbe4 }
-    };
     uint32_t sp = c->r[29];
     if (g_region != REGION_USA || (c->r[31] | 0x80000000u) != 0x80085fa0 ||
         sp != 0x801fff28u || !legacy_gameplay())
         return false;
-    for (unsigned i = 0, base = 0; i < sizeof frames / sizeof *frames; i++) {
-        unsigned offset = frames[i].offset;
-        if (mem_r32(frames[i].store) != (0xafbf0000u | (offset - base)) ||
-            (mem_r32(sp + offset) | 0x80000000u) != (0x80000000u | frames[i].ra))
+    for (unsigned i = 0, base = 0; i < sizeof display_frames / sizeof *display_frames; i++) {
+        unsigned offset = display_frames[i].offset;
+        if (mem_r32(display_frames[i].store) != (0xafbf0000u | (offset - base)) ||
+            (mem_r32(sp + offset) | 0x80000000u) != (0x80000000u | display_frames[i].ra))
             return false;
         base = (offset + 8) & ~7u;
     }
@@ -391,6 +392,23 @@ static bool release_vsync(const Header *h) {
            h->at.frames[0][1] == 0;
 }
 
+/* Older local snapshots recorded possible return addresses anywhere
+ * on the stack, including changing outgoing arguments. The first three
+ * real slots are present in that list. The outer caller can be a low
+ * alias, invisible to the old scanner. Verify all four in RAM below. */
+static bool local_vsync(const Header *h) {
+    const SafePoint *p = &h->at;
+    if (h->interpreted || g_region != REGION_USA || p->ra != 0x80085fa0 ||
+        p->sp != 0x801fff28u || p->n > MAX_FRAMES)
+        return false;
+    unsigned next = 0;
+    for (unsigned i = 0; i < p->n && next < 3; i++)
+        if (p->frames[i][0] == p->sp + display_frames[next].offset &&
+            p->frames[i][1] == (0x80000000u | display_frames[next].ra))
+            next++;
+    return next == 3;
+}
+
 /* why a file cannot be loaded at all, or NULL */
 static const char *check_header(const Header *h, size_t file_size) {
     static char msg[96];
@@ -400,7 +418,7 @@ static const char *check_header(const Header *h, size_t file_size) {
         snprintf(msg, sizeof msg, "made with version %.15s of the port", h->version);
         return msg;
     }
-    if (h->interpreted != (uint32_t)g_interp_only && !release_vsync(h))
+    if (h->interpreted != (uint32_t)g_interp_only && !release_vsync(h) && !local_vsync(h))
         return g_interp_only ? "made with a developer build" : "made with a release build";
     if (h->disc != disc_signature())
         return "made with a different disc";
@@ -427,12 +445,16 @@ static bool try_load(CPU *c) {
     const Header *h = (const Header *)g_load_buf;
     SafePoint here;
     const char *why = NULL;
-    bool importing = release_vsync(h);
+    bool importing = release_vsync(h) || local_vsync(h);
     if (!capture_point(c, &here, &why)) return false;
     if (importing) {
-        if (memcmp(h->at.module, here.module, sizeof here.module) ||
-            (h->at.ra | 0x80000000u) != here.ra || h->at.sp != here.sp || !display_chain(c))
+        if (memcmp(h->at.module, here.module, sizeof here.module)) return false;
+        if (g_interp_only) {
+            if (here.n != 1 || here.frames[0][0] != 0x82ad4) return false;
+        } else if ((h->at.ra | 0x80000000u) != here.ra || h->at.sp != here.sp ||
+                   !display_chain(c)) {
             return false;
+        }
     } else if (h->interpreted != (uint32_t)g_interp_only || !same_point(&h->at, &here)) {
         return false;
     }
@@ -443,8 +465,8 @@ static bool try_load(CPU *c) {
                   true, false};
     serialize(&in);
     bool ok = !in.error && in.pos == in.size && !backup.error;
-    bool wrong_chain = ok && importing && (g_interp_only || c->r[31] != h->at.ra ||
-                                           c->r[29] != here.sp || !display_chain(c));
+    bool wrong_chain = ok && importing && (c->r[31] != h->at.ra ||
+                                           c->r[29] != h->at.sp || !display_chain(c));
     if (wrong_chain) ok = false;
     if (!ok && !backup.error) {
         StateIO back = {backup.buf, 0, backup.size, backup.cap, true, false};
