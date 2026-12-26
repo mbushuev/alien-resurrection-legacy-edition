@@ -252,3 +252,48 @@ shortcut and kept the destination invalidation test. For a next pass,
 profile instruction dispatch and GPU waits separately in a paced window,
 including audio queue depth. Test the 7.8 attack and the 7.9 wall turn
 with timing markers around 2400–2700. Sustained 60 FPS remains open.
+
+## Windows package and cleanup
+
+Built 6573d5c13c85261327a543908cf397c125f7157a using
+`tools/build_windows.ps1 -SdlPrefix SDK -BuildDir BUILD -OutputDir DIST -Jobs 5`.
+Copied the installed directory to the separate local package
+`AlienResurrectionLE-0.1.0-dev-6573d5c-windows-x64`. Version reports
+v0.1.0-dev (6573d5c13c85). The executable SHA-256 is
+`686C6C0F73D964607F1263126883ABF20A81114370CD2E3FD6E4C744F5C2A0B5`.
+The previous package remains available.
+
+```text
+python -B tools/validation/check_motion.py EXE GUEST CUE TRACK MOTION --jobs 4
+python -B tools/check_vanilla.py EXE CUE VAN
+```
+
+All [nine packaged walks](2026-12-26-stagecheck-routes.csv) and
+[14 controlled cases](2026-12-26-stagecheck-motion.csv) passed.
+The CSV first_loss column uses run frame numbers. Use the level clock
+table above for direct DuckStation comparisons. The unmodified-speed
+and Legacy versions of the port still differ by 65 run frames on 8.4.
+The controlled hatch replay landed in 53 ticks in both paths.
+Reran the standalone PGXP test, all seven Vulkan depth checks and
+the interpreted guest test for site words, inventory, beacon, full
+pool, speech IRQ and breath. All passed.
+
+The packaged Vanilla pass measured 6677 film refreshes, 3248 interior
+swaps and zero single-refresh gaps. The menu read and level sound bank
+gaps measured 10 and 65 refreshes. The level samples read 29.9 game
+FPS under the original preset. Card import and protection, validation
+of invalid inputs, opt-in flags, FPS reset, state replacement and load
+all passed. Both frame 960 PNGs had SHA-256
+`020BA006510B238B64FBB6E226B8395B815E2C78DDFF78AAAFF29F519CA1BA93`.
+These checks do not measure perceived audio latency during combat.
+
+All local test processes exited. The private disposable tree
+`build-stagecheck` contained 2033 files, 2,013,962,059 bytes before
+cleanup. No tracked files or links found. Free bytes C/D/E were
+23,476,527,104 / 206,632,910,848 / 48,283,316,224. Measurements,
+reproduction steps and test scripts are outside that tree.
+
+Verified the test tree was absent after removal and the delivered
+executable hash was unchanged. Free bytes C/D/E afterwards were
+23,483,289,600 / 206,632,910,848 / 50,300,338,176. Kept the existing
+tools/psx cache. No changes to the user's emulator or active settings.
