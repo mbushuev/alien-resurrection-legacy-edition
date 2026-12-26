@@ -106,6 +106,23 @@ static void encounters(void) {
         assert(result(site,4)==4);
         half(0x120142,21);
     }
+    /* A blocked soldier can test a sidestep twice per normal update.
+     * The preview reads the next value without spending another draw. */
+    half(0x120142,15);
+    cpu.r[18]=cpu.r[17];
+    cpu.r[31]=0x8006a780;
+    word(0xa49c4,9);
+    assert(result(SITE_STEP_CURSOR,0)==511);
+    assert(result(SITE_STEP_OFFSET,1022)==0);
+    assert(result(SITE_STEP_CURSOR,36)==35);
+    assert(result(SITE_STEP_OFFSET,70)==72);
+    word(0xa49c4,10);
+    assert(result(SITE_STEP_CURSOR,36)==36 && result(SITE_STEP_OFFSET,72)==72);
+    word(0xa49c4,11);
+    cpu.r[31]=0x8006b1ec;
+    assert(result(SITE_STEP_CURSOR,36)==36);
+    cpu.r[31]=0;
+    cpu.r[18]=0;
     word(0x120064,0);
     cpu.r[16]=0;
     word(0xa49c4,9);
@@ -113,6 +130,10 @@ static void encounters(void) {
         word(0xa86a4,d);
         half(0x120142,21);
         assert((int32_t)result(SITE_PURSUIT,-15120)*(int)(d+1)==-15120*(int)d);
+        word(0x120064,0x80122000);
+        word(0x12202c,0x10000);
+        assert((int32_t)result(SITE_PURSUIT,-15120)*(int)(d+1)==-20160*(int)d);
+        word(0x120064,0);
         half(0x120142,15);
         assert(result(SITE_PURSUIT,30240)*(d+1)==37800*d);
         half(0x120142,19);

@@ -34,6 +34,7 @@ typedef jmp_buf host_jmp_buf;
 #define PSX_HBLANK_CYCLES (PSX_NTSC_FRAME_CYCLES / PSX_NTSC_LINES)
 
 extern CPU *g_cpu;
+extern void (*g_interp_block_hook)(uint32_t pc);
 
 /* ---- logging ---- */
 /* MinGW builds use MinGW's C99 printf (__USE_MINGW_ANSI_STDIO), so formats

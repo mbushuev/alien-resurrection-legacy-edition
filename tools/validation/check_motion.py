@@ -84,11 +84,18 @@ def walk(args, route):
             strike = next((r for r in actors if r[1:3] == (29, 15) and
                            1060 <= ticks.get(r[0], 0) <= 1110 and r[15] < 20), None)
             require(strike and (strike[15], strike[18]) == (6, 13), name+" soldier opening")
+            follow = next((r for r in actors if r[1:3] == (29, 15) and
+                           1198 <= ticks.get(r[0], 0) <= 1222 and r[15] < 10), None)
+            require(follow and (follow[15], follow[18]) == (6, 13), name+" soldier follow-up")
         if (level, section) == (7, 9):
             require(any(r[0] in ticks and r[5] == 1100 and r[13] < 4100*4096 for r in game),
                     name+" player caught on the corner")
             require(any(1115 <= ticks.get(r[0], 0) <= 1130 and r[1:3] == (7, 21) and r[15] == 352
                         for r in actors), name+" opening warrior strike")
+            follow = next((r for r in actors if r[1:3] == (7, 21) and
+                           1188 <= ticks.get(r[0], 0) <= 1212 and (r[15] < 200 or r[15] >= 350)), None)
+            require(follow and (follow[15], follow[18]) == (352, 426)
+                    and abs(ticks[follow[0]]-1199) <= 4, name+" warrior second strike")
             # DuckStation gave 32/168. At one decrement per refresh
             # the range check had almost expired (43/16).
             ai = next((r for r in records(lines, "mind") if r[1:3] == (7, 21)

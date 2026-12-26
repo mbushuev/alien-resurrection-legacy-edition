@@ -209,6 +209,18 @@ uint32_t legacy_result(const CPU *c, LegacySite site, uint32_t original) {
             return 1;
         return crossed(now, delta, 8) ? 0 : 1;
     }
+    case SITE_STEP_CURSOR:
+    case SITE_STEP_OFFSET: {
+        /* Failed line of sight can ask for a new sidestep on every
+         * update. At 60 Hz preview the next choice on the extra tick.
+         * The normal 30 Hz update consumes it. Other calls to the
+         * shared table, including the shot and attack, run unmodified. */
+        if (delta != 1 || !(now & 1) || (c->r[31] & 0x1fffffffu) != 0x6a780 ||
+            mem_r16(c->r[18] + 322) != 15 || mem_r32(c->r[18] + 100) != c->r[16])
+            return original;
+        if (site == SITE_STEP_CURSOR) return (original - 1) & 511;
+        return (original + 2) & 1023;
+    }
     case SITE_WARRIOR_TARGET:
     case SITE_WARRIOR_RANGE: {
         /* The two byte countdowns in the pursuit update run once per
@@ -245,11 +257,14 @@ uint32_t legacy_result(const CPU *c, LegacySite site, uint32_t original) {
             if (kind == 19 && delta == 1 &&
                 (mem_r32(mem_r32(0xa49e8) + 40) & 0x20000000u))
                 return original;
-            /* The warrior's close run divides a signed move by step
-             * and executes step+1 pieces. Distribute one move across
-             * those pieces. */
-            if (kind == 21)
-                return (uint32_t)((int64_t)(int32_t)original * delta / (delta + 1));
+            /* Keep one stride during the approach. In the close run
+             * with flag 0x10000 the original takes four substeps over
+             * three refreshes, including the last collision check. */
+            if (kind == 21) {
+                uint32_t ai = mem_r32(c->r[17] + 100) & 0x1fffffffu;
+                if (ai < 0x10000 || ai > 0x1fffd0 || !(mem_r32(ai + 44) & 0x10000))
+                    return (uint32_t)((int64_t)(int32_t)original * delta / (delta + 1));
+            }
             if (kind == 15) {
                 /* Soldiers use the shorter three-tick stride when
                  * closing (action 6). Entering attack range too late

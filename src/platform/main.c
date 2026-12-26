@@ -72,7 +72,7 @@ static struct {
     float aspect;
     bool no_vsync;
     bool show_fps;
-    bool trace_av, trace_game, trace_actors, trace_perf, pace_test;
+    bool trace_av, trace_game, trace_actors, trace_perf, pace_test, window_test;
     bool no_pgxp;
     const char *save_dir;
     const char *import_card;
@@ -366,7 +366,7 @@ static void poll_input(void) {
         b |= fb;
         lx = f[0], ly = f[1], rx = f[2], ry = (uint8_t)(0x60 + f[3] / 4);
     }
-    if (!opt.headless) {
+    if (!opt.headless && !opt.window_test) {
         /* keyboard, mouse buttons and controller through the bindings
          * from the launcher's Controls page (defaults in settings.c) */
         InputState in;
@@ -996,6 +996,28 @@ static void run_overlay(void) {
     g_next_frame_ns = g_frame_end_ns = g_fps_ns = 0; /* no catching up on the paused time */
 }
 
+/* Inspect the shared random stream and the animation actually requested.
+ * The log uses level ticks so the renderer and boot length do not enter
+ * comparisons. This hook observes transfers in the interpreter only. */
+static void trace_choice(uint32_t pc) {
+    pc &= 0x1fffffffu;
+    if ((pc != 0x4f5e0 && pc != 0x4fd8c) || g_region != REGION_USA ||
+        !legacy_gameplay())
+        return;
+    uint32_t tick = mem_r32(0xa49c4);
+    uint32_t caller = g_cpu->r[31] & 0x1fffffffu;
+    uint32_t index = mem_r32(0xa489c) & 511;
+    if (pc == 0x4f5e0) {
+        LOGI("roll", "%u %u %u", tick, caller, (index + 1) & 511);
+    } else {
+        uint32_t object = g_cpu->r[4] & 0x1fffffffu;
+        unsigned offset = object - 0x10d1d0;
+        if (offset >= 96 * 388 || offset % 388) return;
+        LOGI("pick", "%u %u %u %u %u %u %u", tick, caller, offset/388,
+             mem_r16(object + 322), g_cpu->r[6], g_cpu->r[7], index);
+    }
+}
+
 /* Observe the live USA object pool at VBlank. Read only the character
  * records, leaving the inactive slots and level objects alone. */
 static void trace_actors(void) {
@@ -1043,6 +1065,20 @@ static void trace_actors(void) {
 }
 
 static void timed_present(void) {
+#ifdef _WIN32
+    /* Give the simulation thread time to submit the next swapchain
+     * image under CPU contention. Leave worker and audio priorities,
+     * the process priority class and power settings alone. */
+    static bool boosted;
+    bool active = g_win && g_legacy_60 && g_legacy_active && !g_turbo &&
+                  !(SDL_GetWindowFlags(g_win) & SDL_WINDOW_MINIMIZED);
+    if (active != boosted) {
+        if (!SDL_SetCurrentThreadPriority(active ? SDL_THREAD_PRIORITY_HIGH :
+                                                 SDL_THREAD_PRIORITY_NORMAL))
+            LOGW("main", "thread priority: %s", SDL_GetError());
+        boosted = active;
+    }
+#endif
     uint64_t work_end = SDL_GetTicksNS();
     if (g_frame_end_ns)
         cpu_budget_host_time(work_end - g_frame_end_ns);
@@ -1067,7 +1103,7 @@ static void timed_present(void) {
         g_next_frame_ns = now; /* fell behind: resync */
     }
     g_frame_end_ns = SDL_GetTicksNS();
-    if (opt.pace_test)
+    if (opt.pace_test || opt.window_test)
         LOGI("pace", "%ld %llu %lld", g_frame, (unsigned long long)(g_frame_end_ns/1000),
              ((long long)g_frame_end_ns - (long long)g_next_frame_ns) / 1000);
 }
@@ -1173,6 +1209,10 @@ void platform_vblank(void) {
     script_tick();
     SDL_Event e;
     while (SDL_PollEvent(&e)) {
+        if (opt.window_test && e.type != SDL_EVENT_QUIT && e.type != SDL_EVENT_WINDOW_CLOSE_REQUESTED)
+            continue;
+        if (opt.window_test && e.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED)
+            g_quit = true;
         switch (e.type) {
         case SDL_EVENT_QUIT:
             g_quit = true;
@@ -1319,6 +1359,8 @@ static void parse_args(int argc, char **argv) {
                    "  --trace-pgxp   report GPU precision coverage and CPU provenance per refresh\n"
                    "  --legacy-60, --original-rate     USA gameplay target, independent of graphics\n"
                    "  --legacy-balance, --original-balance  optional USA balance changes\n"
+                   "  --window-test   scripted window, silent audio device, requires --save-dir and --frames\n"
+                   "  --trace-choices log USA random draws and animations in the interpreter\n"
                    "  --trace-actors  add USA character movement and animation to --trace-game\n"
                    "  --trace-game    sample USA gameplay clocks and player state each refresh\n"
                    "  --pace-test     headless only: timed 1080p output and dummy audio sink\n"
@@ -1559,8 +1601,13 @@ static void parse_args(int argc, char **argv) {
             g_cfg.cpu_pct = 100;
         } else if (!strcmp(a, "--legacy-balance") || !strcmp(a, "--original-balance")) {
             g_cfg.legacy_balance = !strcmp(a, "--legacy-balance");
+        } else if (!strcmp(a, "--trace-choices")) {
+            g_interp_block_hook = trace_choice;
+            g_interp_only = true;
         } else if (!strcmp(a, "--trace-actors")) {
             opt.trace_game = opt.trace_actors = true;
+        } else if (!strcmp(a, "--window-test")) {
+            opt.window_test = opt.no_launcher = true;
         } else if (!strcmp(a, "--pace-test")) {
             opt.pace_test = true;
         } else if (!strcmp(a, "--trace-perf")) {
@@ -1749,6 +1796,12 @@ int main(int argc, char **argv) {
             disc_resolve("AlienResurrectionBinary", cue, sizeof cue))
             snprintf(g_cfg.disc, sizeof g_cfg.disc, "%s", cue);
     }
+    if (opt.window_test) {
+        if (opt.headless || opt.pace_test || !opt.save_dir || opt.max_frames <= 0 ||
+            opt.launcher_page || opt.launcher_shot || !opt.renderer_set || opt.software)
+            fatal("--window-test requires --renderer hw, --save-dir and --frames");
+        g_cfg.fullscreen = false;
+    }
     bool launcher = !opt.headless && (!opt.no_launcher || opt.launcher_shot || opt.launcher_page);
 
     bool want_gpu = !opt.headless || !opt.software || (opt.headless && opt.renderer_set);
@@ -1773,7 +1826,8 @@ int main(int argc, char **argv) {
                                         : 4.0f / 3.0f;
         g_win = SDL_CreateWindow(ARLE_TITLE, (int)(240 * opt.scale * aspect),
                                  (int)(240 * opt.scale), SDL_WINDOW_RESIZABLE |
-                                 SDL_WINDOW_HIGH_PIXEL_DENSITY);
+                                 SDL_WINDOW_HIGH_PIXEL_DENSITY |
+                                 (opt.window_test ? SDL_WINDOW_NOT_FOCUSABLE : 0));
         if (!g_win) {
             fprintf(stderr, "window: %s\n", SDL_GetError());
             return 1;
@@ -1860,6 +1914,8 @@ int main(int argc, char **argv) {
         SDL_AudioSpec spec = {SDL_AUDIO_S16, 2, 44100};
         g_audio = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK,
                                             &spec, NULL, NULL);
+        if (opt.window_test && (!g_audio || !SDL_SetAudioStreamGain(g_audio, 0.0f)))
+            fatal("Cannot open silent window test stream");
         if (g_audio)
             SDL_ResumeAudioStreamDevice(g_audio);
         else

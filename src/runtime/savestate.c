@@ -297,6 +297,30 @@ static bool write_file(const char *path, const Header *h, const uint8_t *data, s
     return ok;
 }
 
+/* A local USA build still runs the outer gameplay loop in the
+ * interpreter. Its four nested display calls use compiled continuations.
+ * Check the actual saved RA slots, not stale words in outgoing argument
+ * space which happen to point after a call. Offsets from the VSync SP
+ * are 16, 24+32, 24+40+28 and 24+40+32+20. */
+static bool display_chain(const CPU *c) {
+    static const struct { uint32_t offset, ra, store; } frames[] = {
+        { 16, 0x85834, 0x85f94 }, { 56, 0x843b4, 0x85828 },
+        { 92, 0x1fcc0, 0x84330 }, { 116, 0x20220, 0x1fbe4 }
+    };
+    uint32_t sp = c->r[29];
+    if (g_region != REGION_USA || (c->r[31] | 0x80000000u) != 0x80085fa0 ||
+        sp != 0x801fff28u || !legacy_gameplay())
+        return false;
+    for (unsigned i = 0, base = 0; i < sizeof frames / sizeof *frames; i++) {
+        unsigned offset = frames[i].offset;
+        if (mem_r32(frames[i].store) != (0xafbf0000u | (offset - base)) ||
+            (mem_r32(sp + offset) | 0x80000000u) != (0x80000000u | frames[i].ra))
+            return false;
+        base = (offset + 8) & ~7u;
+    }
+    return true;
+}
+
 /* returns false to try again at the next safe point */
 static bool try_save(CPU *c) {
     Header h;
@@ -315,6 +339,15 @@ static bool try_save(CPU *c) {
     h.format = STATE_FORMAT;
     snprintf(h.version, sizeof h.version, "%s", PORT_VERSION);
     h.interpreted = g_interp_only;
+    /* The menu runs in the interpreter even in a local build. At the
+     * verified display call the interpreter can unwind the saved guest
+     * stack itself, so emit its single VSync override for both paths. */
+    if (!g_interp_only && display_chain(c)) {
+        h.interpreted = 1;
+        memset(h.at.frames, 0, sizeof h.at.frames);
+        h.at.n = 1;
+        h.at.frames[0][0] = 0x82ad4;
+    }
     h.disc = disc_signature();
     h.payload_size = s.size;
     h.payload_crc = crc32_buf(0, s.buf, s.size);
@@ -350,6 +383,14 @@ static uint8_t *read_file(const char *path, size_t *n) {
     return buf;
 }
 
+/* Release states keep an override chain instead of native stack frames.
+ * Only import the single VSync override at that verified gameplay call. */
+static bool release_vsync(const Header *h) {
+    return !g_interp_only && h->interpreted == 1 && g_region == REGION_USA &&
+           h->at.n == 1 && (h->at.frames[0][0] | 0x80000000u) == 0x80082ad4 &&
+           h->at.frames[0][1] == 0;
+}
+
 /* why a file cannot be loaded at all, or NULL */
 static const char *check_header(const Header *h, size_t file_size) {
     static char msg[96];
@@ -359,7 +400,7 @@ static const char *check_header(const Header *h, size_t file_size) {
         snprintf(msg, sizeof msg, "made with version %.15s of the port", h->version);
         return msg;
     }
-    if (h->interpreted != (uint32_t)g_interp_only)
+    if (h->interpreted != (uint32_t)g_interp_only && !release_vsync(h))
         return g_interp_only ? "made with a developer build" : "made with a release build";
     if (h->disc != disc_signature())
         return "made with a different disc";
@@ -386,8 +427,15 @@ static bool try_load(CPU *c) {
     const Header *h = (const Header *)g_load_buf;
     SafePoint here;
     const char *why = NULL;
-    if (!capture_point(c, &here, &why) || !same_point(&h->at, &here))
+    bool importing = release_vsync(h);
+    if (!capture_point(c, &here, &why)) return false;
+    if (importing) {
+        if (memcmp(h->at.module, here.module, sizeof here.module) ||
+            (h->at.ra | 0x80000000u) != here.ra || h->at.sp != here.sp || !display_chain(c))
+            return false;
+    } else if (h->interpreted != (uint32_t)g_interp_only || !same_point(&h->at, &here)) {
         return false;
+    }
     /* keep the current state to fall back on if the file cannot be read */
     StateIO backup = {0};
     serialize(&backup);
@@ -395,11 +443,18 @@ static bool try_load(CPU *c) {
                   true, false};
     serialize(&in);
     bool ok = !in.error && in.pos == in.size && !backup.error;
+    bool wrong_chain = ok && importing && (g_interp_only || c->r[31] != h->at.ra ||
+                                           c->r[29] != here.sp || !display_chain(c));
+    if (wrong_chain) ok = false;
     if (!ok && !backup.error) {
         StateIO back = {backup.buf, 0, backup.size, backup.cap, true, false};
         serialize(&back);
     }
     free(backup.buf);
+    if (wrong_chain) {
+        finish(false, "incompatible gameplay call chain");
+        return true;
+    }
     if (!ok) {
         LOGE("state", "cannot load %s: unexpected contents", g_req_path);
         finish(false, "the file is damaged");

@@ -9,7 +9,8 @@ import subprocess
 
 def launch(args, options):
     args.out.mkdir()
-    cmd = [args.exe, "--disc", args.cue, "--headless", "--save-dir", ".", "--profile", "legacy",
+    mode = "--window-test" if args.window else "--headless"
+    cmd = [args.exe, "--disc", args.cue, mode, "--save-dir", ".", "--profile", "legacy",
            "--skip-intro", "--trace-perf", "--aspect", "16:9", "--renderer", "hw", "--gpu-driver", "vulkan",
            "--scale", "5", "--msaa", "4", "--texture-cache", "--texture-filter", "mmpx4",
            "--mipmaps", "--anisotropy", "16", "--scaler", "lanczos", "--fmv-scaler", "lanczos",
@@ -104,20 +105,26 @@ def main():
         parser.add_argument(key, type=Path)
     parser.add_argument("route", choices=("arrow", "1.1", "7.8", "7.9", "8.4"))
     parser.add_argument("--state", type=Path, help="19799 for arrow, or 2170 from a matching section")
+    parser.add_argument("--window", action="store_true",
+                        help="Measure the actual Vulkan swapchain and silent SDL output stream")
     parser.add_argument("--save-lead", action="store_true", help="Save a private lead-in for repeated tests")
     args = parser.parse_args()
     for key in ("exe", "cue", "textures", "state"):
         value = getattr(args, key)
         if value:
             setattr(args, key, value.resolve(strict=True))
+    if args.window and args.route == "arrow":
+        parser.error("Use headless capture for the ladder view")
     if args.route == "arrow":
         result = marking(args)
     else:
         level, section = map(int, args.route.split("."))
         dest = f"{section*256+level:x}:2"
-        opts = ["--trace-av", "--pace-test", "--frames", "3140", "--press", "865:cross:8",
+        opts = ["--trace-av", "--frames", "3140", "--press", "865:cross:8",
                 "--poke", "874:a4612:"+dest, "--poke", "874:96bbe:"+dest, "--press", "1920:cross:6",
                 "--stick", "2300:1000:128:0:128:128", "--press", "2890:r2:6"]
+        if not args.window:
+            opts += ["--pace-test"]
         if args.state:
             opts += ["--load-state", f"800:{args.state}"]
         if args.save_lead:

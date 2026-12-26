@@ -4,14 +4,16 @@ param(
     [Parameter(Mandatory)][string]$SdlPrefix,
     [string]$BuildDir = 'build-win-native',
     [string]$OutputDir,
-    [int]$Jobs = 8
+    [int]$Jobs = 8,
+    [string]$PrivateSources
 )
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 $sdk = (Resolve-Path -LiteralPath $SdlPrefix).Path
 $version = (Get-Content -LiteralPath (Join-Path $root 'VERSION') -Raw).Trim()
 if (!$OutputDir) { $OutputDir = Join-Path $BuildDir 'release' }
-$package = Join-Path $OutputDir "AlienResurrectionLE-$version-windows-x64"
+$suffix = if ($PrivateSources) { '-private' } else { '' }
+$package = Join-Path $OutputDir "AlienResurrectionLE-$version-windows-x64$suffix"
 if (Test-Path -LiteralPath $package) {
     throw "Choose a fresh OutputDir to preserve the existing package $package"
 }
@@ -20,7 +22,13 @@ foreach ($file in @('bin\SDL3.dll', 'share\licenses\SDL3\LICENSE.txt')) {
         throw "Missing $file under $sdk"
     }
 }
-cmake -S $root -B $BuildDir -G Ninja -DCMAKE_BUILD_TYPE=Release -DGAME_CODE=interpreted `
+$game = @('-DGAME_CODE=interpreted')
+if ($PrivateSources) {
+    $source = (Resolve-Path -LiteralPath $PrivateSources).Path
+    $game = @('-DGAME_CODE=recompiled', "-DGAME_GEN_DIR=$source")
+    Write-Warning 'Personal build from local disc code. Keep this package off release channels.'
+}
+cmake -S $root -B $BuildDir -G Ninja -DCMAKE_BUILD_TYPE=Release @game `
     -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++ "-DCMAKE_PREFIX_PATH=$sdk"
 if ($LASTEXITCODE) { throw 'CMake configuration failed' }
 cmake --build $BuildDir --target AlienResurrectionLE -j $Jobs
@@ -33,7 +41,13 @@ strip.exe $exe
 if ($LASTEXITCODE) { throw 'Could not strip the executable' }
 Copy-Item -LiteralPath (Join-Path $sdk 'bin/SDL3.dll') -Destination $package
 Copy-Item -LiteralPath (Join-Path $root 'assets/textures') -Destination $package -Recurse
-Copy-Item -LiteralPath (Join-Path $root 'packaging/windows/README.txt') -Destination $package
+$readme = Join-Path $root 'packaging/windows/README.txt'
+if ($PrivateSources) {
+    $text = (Get-Content -LiteralPath $readme -Raw).Replace('No game code or assets are', 'Private build. Recompiled game routines are')
+    Set-Content -LiteralPath (Join-Path $package 'README.txt') -Value ("Personal use only. Do not distribute.`r`n`r`n" + $text) -Encoding UTF8
+} else {
+    Copy-Item -LiteralPath $readme -Destination $package
+}
 Copy-Item -LiteralPath (Join-Path $root 'CREDITS.md') -Destination $package
 Copy-Item -LiteralPath (Join-Path $root 'LICENSE') -Destination (Join-Path $package 'LICENSE.txt')
 Copy-Item -LiteralPath (Join-Path $root 'third_party/imgui/LICENSE.txt') -Destination (Join-Path $package 'licenses/imgui.txt')

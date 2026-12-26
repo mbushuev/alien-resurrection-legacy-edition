@@ -46,8 +46,12 @@ cmake --build build-local/rc --target AlienResurrectionLE -j 8
 Use a new generated directory. The tool reads two programs from Track 1,
 locates the BIOS setjmp calls and removes the temporary executable files.
 Keep the entire build local. On Windows place the matching SDL3.dll beside
-the executable or have it on PATH. The Windows packaging script always selects
-interpreted mode. See [validation](LEGACY.md) for the optional test target.
+the executable or have it on PATH. The Windows packaging script defaults
+to interpreted mode. For personal use only, pass `-PrivateSources build-local/gen`
+to `tools/build_windows.ps1` with a separate build directory and your usual
+`-SdlPrefix`. This creates a `-private` folder containing compiled disc routines.
+Keep it out of release uploads. See [validation](LEGACY.md) for the optional
+test target.
 
 ## macOS
 

@@ -75,6 +75,7 @@ def run(root, cue, out, routes):
         raise RuntimeError(("Timed out", u16(0xa4612), elapsed()))
 
     def sample(f, tick, ob):
+        print("[I rng  ]", tick, u32(0xa489c), file=f)
         print("[I game ]", tick, 32, 0, u32(0xa86a4), u32(0xa49c0), tick, ram[0xa4612], ram[0xa4613],
               ob, u16(ob+328), u16(ob+346), *struct.unpack_from("<iii", ram, ob+48),
               u16(ob+326), ram[0xa4a08], ram[0xa88e4], u16(ob+62), file=f)

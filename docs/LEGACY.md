@@ -156,7 +156,12 @@ The [next comparison](research/2026-12-26-stagecheck.md) measures the
 two hatches, the opening soldier attack, the remaining differences
 and restores during lift travel. The [frame time study](research/2026-12-26-frame-time.md)
 includes a paced Vulkan test, the idle pistol, overlapping wall markings
-and a further comparison of live attacks. Run the synthetic depth test and all
+and a further comparison of live attacks. The [attack selection study](research/2026-12-26-duel.md)
+tracks the next strike in 7.8 and 7.9 and measures a private build in a
+real Vulkan window. Use `--window` in `check_frame_time.py` for this path.
+Use `--trace-choices` on a separate run to observe the interpreter's
+animation requests and random table reads. This forces interpreted execution.
+Run the synthetic depth test and all
 USA lift panels with the following commands.
 
 ```sh
