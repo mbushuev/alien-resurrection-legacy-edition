@@ -264,7 +264,7 @@ static void draw_polygon(const uint32_t *w) {
     bool shaded = (cmd >> 4) & 1, quad = (cmd >> 3) & 1, tex = (cmd >> 2) & 1;
     bool weapon = false;
     int nv = quad ? 4 : 3;
-    GVtx v[4];
+    GVtx v[4] = {0};
     uint16_t clut = 0, tpage = S.tpage;
     int i = 0;
     for (int k = 0; k < nv; k++) {
@@ -279,6 +279,7 @@ static void draw_polygon(const uint32_t *w) {
                 (g_ot_slot >= WS_OVERLAY_SLOTS && pgxp_cached(w[i], &p))) {
                 float ox = (float)S.off_x, oy = (float)S.off_y, sx, sy;
                 weapon |= p.weapon;
+                memcpy(v[k].view_pos, p.view_pos, sizeof p.view_pos);
                 v[k].tracked = true;
                 v[k].hx = p.x + ox * p.w;
                 v[k].hy = p.y + oy * p.w;
@@ -324,7 +325,21 @@ static void draw_polygon(const uint32_t *w) {
             flags |= ws_classify(xs, ys, nv, !tex);
         }
     }
-    if (g_ot_slot >= WS_OVERLAY_SLOTS && !weapon)
+    if (tex) {
+        /* Both triangles of a quad must agree on atlas boundaries. */
+        uint32_t l = 255, t = 255, r = 0, b = 0;
+        for (int k = 0; k < nv; k++) {
+            if (v[k].u < l) l = v[k].u;
+            if (v[k].v < t) t = v[k].v;
+            if (v[k].u > r) r = v[k].u;
+            if (v[k].v > b) b = v[k].v;
+        }
+        for (int k = 0; k < nv; k++)
+            v[k].uv_rect = l | t << 8 | r << 16 | b << 24;
+    }
+    if (weapon)
+        flags |= PRIM_WEAPON;
+    else if (g_ot_slot >= WS_OVERLAY_SLOTS)
         flags |= PRIM_WORLD;
     queue_triangle(v, flags);
     if (quad)

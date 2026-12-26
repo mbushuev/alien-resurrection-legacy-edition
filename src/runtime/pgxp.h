@@ -23,6 +23,7 @@ typedef struct PgxpVtx {
     float x, y, w;
     uint32_t raw;  /* the packed SXY value this entry describes */
     bool weapon, saturated;
+    float view_pos[4]; /* camera XYZ and validity, zero for synthesized corners */
 } PgxpVtx;
 
 /* nearest depth at which a projection is used as a screen position; the
@@ -83,7 +84,7 @@ void pgxp_trace_op(uint32_t pc, uint32_t op, int rs, int rt, uint32_t a, uint32_
 /* Each byte carries a projection generation and source byte index. This
  * preserves independently packed axes even through unaligned word pairs. */
 typedef struct { uint32_t byte[4]; } PgxpWord;
-extern bool g_pgxp_weapon;
+void pgxp_project(PgxpVtx v);
 extern bool g_pgxp_cpu, g_pgxp_cull, g_pgxp_cache, g_pgxp_depth;
 extern float g_pgxp_tolerance;
 PgxpWord pgxp_load_word(uint32_t instruction, uint32_t addr, const PgxpWord *forward);

@@ -17,7 +17,8 @@
 #include <stdint.h>
 
 extern bool g_ws_enabled;
-extern float g_ws_aspect;   /* display aspect, e.g. 16/9 */
+#include "camera.h"
+#define g_ws_aspect g_camera.aspect
 extern float g_ws_k;        /* horizontal projection scale (4/3) / aspect */
 extern int32_t g_ws_k_fp;   /* g_ws_k in 16.16 fixed point */
 

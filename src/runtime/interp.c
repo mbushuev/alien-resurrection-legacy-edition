@@ -50,6 +50,8 @@ static inline void retire_load(CPU *c, const PendingLoad *load) {
 void interp_run(CPU *c, uint32_t pc, uint32_t stop_ra) {
     PendingLoad pend = {0};
     uint32_t next_pc = pc + 4;
+    uint32_t camera_return = UINT32_MAX;
+    uint32_t camera_pc = rg(0x8001EEC0u) & 0x1FFFFFFFu;
     uint32_t weapon_return = UINT32_MAX;
     uint32_t weapon_pc = rg(0x80020848u) & 0x1FFFFFFFu;
     bool in_delay = false;
@@ -59,13 +61,18 @@ void interp_run(CPU *c, uint32_t pc, uint32_t stop_ra) {
     for (;;) {
         /* Observe the weapon pass without installing an optional override.
          * Its packets may reach DMA after the function has returned. */
-        if (g_pgxp_depth && g_pgxp && !in_delay) {
+        if (g_pgxp && !in_delay) {
+            if (pc == camera_return) {
+                camera_observe(c->gte.ctrl, false);
+                camera_return = UINT32_MAX;
+            } else if ((pc & 0x1FFFFFFFu) == camera_pc)
+                camera_return = c->r[31];
             if (pc == weapon_return) {
                 weapon_return = UINT32_MAX;
-                g_pgxp_weapon = false;
-            } else if ((pc & 0x1FFFFFFFu) == weapon_pc && !g_pgxp_weapon) {
+                g_camera.drawing_weapon = false;
+            } else if ((pc & 0x1FFFFFFFu) == weapon_pc && !g_camera.drawing_weapon) {
                 weapon_return = c->r[31];
-                g_pgxp_weapon = true;
+                g_camera.drawing_weapon = true;
             }
         }
         if (pc == stop_ra && !in_delay)
@@ -333,7 +340,7 @@ void interp_run(CPU *c, uint32_t pc, uint32_t stop_ra) {
         next_pc = pc + 4;
     }
     if (weapon_return != UINT32_MAX)
-        g_pgxp_weapon = false;
+        g_camera.drawing_weapon = false;
     if (pend.reg)
         retire_load(c, &pend);
     c->r[0] = 0;

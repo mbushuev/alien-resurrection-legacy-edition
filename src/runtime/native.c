@@ -534,13 +534,12 @@ void ALIEN_8005ECBC(CPU *c) {
 #define SCREEN_HALF_W   192.0
 #define FOV_PI          3.14159265358979323846
 
-int g_fov_deg;
 
 void camera_set_fov(int degrees) {
-    if (g_fov_deg > 0 && !degrees && module_current() &&
+    if (g_camera.fov_deg > 0 && !degrees && module_current() &&
         module_current() == module_find_by_exe("ALIEN.BIN"))
         mem_w16(CAMERA_H_OFFSET, 0);
-    g_fov_deg = degrees;
+    g_camera.fov_deg = degrees;
 }
 
 double fov_original_deg(double ws_k) {
@@ -549,7 +548,7 @@ double fov_original_deg(double ws_k) {
 
 static int fov_h_offset(void) {
     double k = g_ws_k > 0 ? g_ws_k : 1.0;
-    int deg = g_fov_deg > FOV_MAX_DEG ? FOV_MAX_DEG : g_fov_deg;
+    int deg = g_camera.fov_deg > FOV_MAX_DEG ? FOV_MAX_DEG : g_camera.fov_deg;
     if (deg <= fov_original_deg(k))
         return 0;
     double h = SCREEN_HALF_W / (k * tan(deg * FOV_PI / 360.0));
@@ -558,18 +557,19 @@ static int fov_h_offset(void) {
 
 void ALIEN_8001EEC0__orig(CPU *c);
 void ALIEN_8001EEC0(CPU *c) {
-    if (g_fov_deg > 0)
+    if (g_camera.fov_deg > 0)
         mem_w16(CAMERA_H_OFFSET, (uint16_t)(int16_t)fov_h_offset());
     ALIEN_8001EEC0__orig(c);
+    if (g_pgxp) camera_observe(c->gte.ctrl, false);
 }
 
 void ALIEN_80020848__orig(CPU *c);
 void ALIEN_80020848(CPU *c) {
-    bool old = g_pgxp_weapon;
-    g_pgxp_weapon = g_pgxp_depth && g_pgxp;
-    if (g_fov_deg <= 0) {
+    bool old = g_camera.drawing_weapon;
+    g_camera.drawing_weapon = g_pgxp;
+    if (g_camera.fov_deg <= 0) {
         ALIEN_80020848__orig(c);
-        g_pgxp_weapon = old;
+        g_camera.drawing_weapon = old;
         return;
     }
     /* the offset this frame's H was set up with */
@@ -578,7 +578,7 @@ void ALIEN_80020848(CPU *c) {
     if (off)
         gte_write_ctrl(c, 26, (uint32_t)((int32_t)h - off));
     ALIEN_80020848__orig(c);
-    g_pgxp_weapon = old;
+    g_camera.drawing_weapon = old;
     if (off)
         gte_write_ctrl(c, 26, h);
 }
@@ -770,7 +770,7 @@ bool native_enabled(uint32_t addr) {
     case 0x8004DEA8: case 0x800519D0: return damage_enabled();
     case 0x80032530: return g_stick_direct;
     case 0x8005ECBC: return g_stick_direct || g_mouse_look || g_scripted_mouse;
-    case 0x8001EEC0: case 0x80020848: return g_fov_deg > 0;
+    case 0x8001EEC0: case 0x80020848: return g_camera.fov_deg > 0;
     case 0x80033A9C: return g_ws_enabled || g_automap_enabled;
     case 0x800343FC: case 0x80034A50: return g_ws_enabled;
     default: return false;

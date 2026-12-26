@@ -990,6 +990,7 @@ void platform_vblank(void) {
                  opt.pokes[i].value);
         }
     if (opt.max_frames >= 0 && g_frame >= opt.max_frames) {
+        if (g_gpu_ok && opt.headless) render_shutdown();
         LOGI("main", "reached frame limit %ld", g_frame);
         exit(0);
     }
@@ -1275,6 +1276,18 @@ static void parse_args(int argc, char **argv) {
             /* development: run the game code in the interpreter even in a
              * recompiled build (as interpreted release builds do) */
             g_interp_only = true;
+        } else if (!strcmp(a, "--texture-filter") && v) {
+            g_cfg.video.texture_filter = !strcmp(v,"mmpx4") ? TEX_MMPX4 : !strcmp(v,"mmpx2") ? TEX_MMPX2 :
+                !strcmp(v,"bilinear") ? TEX_LINEAR : !strcmp(v,"jinc2") ? TEX_JINC : TEX_POINT;
+            i++;
+        } else if (!strcmp(a, "--texture-cache")) {
+            g_cfg.video.texture_cache = true;
+        } else if (!strcmp(a, "--mipmaps")) {
+            g_cfg.video.mipmaps = true;
+        } else if (!strcmp(a, "--anisotropy") && v) {
+            int aniso = atoi(v);
+            g_cfg.video.anisotropy = aniso == 2 || aniso == 4 || aniso == 8 || aniso == 16 ? aniso : 0;
+            i++;
         } else if (!strcmp(a, "--msaa") && v) {
             g_cfg.video.msaa = atoi(v);
             i++;

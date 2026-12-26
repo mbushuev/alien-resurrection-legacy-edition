@@ -12,6 +12,22 @@
 
 int g_view_distance_pct = 100;
 
+void camera_observe(const uint32_t ctrl[32], bool weapon) {
+    float (*view)[4] = weapon ? g_camera.weapon_view : g_camera.view;
+    for (int i = 0; i < 9; i++)
+        view[i / 3][i % 3] = (float)(int16_t)(ctrl[i / 2] >> ((i & 1) * 16)) / 4096.0f;
+    for (int i = 0; i < 3; i++)
+        view[i][3] = (float)(int32_t)ctrl[5 + i];
+    if (weapon) {
+        g_camera.weapon_h = (uint16_t)ctrl[26];
+        g_camera.weapon_valid = true;
+    } else {
+        g_camera.h = (uint16_t)ctrl[26];
+        g_camera.view_valid = true;
+        g_camera.weapon_valid = false;
+    }
+}
+
 /* data register indices */
 enum {
     VXY0, VZ0, VXY1, VZ1, VXY2, VZ2, RGBC, OTZ, IR0, IR1, IR2, IR3, SXY0,
@@ -209,7 +225,11 @@ static void rtp(CPU *c, int v, int sf, int lm, int last) {
         double hy = (double)(int32_t)C[OFY] / 65536.0 * zf + yf * hh;
         if (zf == 0.0) /* w = 0 means unknown: put it just behind the eye */
             zf = -1.0 / 4096.0;
-        pgxp_gte_push((float)hx, (float)hy, (float)zf, D[SXY2], q == 0x1FFFF);
+        if (g_camera.drawing_weapon && !g_camera.weapon_valid)
+            camera_observe(C, true);
+        pgxp_project((PgxpVtx){(float)hx, (float)hy, (float)zf, D[SXY2],
+            g_camera.drawing_weapon, q == 0x1FFFF,
+            {(float)x / 4096.0f, (float)y / 4096.0f, (float)z / 4096.0f, 1}});
     }
     if (last) {
         /* depth cue factor IR0 = DQB + DQA * H / SZ. In game the scene is lit

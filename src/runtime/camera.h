@@ -7,10 +7,25 @@
  */
 #pragma once
 #include <stdbool.h>
+#include <stdint.h>
 
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+
+/* Host-only observations. Matrices are row-major 3x4 GTE transforms.
+ * Camera setup and viewmodel draws have different projection distances.
+ * The latter can include model scale/translation. */
+typedef struct CameraState {
+    int fov_deg;
+    float aspect;
+    uint16_t h, weapon_h;
+    float view[3][4], weapon_view[3][4];
+    bool view_valid, weapon_valid, drawing_weapon;
+} CameraState;
+extern CameraState g_camera;
+void camera_observe(const uint32_t ctrl[32], bool weapon);
 
 /* Mouse look not yet applied, in game angle units (4096 = a full turn):
  * x > 0 turns right, y > 0 looks down. The frontend adds to them each

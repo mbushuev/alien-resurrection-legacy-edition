@@ -132,6 +132,7 @@ set(RUNTIME_SRC
   src/render/gpu_hw.c
   src/render/gpu_device.c
   src/render/texpack.c
+  src/render/texcache.c
   src/platform/main.c
   src/platform/settings.c
   src/platform/discinfo.c

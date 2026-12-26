@@ -8,7 +8,6 @@
 bool g_ws_enabled;
 bool g_ws_wide_display;
 uint32_t g_ws_3d_count;
-float g_ws_aspect = 4.0f / 3.0f;
 float g_ws_k = 1.0f;
 int32_t g_ws_k_fp = 0x10000;
 

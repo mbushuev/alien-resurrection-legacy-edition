@@ -4,7 +4,7 @@
 
 #include "psx.h"
 
-bool g_pgxp_weapon;
+CameraState g_camera = {.aspect = 4.0f / 3.0f};
 bool g_pgxp, g_pgxp_cpu, g_pgxp_cull, g_pgxp_cache, g_pgxp_depth;
 float g_pgxp_tolerance = 2.0f;
 
@@ -38,7 +38,7 @@ void pgxp_reset(void) {
     memset(cache, 0, sizeof cache);
     memset(pool, 0, sizeof pool);
     serial = 0;
-    g_pgxp_weapon = false;
+    g_camera.drawing_weapon = g_camera.view_valid = g_camera.weapon_valid = false;
 }
 
 static PgxpWord tag(PgxpVtx v) {
@@ -98,14 +98,20 @@ bool pgxp_cached(uint32_t raw, PgxpVtx *out) {
 }
 
 void pgxp_gte_push(float x, float y, float w, uint32_t raw, bool saturated) {
+    pgxp_project((PgxpVtx){x, y, w, raw, g_camera.drawing_weapon, saturated, {0}});
+}
+
+void pgxp_project(PgxpVtx v) {
+    uint32_t raw = v.raw;
+    float w = v.w;
     g_gte[0] = g_gte[1];
     g_gte[1] = g_gte[2];
-    g_gte[2] = (PgxpVtx){x, y, w, raw, g_pgxp_weapon, saturated};
+    g_gte[2] = v;
     if (g_pgxp_cpu && g_pgxp_cache && w >= PGXP_NEAR) {
         CacheSlot *slot = cache_slot(raw);
         if (slot->frame == g_gpu_frame_counter && slot->key == raw && slot->frame) {
             const PgxpVtx *prev = projection(slot->id);
-            if (!prev || prev->w != w || prev->x != x || prev->y != y)
+            if (!prev || prev->w != w || prev->x != v.x || prev->y != v.y)
                 slot->id = 0; /* ambiguous integer projection */
         } else {
             *slot = (CacheSlot){g_gpu_frame_counter, raw, tag(g_gte[2]).byte[0]};
@@ -176,14 +182,17 @@ static bool unpack(PgxpWord word, uint32_t raw, PgxpVtx *out) {
     if (!a || !b)
         return false;
     if (a == b) {
-        *out = (PgxpVtx){x, y, a->w, raw, a->weapon, a->saturated};
+        *out = *a;
+        out->x = x;
+        out->y = y;
+        out->raw = raw;
     } else {
         /* Sprites often take the horizontal and vertical coordinates
          * from two projected corners. Preserve each projection separately. */
         if (!g_pgxp_cpu || a->w < PGXP_NEAR || b->w < PGXP_NEAR)
             return false;
         float z = 0.5f * (a->w + b->w);
-        *out = (PgxpVtx){x / a->w * z, y / b->w * z, z, raw, a->weapon || b->weapon, a->saturated || b->saturated};
+        *out = (PgxpVtx){x / a->w * z, y / b->w * z, z, raw, a->weapon || b->weapon, a->saturated || b->saturated, {0}};
     }
     return true;
 }
@@ -300,7 +309,7 @@ void pgxp_alu(uint32_t w, uint32_t a, uint32_t b, uint32_t result) {
                 float da = p ? hx/p->w - (float)(int16_t)(a >> (8*i)) : 0;
                 float db = q ? hy/q->w - (float)(int16_t)(b >> (8*i)) : 0;
                 float v = ((float)(int16_t)(result >> (8*i)) + da + (sub ? -db : db)) * z;
-                PgxpWord t = tag((PgxpVtx){v, v, z, result, (p && p->weapon) || (q && q->weapon), false});
+                PgxpWord t = tag((PgxpVtx){v, v, z, result, (p && p->weapon) || (q && q->weapon), false, {0}});
                 out.byte[i] = t.byte[i];
                 out.byte[i+1] = t.byte[i+1];
             }

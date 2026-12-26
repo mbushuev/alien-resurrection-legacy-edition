@@ -29,6 +29,7 @@
 #include "../runtime/psx.h"
 #include "../runtime/widescreen.h"
 #include "render.h"
+#include "texcache.h"
 
 /* shaders: GLSL sources in shaders/, compiled for every backend by
  * tools/compile_shaders.py */
@@ -36,8 +37,20 @@
 
 /* ------------------------------------------------------------------ */
 
+typedef enum {
+    LAYER_WORLD_3D, LAYER_VIEWMODEL_3D, LAYER_TRANSPARENT_3D, LAYER_UI_2D, LAYER_FMV
+} RenderLayer;
+
+static RenderLayer classify_layer(uint32_t flags) {
+    if (flags & PRIM_WEAPON) return LAYER_VIEWMODEL_3D;
+    if (flags & PRIM_WS_SPRITE) return LAYER_TRANSPARENT_3D;
+    if (!(flags & PRIM_WORLD) || (flags & (PRIM_WS_2D | PRIM_WS_FULL))) return LAYER_UI_2D;
+    return (flags & PRIM_SEMI) ? LAYER_TRANSPARENT_3D : LAYER_WORLD_3D;
+}
+
 typedef struct {
     float x, y;
+    float view_pos[4];
     uint8_t r, g, b, a;
     float u, v;
     uint32_t info[4];
@@ -50,6 +63,8 @@ typedef struct {
     uint32_t pass;  /* 0 all, 1 opaque texels, 2 stp texels */
     int sx, sy, sw, sh; /* scissor in native pixels */
     bool depth;
+    RenderLayer layer;
+    SDL_GPUTexture *cached;
     int image;          /* replacement image + 1, 0 = game textures */
 } DrawCmd;
 
@@ -65,6 +80,7 @@ static struct {
     SDL_Window *win;
     RenderConfig cfg;
     int S;
+    unsigned layers[LAYER_FMV + 1];
     SDL_GPUTexture *msaa, *depth;
     SDL_GPUSampleCount samples;
     int tmp_w, tmp_h;
@@ -78,7 +94,7 @@ static struct {
     SDL_GPUGraphicsPipeline *draw_pipe[2][5]; /* none, mode0..3 */
     SDL_GPUGraphicsPipeline *blit_pipe;
     SDL_GPUGraphicsPipeline *disp_pipe, *disp_off_pipe;
-    SDL_GPUSampler *nearest, *linear, *image_sampler;
+    SDL_GPUSampler *nearest, *linear, *image_sampler, *texture_sampler;
     SDL_GPUGraphicsPipeline *image_pipe;
     SDL_GPUTexture *images[MAX_IMAGES];
     int nimages;
@@ -343,6 +359,7 @@ static void mark_dirty(int x1, int y1, int x2, int y2) {
     if (y2 > 511) y2 = 511;
     if (x1 > x2 || y1 > y2)
         return;
+    texcache_write(x1, y1, x2-x1+1, y2-y1+1, true);
     if (!H.dirty) {
         H.dirty_x1 = x1, H.dirty_y1 = y1, H.dirty_x2 = x2, H.dirty_y2 = y2;
         H.dirty = true;
@@ -399,6 +416,7 @@ static void flush_draws(void) {
     SDL_GPUViewport vp = {0, 0, 1024.0f * H.S, 512.0f * H.S, 0, 1};
     SDL_SetGPUViewport(rp, &vp);
     int cur_blend = -2;
+    SDL_GPUTexture *current = NULL;
     bool cur_depth = false;
     uint32_t cur_pass = 99;
     for (uint32_t i = 0; i < H.ndraws; i++) {
@@ -413,6 +431,12 @@ static void flush_draws(void) {
             SDL_BindGPUFragmentSamplers(rp, 0, &ts, 1);
             cur_blend = -2;
             continue;
+        }
+        SDL_GPUTexture *texture = d->cached ? d->cached : H.vram_read;
+        if (texture != current || cur_blend == -2) {
+            SDL_GPUTextureSamplerBinding binding = {texture, H.texture_sampler};
+            SDL_BindGPUFragmentSamplers(rp, 1, &binding, 1);
+            current = texture;
         }
         if (d->blend != cur_blend || d->depth != cur_depth) {
             cur_depth = d->depth;
@@ -490,7 +514,7 @@ static void before_textured(const GpuState *s, uint16_t tpage, uint16_t clut,
         refresh_read();
 }
 
-static void push_draw(bool depth, int blend, uint32_t pass, uint32_t first, uint32_t count,
+static void push_draw(SDL_GPUTexture *cached, RenderLayer layer, bool depth, int blend, uint32_t pass, uint32_t first, uint32_t count,
                       const GpuState *s) {
     int sx = s->area_x1, sy = s->area_y1;
     int sw = s->area_x2 - s->area_x1 + 1, sh = s->area_y2 - s->area_y1 + 1;
@@ -498,7 +522,7 @@ static void push_draw(bool depth, int blend, uint32_t pass, uint32_t first, uint
         return;
     if (H.ndraws) {
         DrawCmd *l = &H.draws[H.ndraws - 1];
-        if (!l->image && l->depth == depth && l->blend == blend && l->pass == pass && l->sx == sx && l->sy == sy &&
+        if (!l->image && l->cached == cached && l->layer == layer && l->depth == depth && l->blend == blend && l->pass == pass && l->sx == sx && l->sy == sy &&
             l->sw == sw && l->sh == sh && l->first + l->count == first) {
             l->count += count;
             return;
@@ -506,7 +530,7 @@ static void push_draw(bool depth, int blend, uint32_t pass, uint32_t first, uint
     }
     if (H.ndraws >= MAX_DRAWS)
         flush_draws();
-    H.draws[H.ndraws++] = (DrawCmd){first, count, blend, pass, sx, sy, sw, sh, depth, 0};
+    H.draws[H.ndraws++] = (DrawCmd){first, count, blend, pass, sx, sy, sw, sh, depth, layer, cached, 0};
 }
 
 static uint32_t make_info0(uint16_t tpage, uint32_t flags, const GpuState *s) {
@@ -533,8 +557,12 @@ static void emit(const HwVertex *v, int n, uint32_t flags, uint16_t tpage,
                  const GpuState *s) {
     if (s->check_mask)
         refresh_read();
-    bool depth = H.depth && g_pgxp && (flags & PRIM_WORLD) &&
-                 !(flags & (PRIM_WS_2D | PRIM_WS_SPRITE | PRIM_WS_FULL));
+    RenderLayer layer = classify_layer(flags);
+    H.layers[layer]++;
+    bool depth = H.depth && g_pgxp && (flags & PRIM_DEPTH_OK) &&
+                 (layer == LAYER_WORLD_3D || layer == LAYER_TRANSPARENT_3D);
+    if (H.ndraws + 2 > MAX_DRAWS)
+        flush_draws();
     if (depth && H.depth_frame != g_gpu_flip_counter) {
         flush_draws();
         H.depth_clear = true;
@@ -556,17 +584,25 @@ static void emit(const HwVertex *v, int n, uint32_t flags, uint16_t tpage,
     if (y1 < s->area_y1) y1 = s->area_y1;
     if (x2 > s->area_x2) x2 = s->area_x2;
     if (y2 > s->area_y2) y2 = s->area_y2;
+    SDL_GPUTexture *cached = NULL;
+    if ((flags & PRIM_TEXTURED) && layer != LAYER_UI_2D && !s->tw_mask_x && !s->tw_mask_y)
+        cached = texcache_get(g_vram, tpage, (uint16_t)v->info[1], v->info[3]);
     uint32_t first = H.nverts;
     memcpy(&H.verts[H.nverts], v, sizeof(HwVertex) * (size_t)n);
+    if (cached) {
+        for (int i = 0; i < n; i++)
+            H.verts[first + (uint32_t)i].info[0] |= 1u << 23 |
+                (H.cfg.video.texture_filter == TEX_JINC ? 1u << 24 : 0u);
+    }
     H.nverts += (uint32_t)n;
     int mode = (tpage >> 5) & 3;
     if (!(flags & PRIM_SEMI)) {
-        push_draw(depth, -1, 0, first, (uint32_t)n, s);
+        push_draw(cached, layer, depth, -1, 0, first, (uint32_t)n, s);
     } else if (flags & PRIM_TEXTURED) {
-        push_draw(depth, -1, 1, first, (uint32_t)n, s);
-        push_draw(depth, mode, 2, first, (uint32_t)n, s);
+        push_draw(cached, layer, depth, -1, 1, first, (uint32_t)n, s);
+        push_draw(cached, layer, depth, mode, 2, first, (uint32_t)n, s);
     } else {
-        push_draw(depth, mode, 0, first, (uint32_t)n, s);
+        push_draw(cached, layer, depth, mode, 0, first, (uint32_t)n, s);
     }
     mark_dirty(x1, y1, x2, y2);
 }
@@ -588,6 +624,7 @@ static void set_vertex(HwVertex *o, const GVtx *v, uint32_t info0,
         o->x = (float)v->x + 0.5f;
         o->y = (float)v->y + 0.5f;
     }
+    memcpy(o->view_pos, v->view_pos, sizeof o->view_pos);
     o->w = 1.0f;
     const GVtx *c = shaded ? v : flat;
     o->r = c->r;
@@ -599,7 +636,7 @@ static void set_vertex(HwVertex *o, const GVtx *v, uint32_t info0,
     o->info[0] = info0;
     o->info[1] = clut;
     o->info[2] = tw;
-    o->info[3] = 0;
+    o->info[3] = v->uv_rect;
 }
 
 /* Horizontal span limit for the hardware's oversized-primitive rejection.
@@ -622,7 +659,7 @@ static inline float persp_w(float depth) {
  * attributes, all of which vary linearly in 3D. */
 typedef struct {
     float x, y, w;
-    float u, v, r, g, b;
+    float u, v, r, g, b, view_pos[4];
 } ClipVtx;
 
 static ClipVtx clip_lerp(const ClipVtx *a, const ClipVtx *b, float t) {
@@ -634,6 +671,9 @@ static ClipVtx clip_lerp(const ClipVtx *a, const ClipVtx *b, float t) {
     o.v = a->v + (b->v - a->v) * t;
     o.r = a->r + (b->r - a->r) * t;
     o.g = a->g + (b->g - a->g) * t;
+    for (int i = 0; i < 3; i++)
+        o.view_pos[i] = a->view_pos[i] + (b->view_pos[i] - a->view_pos[i]) * t;
+    o.view_pos[3] = a->view_pos[3] * b->view_pos[3];
     o.b = a->b + (b->b - a->b) * t;
     return o;
 }
@@ -673,7 +713,8 @@ static void hw_triangle_clipped(const GpuState *s, const GVtx v[3],
     for (int i = 0; i < 3; i++) {
         const GVtx *c = shaded ? &v[i] : &v[0];
         in[i] = (ClipVtx){v[i].hx, v[i].hy, v[i].hw, (float)v[i].u, (float)v[i].v,
-                          (float)c->r, (float)c->g, (float)c->b};
+                          (float)c->r, (float)c->g, (float)c->b, {0}};
+        memcpy(in[i].view_pos, v[i].view_pos, sizeof in[i].view_pos);
     }
     int n = clip_near(in, out);
     if (n < 3)
@@ -685,6 +726,7 @@ static void hw_triangle_clipped(const GpuState *s, const GVtx v[3],
         for (int j = 0; j < 3; j++) {
             const ClipVtx *c = &out[idx[j]];
             HwVertex *o = &hv[m++];
+            memcpy(o->view_pos, c->view_pos, sizeof o->view_pos);
             o->x = c->x / c->w + 0.5f;
             o->y = c->y / c->w + 0.5f;
             o->w = persp_w(c->w);
@@ -697,7 +739,7 @@ static void hw_triangle_clipped(const GpuState *s, const GVtx v[3],
             o->info[0] = info0;
             o->info[1] = clut;
             o->info[2] = tw;
-            o->info[3] = 0;
+            o->info[3] = v->uv_rect;
         }
     }
     emit(hv, m, flags, tpage, s);
@@ -738,8 +780,8 @@ static void hw_triangle(const GpuState *s, const GVtx v[3], uint32_t flags,
     }
     uint32_t info0 = make_info0(tpage, flags, s);
     uint32_t tw = texwin(s);
-    if (!all_tracked)
-        flags &= ~(uint32_t)PRIM_WORLD;
+    if (all_tracked)
+        flags |= PRIM_DEPTH_OK;
     if (all_tracked && !all_precise) {
         if (g_trace_pgxp)
             g_pgxp_stats.clipped++;
@@ -785,7 +827,7 @@ static void hw_rect(const GpuState *s, const GVtx *v, int w, int h,
     float v1 = s->rect_flip_y ? v0 - (float)h + 1.0f : v0 + (float)h;
     if (s->rect_flip_x) u0 += 1.0f;
     if (s->rect_flip_y) v0 += 1.0f;
-    HwVertex q[6];
+    HwVertex q[6] = {0};
     const float px[6] = {x0, x1, x0, x1, x1, x0};
     const float py[6] = {y0, y0, y1, y0, y1, y1};
     const float pu[6] = {u0, u1, u0, u1, u1, u0};
@@ -823,7 +865,7 @@ static void hw_line(const GpuState *s, const GVtx *a, const GVtx *b,
     }
     uint32_t info0 = make_info0(s->tpage, flags & ~(uint32_t)PRIM_TEXTURED, s);
     bool shaded = flags & PRIM_SHADED;
-    HwVertex q[6];
+    HwVertex q[6] = {0};
     const GVtx *cv[6] = {a, b, a, b, b, a};
     const float px[6] = {ax - ox, bx - ox, ax + ox, bx - ox, bx + ox, ax + ox};
     const float py[6] = {ay - oy, by - oy, ay + oy, by - oy, by + oy, ay + oy};
@@ -899,6 +941,7 @@ static void blit_upload(int x, int y, int w, int h, bool setmask, bool from_copy
 static void upload_rect(int x, int y, int w, int h, bool setmask) {
     if (w <= 0 || h <= 0)
         return;
+    texcache_write(x, y, w, h, false);
     ensure_cmd();
     uint32_t at;
     /* 512: D3D12's texture upload offset alignment */
@@ -969,7 +1012,7 @@ static void hw_fill(int x, int y, int w, int h, uint16_t color) {
     for (int k = 0; k < n; k++) {
         float x0 = (float)pieces[k][0], y0 = (float)pieces[k][1];
         float x1 = x0 + (float)pieces[k][2], y1 = y0 + (float)pieces[k][3];
-        HwVertex q[6];
+        HwVertex q[6] = {0};
         const float px[6] = {x0, x1, x0, x1, x1, x0};
         const float py[6] = {y0, y0, y1, y0, y1, y1};
         for (int i = 0; i < 6; i++) {
@@ -995,6 +1038,7 @@ static void hw_vram_copy(const GpuState *s, int sx, int sy, int dx, int dy,
         upload_wrapped(dx, dy, w, h, false);
         return;
     }
+    texcache_copy(sx, sy, w, h, dx, dy);
     if (w > H.tmp_w || h > H.tmp_h) {
         if (H.tmp)
             SDL_ReleaseGPUTexture(H.dev, H.tmp);
@@ -1081,8 +1125,50 @@ static void hw_image_quad(const GpuState *s, int image, const float xy[8], const
                                          .r = rgba[0], .g = rgba[1], .b = rgba[2], .a = rgba[3],
                                          .u = uv[k * 2], .v = uv[k * 2 + 1], .w = 1.0f};
     }
-    H.draws[H.ndraws++] = (DrawCmd){first, 6, -1, 0, s->area_x1, s->area_y1, sw, sh, false, image + 1};
+    H.draws[H.ndraws++] = (DrawCmd){first, 6, -1, 0, s->area_x1, s->area_y1, sw, sh, false, LAYER_UI_2D, NULL, image + 1};
     mark_dirty(s->area_x1, s->area_y1, s->area_x2, s->area_y2);
+}
+
+/* Colour is premultiplied by the coverage code. The unfiltered code
+ * distinguishes transparent zero, opaque and the PS1 blend bit. */
+static SDL_GPUTexture *cache_upload(const uint16_t *src, int w, int h) {
+    Uint32 levels = 1;
+    if (H.cfg.video.mipmaps || H.cfg.video.anisotropy)
+        for (int m = w > h ? w : h; m > 1; m /= 2) levels++;
+    SDL_GPUTextureCreateInfo ti = {.type = SDL_GPU_TEXTURETYPE_2D,
+        .format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM,
+        .usage = SDL_GPU_TEXTUREUSAGE_SAMPLER | SDL_GPU_TEXTUREUSAGE_COLOR_TARGET,
+        .width = (Uint32)w, .height = (Uint32)h, .layer_count_or_depth = 1, .num_levels = levels};
+    SDL_GPUTexture *texture = SDL_CreateGPUTexture(H.dev, &ti);
+    if (!texture) return NULL;
+    ensure_cmd();
+    uint32_t at, pitch = (uint32_t)(w+63) & ~63u;
+    uint8_t *dst = stage_map(H.tex_tb, &H.tex_off, TEX_TB_SIZE, pitch*(uint32_t)h*4, 512, &at, NULL);
+    for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
+        uint16_t p = *src++;
+        uint8_t *o = dst + ((uint32_t)y*pitch+(uint32_t)x)*4;
+        rgba_from16(p, o);
+        if (!(p & 0x8000) && p) {
+            o[3] = 128;
+            for (int c = 0; c < 3; c++) o[c] = (uint8_t)((o[c]+1)/2);
+        }
+    }
+    SDL_UnmapGPUTransferBuffer(H.dev, H.tex_tb);
+    SDL_GPUCopyPass *cp = SDL_BeginGPUCopyPass(H.cmd);
+    SDL_GPUTextureTransferInfo source = {H.tex_tb, at, pitch, (Uint32)h};
+    SDL_GPUTextureRegion r = {.texture = texture, .w = (Uint32)w, .h = (Uint32)h, .d = 1};
+    SDL_UploadToGPUTexture(cp, &source, &r, false);
+    SDL_EndGPUCopyPass(cp);
+    if (levels > 1) SDL_GenerateMipmapsForGPUTexture(H.cmd, texture);
+    return texture;
+}
+
+static void cache_release(SDL_GPUTexture *texture) {
+    /* Submit any references while the handle is still live. SDL defers
+     * destruction until GPU work using that texture completes. */
+    for (uint32_t i = 0; i < H.ndraws; i++)
+        if (H.draws[i].cached == texture) { flush_draws(); break; }
+    SDL_ReleaseGPUTexture(H.dev, texture);
 }
 
 int render_add_image(const void *rgba, int w, int h, int pitch) {
@@ -1169,7 +1255,9 @@ static void display_pass(SDL_GPUTexture *target, SDL_GPUGraphicsPipeline *pipe,
         SDL_GPUTextureSamplerBinding ts = {H.vram,
                                            H.cfg.smooth ? H.linear : H.nearest};
         SDL_BindGPUFragmentSamplers(rp, 0, &ts, 1);
-        int mode = d.rgb24 ? H.cfg.video.fmv_scaler : H.cfg.video.scaler;
+        RenderLayer source = d.rgb24 ? LAYER_FMV : LAYER_UI_2D;
+        if (source == LAYER_FMV) H.layers[source]++;
+        int mode = source == LAYER_FMV ? H.cfg.video.fmv_scaler : H.cfg.video.scaler;
         if (!d.rgb24 && !mode && H.cfg.smooth)
             mode = SCALE_LINEAR;
         struct { float rect[4]; float scale; uint32_t rgb24, filter, down; float size[4]; } u = {
@@ -1470,9 +1558,28 @@ bool render_init(SDL_Window *win, const RenderConfig *cfg) {
     sn.mipmap_mode = SDL_GPU_SAMPLERMIPMAPMODE_LINEAR;
     sn.max_lod = 16.0f;
     H.image_sampler = SDL_CreateGPUSampler(H.dev, &sn);
+    const VideoOptions *v = &H.cfg.video;
+    H.texture_sampler = H.nearest;
+    if (!cfg->software && (v->texture_cache || v->texture_filter || v->anisotropy || v->mipmaps)) {
+        if (v->texture_filter == TEX_POINT && !v->anisotropy)
+            sn.min_filter = sn.mag_filter = SDL_GPU_FILTER_NEAREST;
+        if (v->anisotropy) {
+            sn.enable_anisotropy = true;
+            sn.max_anisotropy = (float)v->anisotropy;
+        }
+        H.texture_sampler = SDL_CreateGPUSampler(H.dev, &sn);
+        if (!H.texture_sampler) {
+            LOGW("render", "Texture sampler unavailable, using trilinear: %s", SDL_GetError());
+            H.texture_sampler = H.image_sampler;
+        }
+        int scale = v->texture_filter == TEX_MMPX4 ? 4 : v->texture_filter == TEX_MMPX2 ? 2 : 1;
+        texcache_init(scale, cache_upload, cache_release);
+        LOGI("render", "Texture cache filter=%d MMPX=%dx mip=%d anisotropy=%d",
+            v->texture_filter, scale, v->mipmaps || v->anisotropy, v->anisotropy);
+    }
 
     SDL_GPUShader *vs = make_shader(&k_draw_vert, SDL_GPU_SHADERSTAGE_VERTEX, 0, 1);
-    SDL_GPUShader *fs = make_shader(&k_draw_frag, SDL_GPU_SHADERSTAGE_FRAGMENT, 1, 1);
+    SDL_GPUShader *fs = make_shader(&k_draw_frag, SDL_GPU_SHADERSTAGE_FRAGMENT, 2, 1);
     for (int z = 0; z <= (H.depth != NULL); z++)
         for (int m = -1; m < 4; m++)
             H.draw_pipe[z][m + 1] = make_draw_pipeline(vs, fs, blend_state(m), z != 0, m == -1);
@@ -1509,12 +1616,26 @@ bool render_init(SDL_Window *win, const RenderConfig *cfg) {
 void render_shutdown(void) {
     if (!H.dev)
         return;
+    if (H.cmd) {
+        flush_draws();
+        SDL_SubmitGPUCommandBuffer(H.cmd);
+        H.cmd = NULL;
+    }
     SDL_WaitForGPUIdle(H.dev);
     for (int i = 0; i < 2; i++)
         if (H.inflight[i]) {
             SDL_ReleaseGPUFence(H.dev, H.inflight[i]);
             H.inflight[i] = NULL;
         }
+    H.ndraws = 0;
+    if (g_trace_pgxp)
+        LOGI("render", "Draws world=%u weapon=%u effects=%u ui=%u film_pass=%u camera=%d H=%u aspect=%.3f",
+            H.layers[LAYER_WORLD_3D], H.layers[LAYER_VIEWMODEL_3D], H.layers[LAYER_TRANSPARENT_3D],
+            H.layers[LAYER_UI_2D], H.layers[LAYER_FMV], g_camera.view_valid, g_camera.h, g_camera.aspect);
+    CacheStats stats = texcache_shutdown();
+    if (stats.uploads || stats.fallback)
+        LOGI("render", "Cache hits=%u uploads=%u bypass=%u MMPX=%u evictions=%u peak_bytes=%u",
+            stats.hits, stats.uploads, stats.fallback, stats.magnified, stats.evictions, stats.peak);
     SDL_DestroyGPUDevice(H.dev);
     H.dev = NULL;
 }
