@@ -742,9 +742,8 @@ void ALIEN_80034A50(CPU *c) {
  * which is right, but then stores the whole movement as the velocity, so each
  * call also adds the push to it. More calls add more, and sooner, so at 60 fps
  * enemies leap far higher and further than at the 20-30 fps the game was made
- * for. At a step of 1 only a third of it counts, which gives the height of a step
- * of 2 (worked out from the arc: 33 units for the leaps measured, see FINDINGS.md).
- * Demos replay recorded steps and stay as they are. */
+ * for. Manual boost keeps its historical one-third approximation.
+ * Legacy gameplay integrates the leap below. Demos replay recorded steps. */
 #define LEAP_MOVE_RA rg(0x000698A8u)
 #define OBJ_VELOCITY 0x44
 #define OBJ_PUSH     0x50
@@ -755,12 +754,56 @@ static int32_t less_push(int32_t velocity, int32_t push) {
 }
 
 void ALIEN_80050730__orig(CPU *c);
+/* The stock two-refresh leap first subtracts 2g, then moves by
+ * 2*(v + p - 2g) and retains v + p - 2g. Each refresh the push p
+ * decays by 9/10. For two single updates to retain the same velocity,
+ * each must add c*p with c*(1+0.9)=1. Matching displacement then needs
+ * d*(1+0.9)+c=2, so c=10/19 and d=280/361. Gravity needs an additional
+ * half step for position only. The guest has already applied g to v.
+ * Pass the adjusted target through the original collision routine. */
+static void legacy_leap(CPU *c) {
+    uint32_t obj = c->r[4], target = c->r[5];
+    uint32_t intended[3], retained[3], input[3];
+    for (unsigned i = 0; i < 3; i++) {
+        uint32_t off = 4*i;
+        int32_t push = (int32_t)mem_r32(obj + OBJ_PUSH + off);
+        uint32_t pos = mem_r32(obj + 0x30 + off);
+        input[i] = mem_r32(target + off);
+        uint32_t velocity = input[i] - pos;
+        int half_g = i == 1 && (int32_t)velocity > -0x40000 ? 2457/2 : 0;
+        intended[i] = velocity + (uint32_t)((int64_t)push * 280 / 361) - half_g;
+        retained[i] = velocity + (uint32_t)((int64_t)push * 10 / 19);
+        mem_w32(target + off, pos + intended[i] - (uint32_t)push);
+    }
+    ALIEN_80050730__orig(c);
+    /* Hitting a ceiling can turn part of the upward move into a
+     * lateral slide. The original guest divides that displacement over
+     * two ticks. Carry only the extra slide at that rate. Never restore
+     * an axis that was blocked or reversed by the collision routine. */
+    int32_t vy = (int32_t)mem_r32(obj + OBJ_VELOCITY + 4);
+    bool ceiling = (int32_t)intended[1] > 0 && vy < (int32_t)intended[1];
+    for (unsigned i = 0; i < 3; i++) {
+        uint32_t addr = obj + OBJ_VELOCITY + 4*i;
+        mem_w32(target + 4*i, input[i]);
+        int32_t actual = (int32_t)mem_r32(addr);
+        int32_t wanted = (int32_t)intended[i];
+        if (actual == wanted) mem_w32(addr, retained[i]);
+        else if (ceiling && i != 1 && ((wanted > 0 && actual > wanted) ||
+                                      (wanted < 0 && actual < wanted)))
+            mem_w32(addr, retained[i] + (actual - wanted) / 2);
+    }
+}
+
 void ALIEN_80050730(CPU *c) {
     bool leap = g_base_scale < NO_BOOST_SCALE &&
                 (c->r[31] & 0x1FFFFFFFu) == LEAP_MOVE_RA && mem_r32(FRAME_STEP) == 1 &&
                 mem_r32(DEMO_PLAYBACK) == 0;
     if (!leap) {
         ALIEN_80050730__orig(c);
+        return;
+    }
+    if (g_legacy_active && g_legacy_60 && legacy_gameplay()) {
+        legacy_leap(c);
         return;
     }
     uint32_t obj = c->r[4];

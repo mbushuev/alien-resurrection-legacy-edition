@@ -20,11 +20,16 @@ exclusive. On the command line the last rate option wins.
 
 Updates that already use elapsed refreshes retain that clock. Selected counters
 that advanced with every call now use a nominal 30 Hz reference. This includes
-periodic acid and fire checks, two AI checks, a slow animation rounding case,
+periodic acid and facehugger contact checks, two AI checks, a slow animation rounding case,
 oscillating and pulsing objects, barrier phase, object and spawn cooldowns,
 continuous water or gas contact and flamethrower emission and fuel use. Individual breath changes still run
 immediately. The original game could slow below 30 FPS, so a fixed reference
 does not reproduce every slowdown. The target depends on scene and host load.
+
+Enemy pursuit and scripted routes use the same nominal 30 Hz reference.
+Legacy keeps the extra poses between reference updates and checks movement
+against the level on every refresh. Leap displacement and momentum are
+calculated separately. A wall or low ceiling can still shift the landing.
 
 ## Gameplay fixes
 
@@ -51,6 +56,7 @@ Use `--legacy-balance` to try the following adjustments on the USA disc.
 | Level 7 section 8, two marine waves | 65535 each, active limit 10, delay field 0 | 6 each, limit 4, delay field 4 |
 | Level 7 section 9, two waves | 20 each | 8 each |
 | Level 8 section 4, two waves | 10 each | 6 each |
+| Level 8 section 4, facehugger contact with the player | 409 base, 491 on Normal | 342 base, 410 on Normal |
 
 Extra ammo overrides the pickup adjustment. Starting inventory, infinite ammo,
 other spawn points and the level 5 chase retain their usual rules. The game
@@ -89,3 +95,18 @@ The optional `--stock` adds original-rate weapon controls. The `arms` rows
 in `--trace-game` contain frame, weapon, magazine, reserve, two action bytes,
 buttons, interaction, active enemies, section status, inventory bits and
 player type. See the [combat measurements](research/2026-12-26-combat.md).
+
+For enemy motion, use an executable and guest test from the same build.
+Run from the repository root with a local USA disc and a new output directory.
+
+```sh
+python -B tools/validation/check_motion.py build-local/rc/AlienResurrectionLE build-local/rc/legacy_guest_test "../ISO/Alien Resurrection (USA).cue" "../ISO/Alien Resurrection (USA) (Track 1).bin" build-local/motion
+```
+
+This runs nine walks and replays local snapshots for the pose, melee and
+leap checks. Three controlled warrior jumps start from stationary copies of
+live actors. Use only your own fresh snapshots. Keep the RAM files and
+raw logs private. `--trace-actors` includes `--trace-game` and adds per-slot
+character type, HP, position, velocity, push, animation rate, animation
+pointer, frame pair, blend phase, sequence index, pause and yaw.
+See the [enemy movement study](research/2026-12-26-motion.md).

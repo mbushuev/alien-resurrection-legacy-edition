@@ -1,8 +1,9 @@
-/* Run the actual USA guest routines against synthetic, in-memory objects.
- * No save data, executable dumps or startup of the game are required. */
+/* Run the USA guest routines against synthetic, in-memory objects.
+ * Optional motion cases use local snapshots created by check_motion.py. */
 #include "psx.h"
 #include "legacy.h"
 #include <stdio.h>
+#include <stdlib.h>
 #include <stdint.h>
 
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "failed line %d: %s\n", __LINE__, #x); return 1; } } while (0)
@@ -122,8 +123,118 @@ static int saturated_wave(void) {
     return 0;
 }
 
+/* Replay the same actor from a local --dump-ram snapshot. Keep the
+ * world frozen to remove differences in targeting, RNG and player input.
+ * The leap routine calls the disc animation and collision code itself. */
+static int motion(const char *file, unsigned slot, const char *mode) {
+    bool pounce=!strcmp(mode,"pounce");
+    bool leap=pounce || !strcmp(mode,"leap"), attack=!strcmp(mode,"attack");
+    uint16_t reference[61][41][3]={0};
+    unsigned compared=0, final=0;
+    CHECK(slot < 96);
+    uint32_t obj=0x10d1d0 + 388*slot;
+    for (unsigned step=2; step; --step) {
+        FILE *f=fopen(file,"rb");
+        CHECK(f);
+        CHECK(fread(g_ram,1,sizeof g_ram,f)==sizeof g_ram && fgetc(f)==EOF);
+        fclose(f);
+        CHECK(legacy_gameplay() && mem_r8(obj+384));
+        CHECK(mem_r32(0x69724)==0x27bdffb0 && mem_r32(0x4fa08)==0x27bdffb0);
+        CHECK(mem_r32(0x6fe14)==0x27bdffa0 && mem_r32(0x50730)==0x27bdff78);
+        memset(g_scratch,0,sizeof g_scratch);
+        uint32_t anim=mem_r32(obj+96) & 0x1fffffffu;
+        CHECK(anim>=0x10000 && anim<=0x1ffbd8);
+        uint32_t model=mem_r32(anim+988) & 0x1fffffffu;
+        CHECK(model>=0x10000 && model<=0x1ffff0);
+        unsigned joints=mem_r16(model+2), events=0;
+        CHECK(joints>=2 && joints<=41);
+        memset(&cpu,0,sizeof cpu);
+        cpu.r[28]=0x800a4574;
+        cpu.r[29]=0x801fff00;
+        cpu.next_event=INT64_MAX;
+        g_legacy_active=step==1;
+        uint32_t elapsed=mem_r32(0xa49c4);
+        mem_w32(0xa86a4,step);
+        if (pounce) {
+            /* Controlled launch from a stationary warrior. Use the
+             * animation and push helpers called at 0x72f74/0x72f9c. */
+            CHECK(mem_r16(obj+322)==21);
+            for (unsigned i=0; i<3; i++) mem_w32(obj+68+4*i,0);
+            cpu.r[6]=44;
+            cpu.r[7]=1;
+            invoke(0x4fd8c,obj,anim);
+            invoke(0x6e80c,obj,0);
+            mem_w32(obj+156,1);
+        }
+        bool landed=false;
+        for (unsigned t=0; t<=120; t+=step) {
+            events=0;
+            if (t) {
+                mem_w32(0xa49c4,elapsed+t);
+                mem_w32(0xa49c0,mem_r32(0xa49c0)+1);
+                mem_w32(0xa86a8,mem_r32(0xa86a8)+step);
+                if (leap) {
+                    invoke(0x69724,obj,0);
+                    /* Outer object loop at 0x3be34. */
+                    uint32_t mask=0;
+                    for (int i=0; i<3; i++) {
+                        int32_t p=(int32_t)mem_r32(obj+80+4*i);
+                        for (unsigned j=0; j<step; j++) p=(int64_t)p*9/10;
+                        mem_w32(obj+80+4*i,p);
+                        mask|=p;
+                    }
+                    mem_w32(obj+92,mask);
+                } else if (attack) {
+                    mem_w32(0x1f800074,0);
+                    invoke(0x6fe14,obj,mem_r32(obj+100));
+                    if (mem_r32(0x1f800074)==0x6fb9c) {
+                        printf("hit %u %u %u\n",step,t,mem_r16(0x1f80006a));
+                        break;
+                    }
+                } else {
+                    cpu.r[6]=0;
+                    invoke(0x4fa08,anim,obj);
+                    events=cpu.r[2];
+                    CHECK(events<=9);
+                    for (unsigned j=0; j<events; j++)
+                        printf("event %u %u %u\n",step,t,mem_r16(anim+1000+j*2));
+                }
+            }
+            /* 0x4ff00 interpolates three components at +0x290, stride
+             * eight. Compare them directly without exporting model data. */
+            if (!leap && !attack && !(t & 1)) {
+                if (step==2) final=t;
+                if (t<=final) {
+                    for (unsigned j=0; j<joints; j++)
+                        for (unsigned k=0; k<3; k++) {
+                            uint16_t value=mem_r16(anim+0x290+j*8+k*2);
+                            if (step==2) reference[t/2][j][k]=value;
+                            else CHECK(reference[t/2][j][k]==value);
+                        }
+                    if (step==1 && t) compared++;
+                }
+            }
+            printf("actor %u %u %d %d %d %d %d %d %u %u %u %u %u\n",
+                   step,t,(int32_t)mem_r32(obj+48),(int32_t)mem_r32(obj+52),
+                   (int32_t)mem_r32(obj+56),(int32_t)mem_r32(obj+68),
+                   (int32_t)mem_r32(obj+72),(int32_t)mem_r32(obj+76),
+                   mem_r16(anim+1018),mem_r16(anim+1020),mem_r16(anim+1022),
+                   mem_r16(anim+1028),cpu.r[2]);
+            CHECK(cpu.r[29]==0x801fff00);
+            if (leap && !mem_r32(obj+156) && (int32_t)mem_r32(obj+72)<=0) {
+                landed=true;
+                break;
+            }
+            if (events && !mem_r16(anim+1000+(events-1)*2)) break;
+        }
+        CHECK(!leap || landed);
+        if (step==1 && !leap && !attack) printf("pose %u %u\n",joints,compared);
+    }
+    return 0;
+}
+
 int legacy_guest_test(int argc, char **argv) {
-    CHECK(argc == 2);
+    CHECK(argc == 2 || argc == 5);
     FILE *f = fopen(argv[1], "rb");
     CHECK(f);
     unsigned char hdr[2048];
@@ -144,6 +255,11 @@ int legacy_guest_test(int argc, char **argv) {
     g_region=REGION_USA;
     legacy_configure(true,true,8);
     module_activate(module_find_by_exe("ALIEN.BIN"));
+    if (argc==5) {
+        CHECK(!strcmp(argv[2],"leap") || !strcmp(argv[2],"animate") ||
+              !strcmp(argv[2],"attack") || !strcmp(argv[2],"pounce"));
+        return motion(argv[3],(unsigned)atoi(argv[4]),argv[2]);
+    }
     mem_w8(0xa4612,7);
     mem_w32(0xa48c4,0);
     mem_w32(0xa49e8,PLAYER);

@@ -71,7 +71,7 @@ static struct {
     float aspect;
     bool no_vsync;
     bool show_fps;
-    bool trace_av, trace_game;
+    bool trace_av, trace_game, trace_actors;
     bool no_pgxp;
     const char *save_dir;
     const char *import_card;
@@ -954,6 +954,26 @@ static void run_overlay(void) {
     g_next_frame_ns = 0; /* no catching up on the paused time */
 }
 
+/* Observe the live USA object pool at VBlank. Read only the character
+ * records, leaving the inactive slots and level objects alone. */
+static void trace_actors(void) {
+    for (unsigned i = 0; i < 96; i++) {
+        uint32_t o = 0x10d1d0 + i * 388;
+        unsigned type = mem_r16(o + 0x142);
+        if (!mem_r8(o + 384) || type < 9 || type > 39) continue;
+        uint32_t a = mem_r32(o + 0x60) & 0x1fffffffu;
+        if (a < 0x10000 || a > 0x1ffbd8) continue;
+        LOGI("actor", "%ld %u %u %d %d %d %d %d %d %d %d %d %d %d %u %u %u %u %u %u %u",
+             g_frame, i, type, (int16_t)mem_r16(o + 0x148),
+             (int32_t)mem_r32(o + 0x30), (int32_t)mem_r32(o + 0x34), (int32_t)mem_r32(o + 0x38),
+             (int32_t)mem_r32(o + 0x44), (int32_t)mem_r32(o + 0x48), (int32_t)mem_r32(o + 0x4c),
+             (int32_t)mem_r32(o + 0x50), (int32_t)mem_r32(o + 0x54), (int32_t)mem_r32(o + 0x58),
+             (int16_t)mem_r16(o + 0x15a), mem_r32(a + 0x3d8), mem_r16(a + 0x3fa),
+             mem_r16(a + 0x3fc), mem_r16(a + 0x3fe), mem_r16(a + 0x404),
+             mem_r16(a + 0x424), mem_r16(o + 0x3e));
+    }
+}
+
 void platform_vblank(void) {
     g_frame++;
     if (opt.show_fps)
@@ -971,6 +991,7 @@ void platform_vblank(void) {
              valid ? (int32_t)mem_r32(obj + 0x30) : 0,
              valid ? (int32_t)mem_r32(obj + 0x34) : 0,
              valid ? (int32_t)mem_r32(obj + 0x38) : 0);
+        if (opt.trace_actors && valid) trace_actors();
         uint32_t inv = mem_r32(0x800A49F0u) & 0x1fffffu;
         uint32_t state = mem_r32(0x800A49ECu) & 0x1fffffu;
         if (valid && inv >= 0x10000 && inv <= 0x1fffb0 &&
@@ -1215,6 +1236,7 @@ static void parse_args(int argc, char **argv) {
                    "  --trace-pgxp   report GPU precision coverage and CPU provenance per refresh\n"
                    "  --legacy-60, --original-rate     USA gameplay target, independent of graphics\n"
                    "  --legacy-balance, --original-balance  optional USA balance changes\n"
+                   "  --trace-actors  add USA character movement and animation to --trace-game\n"
                    "  --trace-game    sample USA gameplay clocks and player state each refresh\n"
                    "  --trace-av      log refresh, flips, mixed, queued and dropped audio frames\n"
                    "  --trace-cd      log drive commands with guest vblank numbers\n"
@@ -1450,6 +1472,8 @@ static void parse_args(int argc, char **argv) {
             g_cfg.cpu_pct = 100;
         } else if (!strcmp(a, "--legacy-balance") || !strcmp(a, "--original-balance")) {
             g_cfg.legacy_balance = !strcmp(a, "--legacy-balance");
+        } else if (!strcmp(a, "--trace-actors")) {
+            opt.trace_game = opt.trace_actors = true;
         } else if (!strcmp(a, "--trace-game")) {
             opt.trace_game = true;
         } else if (!strcmp(a, "--trace-av")) {

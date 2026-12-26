@@ -21,7 +21,7 @@ static CPU cpu;
 static uint32_t result(LegacySite s, uint32_t v) { return legacy_result(&cpu, s, v); }
 
 static void simulate(unsigned mode) {
-    unsigned acid=0, fire=0, act=0, decay=0, pulse=0, events=0, phase=0;
+    unsigned acid=0, face=0, act=0, decay=0, pulse=0, events=0, phase=0;
     unsigned contact=0, animation=0, cd=300, spawn=300, fast=0;
     for (unsigned now=0; now<600;) {
         unsigned delta = mode ? mode : (now % 4 == 1 ? 2 : 1);
@@ -29,7 +29,7 @@ static void simulate(unsigned mode) {
         word(0xa49c4,now);
         word(0xa86a4,delta);
         acid += !(result(SITE_ACID,7) & 3);
-        fire += !(result(SITE_FIRE,7) & 7);
+        face += !(result(SITE_FACE_CONTACT,7) & 7);
         act += result(SITE_AI_ACTION,7) % 5 == 0;
         decay += !(result(SITE_AI_DECAY,7) & 3);
         events += result(SITE_BOB_EVENT,7) % 6 == 0;
@@ -45,7 +45,7 @@ static void simulate(unsigned mode) {
         if (spawn) spawn = result(SITE_SPAWN_CD,spawn-1);
         contact += !legacy_skip_contact();
     }
-    assert(acid == 75 && fire == 37 && act == 60 && decay == 75);
+    assert(acid == 75 && face == 37 && act == 60 && decay == 75);
     assert(events == 50 && phase == 4800 && pulse == 100 && fast == 300);
     assert(animation == 300 && contact == 300 && !cd && !spawn);
 }
@@ -125,9 +125,36 @@ int main(void) {
     cpu.r[6]=0xffffffffu;
     assert(result(SITE_RELOAD_CAP,60)==60);
     cpu.r[6]=0;
+    for (LegacySite site=SITE_PATH_3D; site<=SITE_PURSUIT; site++) {
+        for (unsigned d=1; d<=8; d++) {
+            word(0xa86a4,d);
+            /* 5040 is divisible by 2*(d+1) for every legal step. */
+            assert(result(site,5040)*(d+1)==7560*d);
+            assert((int32_t)result(site,(uint32_t)-5040)*(int)(d+1)==-7560*(int)d);
+            assert(!result(site,0));
+        }
+    }
+    word(0xa86a4,1);
     assert(result(SITE_PISTOL,255)==255);
+    g_ram[0xa4612]=8;
+    g_ram[0xa4613]=4;
+    cpu.r[4]=0x100000;
+    cpu.r[21]=0x80120000;
+    half(0x120142,19);
+    assert(result(SITE_FACE_DAMAGE,409)==409);
     g_legacy_60=false;
     g_legacy_balance=true;
+    assert(result(SITE_PURSUIT,5040)==5040);
+    assert(result(SITE_FACE_DAMAGE,409)==342);
+    cpu.r[4]=0x100004;
+    assert(result(SITE_FACE_DAMAGE,409)==409);
+    cpu.r[4]=0x80100000;
+    half(0x120142,21);
+    assert(result(SITE_FACE_DAMAGE,409)==409);
+    half(0x120142,19);
+    g_ram[0xa4613]=5;
+    assert(result(SITE_FACE_DAMAGE,409)==409);
+    g_ram[0xa4612]=1;
     assert(result(SITE_NEAR_Q0,256)==256);
     assert(!legacy_skip_contact() && result(SITE_ACID,9)==9);
     assert(result(SITE_PISTOL,255)==256 && result(SITE_PISTOL,250)==250);

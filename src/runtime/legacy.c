@@ -52,6 +52,17 @@ static bool crossed(uint32_t now, uint32_t delta, uint32_t period) {
 
 static uint32_t balance_result(const CPU *c, LegacySite site, uint32_t original) {
     uint8_t level = mem_r8(rg(0x800A4612u));
+    if (site == SITE_FACE_DAMAGE) {
+        /* Direct contact in L08S04 can hit on both ascent and descent.
+         * On Normal this gives a full-health player ten hits instead of
+         * nine. Keep the guest's own difficulty scaling and hit timing. */
+        uint32_t src = c->r[21] & 0x1fffffffu;
+        uint32_t player = mem_r32(rg(0x800A49E8u)) & 0x1fffffffu;
+        if (level == 8 && mem_r8(rg(0x800A4613u)) == 4 &&
+            src >= 0x10000 && src <= 0x1ffe00 && mem_r16(src + 0x142) == 19 &&
+            (c->r[4] & 0x1fffffffu) == player && original == 409) return 342;
+        return original;
+    }
     if (site == SITE_PISTOL)
         return original == 255 ? 256 : original;
     if (site == SITE_PICKUP) {
@@ -121,7 +132,7 @@ uint32_t legacy_result(const CPU *c, LegacySite site, uint32_t original) {
     switch (site) {
     /* The consuming instructions test divisibility, not elapsed time. */
     case SITE_ACID: case SITE_AI_DECAY: return crossed(now, delta, 8) ? 0 : 1;
-    case SITE_FIRE: return crossed(now, delta, 16) ? 0 : 1;
+    case SITE_FACE_CONTACT: return crossed(now, delta, 16) ? 0 : 1;
     case SITE_AI_ACTION: return crossed(now, delta, 10) ? 0 : 1;
     case SITE_BOB_EVENT: return crossed(now, delta, 12) ? 0 : 1;
     case SITE_BARRIER: return now >> 1;
@@ -132,6 +143,14 @@ uint32_t legacy_result(const CPU *c, LegacySite site, uint32_t original) {
         return crossed(now, delta, n*2) ? 0 : 1;
     }
     case SITE_BOB_PHASE: return original - 16u + 8u*delta;
+    case SITE_PATH_3D: case SITE_PATH_XZ: case SITE_PURSUIT: {
+        /* Pursuit and the two scripted paths divide displacement by
+         * step, then take step + 1 strides (inclusive bound). Match three
+         * strides per two refreshes. Change only the signed stride copy,
+         * preserving the original stopping radius, turns and collision. */
+        int64_t distance = (int64_t)(int32_t)original * 3 * delta;
+        return (uint32_t)(distance / (2 * (delta + 1)));
+    }
     case SITE_ANIMATION:
         /* Carry the discarded half for odd speed * step, including
          * speed 1. r3 still holds the unshifted product in its high half. */

@@ -1,5 +1,12 @@
 # Alien Resurrection: Legacy Edition changelog
 
+## v0.1.0-dev — USA enemy movement
+
+- Corrected pursuit speed and two scripted movement loops in Legacy 60 FPS.
+- Matched the two-refresh leap integrator in free flight while keeping collision checks on every refresh.
+- Adjusted facehugger contact damage in level 8 section 4 for Legacy balance only.
+- Added private comparisons of joint poses, animation events, melee timing and jump trajectories.
+
 ## v0.1.0-dev — USA combat preview
 
 - Timed continuous flames and fuel at a nominal 30 Hz during Legacy 60 FPS gameplay.
