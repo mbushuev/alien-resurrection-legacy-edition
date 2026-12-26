@@ -1,0 +1,22 @@
+diff --git a/src/platform/main.c b/src/platform/main.c
+index 8e33962..1f77884 100644
+--- a/src/platform/main.c
++++ b/src/platform/main.c
+@@ -1579,10 +1579,13 @@ int main(int argc, char **argv) {
+         SDL_AudioSpec spec = {SDL_AUDIO_S16, 2, 44100};
+         g_audio = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK,
+                                             &spec, NULL, NULL);
+-        if (g_audio)
+-            SDL_ResumeAudioStreamDevice(g_audio);
+-        else
+-            LOGW("main", "no audio: %s", SDL_GetError());
++        /* Lab-only build. Never resume a device with audible output. */
++        if (!g_audio || !SDL_SetAudioStreamGain(g_audio, 0.0f) ||
++            SDL_GetAudioStreamGain(g_audio) != 0.0f)
++            fatal("silent stream unavailable: %s", SDL_GetError());
++        LOGI("test", "driver=%s stream gain=0", SDL_GetCurrentAudioDriver());
++        if (!SDL_ResumeAudioStreamDevice(g_audio))
++            fatal("cannot resume silent stream: %s",SDL_GetError());
+         /* a controller that was already connected sends no "added" event */
+         int n = 0;
+         SDL_JoystickID *pads = SDL_GetGamepads(&n);

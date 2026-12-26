@@ -15,6 +15,15 @@ def require(ok, message):
         raise RuntimeError(message)
 
 
+def drive_start(log, lba, command="06"):
+    for line in log.splitlines():
+        if line.startswith("[I drive]"):
+            frame, cmd, _, target, _ = line.split("] ")[1].split()
+            if cmd == command and int(target) == lba:
+                return int(frame)
+    raise RuntimeError(f"Missing drive command {command} at LBA {lba}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("exe", type=Path)
@@ -80,7 +89,7 @@ def main():
     def shots(prefix, frames):
         return [v for n in frames for v in ("--shot", f"{n}:{prefix}-{n}.png")]
 
-    boot = run("boot", "--show-fps", "--frames", "9700",
+    boot = run("boot", "--show-fps", "--trace-av", "--trace-cd", "--frames", "9700",
                *shots("boot", [300, 1200, 2400, 3500, 9400]), profile="boot")
     for marker in ("SLUS-00633", "4 tracks", "active module: SLUS_006.33",
                    "active module: ALIEN.BIN", "reached frame limit 9700",
@@ -89,12 +98,36 @@ def main():
                    "direct sticks 0, mouse look 0, skip intro 0"):
         require(marker in boot, "boot missing " + marker)
 
+    # Measure guest audio against video throughout the boot. The SPU
+    # publishes 32 stereo frames at a time, at 768 CPU cycles per sample.
+    trace = [list(map(int, line.split("] ")[1].split())) for line in boot.splitlines()
+             if line.startswith("[I av ")]
+    require(len(trace) == 9700 and all(frame == i and -1 <= frame * 566107 - mixed * 768 <= 32 * 768
+                                       and queued == -1 and dropped == 0
+                                       for i, (frame, _, mixed, queued, dropped) in enumerate(trace, 1)),
+            "audio sample clock drift, missing vblank or unexpected live output")
+    movie = drive_start(boot, 60685, "1B")
+    end = drive_start(boot, 58044)
+    require(abs(end - movie - 6673) <= 6, "film duration outside reference window")
+    # Skip transitions and count one-refresh intervals between display swaps.
+    changes = [f for f, flips, *_ in trace if movie + 60 < f < end - 120
+               and flips != trace[f - 2][1]]
+    singles = sum(b == a + 1 for a, b in zip(changes, changes[1:]))
+    record(f"Film refreshes {end - movie}, interior swaps {len(changes)}, single-refresh gaps {singles}")
+    require(3150 < len(changes) < 3300 and singles < 20, "unexpected film delivery cadence")
+
     # Wait through the BIOS card scan and the CD seeks before accepting New Game.
-    level = run("level", "--skip-intro", "--press", "850:cross:6",
+    level = run("level", "--trace-cd", "--skip-intro", "--press", "850:cross:6",
                 "--stick", "3100:120:128:0:128:128", "--dump-ram", "2950:room.raw",
                 "--show-fps", "--frames", "3600", *shots("level", [850, 1050, 2950, 3250, 3450]),
                 profile="level")
     require("reached frame limit 3600" in level, "incomplete level run")
+    # Sound bank transfers overlap a CD pause. Compare with the recorded
+    # NTSC reference allowing one refresh for the phase of each pair.
+    menu_gap = drive_start(boot, 33565) - drive_start(boot, 33560)
+    bank_gap = drive_start(level, 16283) - drive_start(level, 16145)
+    record(f"Menu read gap {menu_gap}, level sound bank gap {bank_gap} refreshes")
+    require(abs(menu_gap - 10) <= 1 and abs(bank_gap - 65) <= 1, "unexpected CD restart timing")
     ram = (work / "room.raw").read_bytes()
     player = struct.unpack_from("<I", ram, 0xA49E8)[0] & 0x1FFFFF
     record(f"USA invert Y {ram[0x96BCA]}, player pointer {player:#x}")

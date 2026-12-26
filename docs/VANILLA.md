@@ -23,10 +23,17 @@ to check the recorded series. Pass a new headless log as the first argument
 to compare a build against the same reference. The smoke margins are one second
 per measured interval and three FPS per summary statistic.
 
+The [film sync and first-room log](research/2026-12-26-av.md) includes the capture
+route, limitations and a second DuckStation run. Use the same input timings with
+`tools/validation/capture_level.py`. The current smoke test checks the mixed
+sample clock, film cadence, duration and two sound bank loading intervals.
+The packaged Windows build uses the default audio stream. The zero-gain patch
+is solely for local device tests.
+
 ## Validation still needed
 
-1. Compare active gameplay at matched inputs and verify additional demo and menu cycles. Distinguish vblank cadence from displayed frames. Check the original section-load transition, enemy leaps, lights and RNG on real gameplay.
-2. Measure ammo gained from each pickup, flashlight runtime, enemy damage across difficulties, and stick latency. Check original audio and video sync, speech and all CD tracks by playing the local disc.
+1. Extend the matched route past the first door and verify additional demo and menu cycles. Distinguish vblank cadence from displayed frames. Check the original section-load transition, enemy leaps, lights and RNG on real gameplay.
+2. Measure ammo gained from each pickup, flashlight runtime, enemy damage across difficulties, and stick latency. Verify speech and effects during movement, physical output latency and all CD tracks by playing the local disc.
 3. Finish every level. Exercise save, load and overwrite at real stations on disposable profiles, including imported saves. Check repeated boots and long sessions for stability.
 4. Repeat on supported Windows renderers, Linux, Steam Deck and macOS. Verify the European release separately, especially 50 Hz timing. The inherited HLE BIOS, simplified CPU timing, CD model and European NTSC override remain limitations.
 
