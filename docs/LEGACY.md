@@ -104,7 +104,9 @@ python -B tools/validation/check_motion.py build-local/rc/AlienResurrectionLE bu
 ```
 
 This runs nine walks and replays local snapshots for the pose, melee and
-leap checks. Three controlled warrior jumps start from stationary copies of
+leap checks. For each pair of different reference poses the extra update
+must differ from both endpoints. Held poses must remain still.
+Three controlled warrior jumps start from stationary copies of
 live actors. Use only your own fresh snapshots. Keep the RAM files and
 raw logs private. `--trace-actors` includes `--trace-game` and adds per-slot
 character type, HP, position, velocity, push, animation rate, animation

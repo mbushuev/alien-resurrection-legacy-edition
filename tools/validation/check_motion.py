@@ -106,13 +106,14 @@ def replay(args, case):
 
     if mode == "animate":
         base, fast = matching_events("event")
-        joints, matched = data("pose")[0]
+        joints, matched, moving, between = data("pose")[0]
+        require(0 < moving <= matched and between == moving, name+" intermediate poses")
         require(joints >= 2 and matched == fast[-1][0]//2 and base[-1][1] == 0, name+" poses")
-        return [name, kind, joints, matched, len(base), base[-1][0], fast[-1][0], "", "", "", ""]
+        return [name, kind, joints, matched, len(base), base[-1][0], fast[-1][0], "", "", "", "", moving, between]
     if mode == "attack":
         base, fast = matching_events("hit")
         require(base == fast == [(20, 5)], name+" melee timing")
-        return [name, kind, "", "", len(base), base[0][0], fast[0][0], "", "", "", ""]
+        return [name, kind, "", "", len(base), base[0][0], fast[0][0], "", "", "", "", "", ""]
 
     def arc(step):
         a = by_step("actor", step)
@@ -129,7 +130,7 @@ def replay(args, case):
     require(height > 75 and abs(height-height60) <= .25 and abs(top-top60) <= 1, name+" apex")
     require(abs(end-end60) <= 2 and abs(span-span60) <= max(5, span*.012), name+" landing")
     return [name, kind, "", "", "", end, end60, round(height, 3), round(height60, 3),
-            round(span, 3), round(span60, 3)]
+            round(span, 3), round(span60, 3), "", ""]
 
 
 def main():
@@ -153,7 +154,7 @@ def main():
     with (args.out / "motion.csv").open("x", newline="") as out:
         writer = csv.writer(out, lineterminator="\n")
         writer.writerow(["case", "type", "joints", "matched", "events", "ticks_30", "ticks_60",
-                         "height_30", "height_60", "travel_30", "travel_60"])
+                         "height_30", "height_60", "travel_30", "travel_60", "moving", "between"])
         for case in CASES:
             row = replay(args, case)
             writer.writerow(row)

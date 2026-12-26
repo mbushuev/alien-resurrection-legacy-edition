@@ -130,7 +130,7 @@ static int motion(const char *file, unsigned slot, const char *mode) {
     bool pounce=!strcmp(mode,"pounce");
     bool leap=pounce || !strcmp(mode,"leap"), attack=!strcmp(mode,"attack");
     uint16_t reference[61][41][3]={0};
-    unsigned compared=0, final=0;
+    unsigned compared=0, final=0, moving=0, between=0;
     CHECK(slot < 96);
     uint32_t obj=0x10d1d0 + 388*slot;
     for (unsigned step=2; step; --step) {
@@ -202,6 +202,24 @@ static int motion(const char *file, unsigned slot, const char *mode) {
             }
             /* 0x4ff00 interpolates three components at +0x290, stride
              * eight. Compare them directly without exporting model data. */
+            /* A repeated pose could still match every even tick. For
+             * each changing reference pair, check whether the extra
+             * pose differs from both endpoints. Exclude an early end. */
+            bool end=events && !mem_r16(anim+1000+(events-1)*2);
+            if (!leap && !attack && step==1 && (t & 1) && t<final && !end) {
+                bool changed=false, from_prev=false, from_next=false;
+                for (unsigned j=0; j<joints; j++)
+                    for (unsigned k=0; k<3; k++) {
+                        uint16_t value=mem_r16(anim+0x290+j*8+k*2);
+                        uint16_t prev=reference[t/2][j][k], next=reference[t/2+1][j][k];
+                        changed |= prev!=next;
+                        from_prev |= value!=prev;
+                        from_next |= value!=next;
+                    }
+                if (!changed) CHECK(!from_prev);
+                moving+=changed;
+                between+=changed && from_prev && from_next;
+            }
             if (!leap && !attack && !(t & 1)) {
                 if (step==2) final=t;
                 if (t<=final) {
@@ -225,10 +243,11 @@ static int motion(const char *file, unsigned slot, const char *mode) {
                 landed=true;
                 break;
             }
-            if (events && !mem_r16(anim+1000+(events-1)*2)) break;
+            if (end) break;
         }
         CHECK(!leap || landed);
-        if (step==1 && !leap && !attack) printf("pose %u %u\n",joints,compared);
+        if (step==1 && !leap && !attack)
+            printf("pose %u %u %u %u\n",joints,compared,moving,between);
     }
     return 0;
 }
