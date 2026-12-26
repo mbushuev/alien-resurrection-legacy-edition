@@ -24,6 +24,7 @@ typedef struct PgxpVtx {
     uint32_t raw;  /* the packed SXY value this entry describes */
     bool weapon, saturated;
     float view_pos[4]; /* camera XYZ and validity, zero for synthesized corners */
+    uint32_t grid_uv;   /* shared atlas bounds of a subdivided GT4, zero otherwise */
 } PgxpVtx;
 
 /* nearest depth at which a projection is used as a screen position; the

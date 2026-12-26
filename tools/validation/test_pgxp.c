@@ -29,11 +29,12 @@ static void test_grid(unsigned cells) {
         for (unsigned i = 0; i <= cells; i++) {
             uint32_t raw = (10+i*8) | ((20+j*8) << 16);
             write_sxy(0x1f800200u + (j*5+i)*(64/cells), raw);
+            write_sxy(0x1f800204u + (j*5+i)*(64/cells), (i*16) | ((j*16) << 16));
             if ((i == 0 || i == cells) && (j == 0 || j == cells)) {
                 unsigned k = (unsigned)(i != 0) + 2u*(unsigned)(j != 0);
                 float w = i ? 200.f : 100.f;
                 corners[k] = (PgxpVtx){(10.25f+i*8)*w, (20.5f+j*8)*w, w, raw,
-                                       false, false, {1,2,w,1}};
+                                       false, false, {1,2,w,1}, 0};
             }
         }
     }
@@ -52,6 +53,7 @@ static void test_grid(unsigned cells) {
     assert(fabsf(out.x/out.w - (10.25f + cells*4)) < .001f);
     assert(fabsf(out.y/out.w - (20.5f + cells*4)) < .001f);
     assert(!out.view_pos[3]);
+    assert(out.grid_uv == ((cells*16) << 16 | (cells*16) << 24));
     PgxpVtx neighbor;
     assert(pgxp_lookup(center-52+20, raw, &neighbor));
     assert(neighbor.x == out.x && neighbor.y == out.y && neighbor.w == out.w);
@@ -64,7 +66,7 @@ int main(void) {
     const uint32_t a = 0x0014000a, b = 0x0028001e;
     PgxpVtx p;
     g_pgxp = g_pgxp_cpu = g_pgxp_cache = true;
-    pgxp_project((PgxpVtx){1025, 2075, 100, a, false, false, {1,2,100,1}});
+    pgxp_project((PgxpVtx){1025, 2075, 100, a, false, false, {1,2,100,1}, 0});
     pgxp_mfc2(8, 14);
     pgxp_gte_push(6100, 8050, 200, b, false);
     PgxpWord pending = pgxp_load_word(op(0x12, 8) | (14 << 11), 0, NULL);

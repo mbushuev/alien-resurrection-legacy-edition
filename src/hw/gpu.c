@@ -208,6 +208,7 @@ static uint32_t ws_classify(const int32_t *xs, const int32_t *ys, int n, bool so
 static int poly_words(uint32_t cmd) {
     bool shaded = (cmd >> 4) & 1, quad = (cmd >> 3) & 1, tex = (cmd >> 2) & 1;
     int nv = quad ? 4 : 3;
+    uint32_t grid_uv[4] = {0};
     int per = 1 + (tex ? 1 : 0) + (shaded ? 1 : 0);
     return nv * per + (shaded ? 0 : 1);
 }
@@ -264,6 +265,7 @@ static void draw_polygon(const uint32_t *w) {
     bool shaded = (cmd >> 4) & 1, quad = (cmd >> 3) & 1, tex = (cmd >> 2) & 1;
     bool weapon = false;
     int nv = quad ? 4 : 3;
+    uint32_t grid_uv[4] = {0};
     GVtx v[4] = {0};
     uint16_t clut = 0, tpage = S.tpage;
     int i = 0;
@@ -281,6 +283,7 @@ static void draw_polygon(const uint32_t *w) {
                 weapon |= p.weapon;
                 memcpy(v[k].view_pos, p.view_pos, sizeof p.view_pos);
                 v[k].tracked = true;
+                grid_uv[k] = p.grid_uv;
                 v[k].hx = p.x + ox * p.w;
                 v[k].hy = p.y + oy * p.w;
                 v[k].hw = p.w;
@@ -334,8 +337,15 @@ static void draw_polygon(const uint32_t *w) {
             if (v[k].u > r) r = v[k].u;
             if (v[k].v > b) b = v[k].v;
         }
+        /* Share the parent texture and mip chain across internal edges.
+         * A stale or repacked UV must stay on the ordinary tile path. */
+        uint32_t parent = grid_uv[0];
+        bool shared = quad && shaded && parent && parent == grid_uv[1] &&
+                      parent == grid_uv[2] && parent == grid_uv[3] &&
+                      l >= (parent & 255) && t >= ((parent >> 8) & 255) &&
+                      r <= ((parent >> 16) & 255) && b <= (parent >> 24);
         for (int k = 0; k < nv; k++)
-            v[k].uv_rect = l | t << 8 | r << 16 | b << 24;
+            v[k].uv_rect = shared ? parent : (l | t << 8 | r << 16 | b << 24);
     }
     if (weapon)
         flags |= PRIM_WEAPON;

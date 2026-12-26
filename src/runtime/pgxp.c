@@ -105,7 +105,7 @@ bool pgxp_cached(uint32_t raw, PgxpVtx *out) {
 }
 
 void pgxp_gte_push(float x, float y, float w, uint32_t raw, bool saturated) {
-    pgxp_project((PgxpVtx){x, y, w, raw, g_camera.drawing_weapon, saturated, {0}});
+    pgxp_project((PgxpVtx){x, y, w, raw, g_camera.drawing_weapon, saturated, {0}, 0});
 }
 
 void pgxp_project(PgxpVtx v) {
@@ -201,7 +201,7 @@ static bool unpack(PgxpWord word, uint32_t raw, PgxpVtx *out) {
         if (!g_pgxp_cpu || a->w < PGXP_NEAR || b->w < PGXP_NEAR)
             return false;
         float z = 0.5f * (a->w + b->w);
-        *out = (PgxpVtx){x / a->w * z, y / b->w * z, z, raw, a->weapon || b->weapon, a->saturated || b->saturated, {0}};
+        *out = (PgxpVtx){x / a->w * z, y / b->w * z, z, raw, a->weapon || b->weapon, a->saturated || b->saturated, {0}, 0};
     }
     return true;
 }
@@ -218,11 +218,20 @@ bool pgxp_lookup(uint32_t addr, uint32_t word, PgxpVtx *out) {
 void pgxp_gt4_grid(uint32_t packet, unsigned cells, const PgxpVtx corners[4]) {
     if (!g_pgxp_cpu || !g_pgxp || (cells != 2 && cells != 4))
         return;
+    uint32_t l = 255, t = 255, r = 0, btm = 0;
     for (unsigned k = 0; k < 4; k++) {
         uint32_t offset = (k & 1)*64 + (k >> 1)*320;
         if (!(corners[k].w >= PGXP_NEAR) ||
             corners[k].raw != mem_r32(0x1f800200u + offset))
             return;
+        /* The guest expands U and V to consecutive halfwords. All
+         * sub-quads must sample a single contiguous source region. */
+        uint32_t uv = mem_r32(0x1f800204u + offset);
+        unsigned u = uv & 255, v = (uv >> 16) & 255;
+        if (u < l) l = u;
+        if (u > r) r = u;
+        if (v < t) t = v;
+        if (v > btm) btm = v;
     }
     PgxpWord grid[5][5];
     uint32_t raw[5][5];
@@ -250,6 +259,7 @@ void pgxp_gt4_grid(uint32_t packet, unsigned cells, const PgxpVtx corners[4]) {
             v.raw = raw[j][i];
             if ((i == 0 || i == cells) && (j == 0 || j == cells))
                 v = corners[(i == cells) + 2*(j == cells)];
+            v.grid_uv = l | t << 8 | r << 16 | btm << 24;
             grid[j][i] = tag(v);
         }
     }
@@ -363,7 +373,7 @@ void pgxp_alu(uint32_t w, uint32_t a, uint32_t b, uint32_t result) {
                     float factor = (float)(1u << n);
                     d = right ? (d + (float)(integer & mask)) / factor : d * factor;
                     float coord = ((float)(int16_t)(result >> (8*to)) + d) * p->w;
-                    PgxpWord scaled = tag((PgxpVtx){coord, coord, p->w, result, p->weapon, false, {0}});
+                    PgxpWord scaled = tag((PgxpVtx){coord, coord, p->w, result, p->weapon, false, {0}, 0});
                     out.byte[to] = scaled.byte[to];
                     out.byte[to+1] = scaled.byte[to+1];
                 }
@@ -397,7 +407,7 @@ void pgxp_alu(uint32_t w, uint32_t a, uint32_t b, uint32_t result) {
                 float da = p ? hx/p->w - (float)(int16_t)(a >> (8*i)) : 0;
                 float db = q ? hy/q->w - (float)(int16_t)(b >> (8*i)) : 0;
                 float v = ((float)(int16_t)(result >> (8*i)) + da + (sub ? -db : db)) * z;
-                PgxpWord t = tag((PgxpVtx){v, v, z, result, (p && p->weapon) || (q && q->weapon), false, {0}});
+                PgxpWord t = tag((PgxpVtx){v, v, z, result, (p && p->weapon) || (q && q->weapon), false, {0}, 0});
                 out.byte[i] = t.byte[i];
                 out.byte[i+1] = t.byte[i+1];
             }

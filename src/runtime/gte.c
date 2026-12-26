@@ -229,7 +229,7 @@ static void rtp(CPU *c, int v, int sf, int lm, int last) {
             camera_observe(C, true);
         pgxp_project((PgxpVtx){(float)hx, (float)hy, (float)zf, D[SXY2],
             g_camera.drawing_weapon, q == 0x1FFFF,
-            {(float)x / 4096.0f, (float)y / 4096.0f, (float)z / 4096.0f, 1}});
+            {(float)x / 4096.0f, (float)y / 4096.0f, (float)z / 4096.0f, 1}, 0});
     }
     if (last) {
         /* depth cue factor IR0 = DQB + DQA * H / SZ. In game the scene is lit
