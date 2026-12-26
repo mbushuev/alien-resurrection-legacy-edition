@@ -66,3 +66,15 @@ void pgxp_lwc2(int rd, uint32_t addr);
 void pgxp_lw(int rt, uint32_t addr);
 void pgxp_sw(uint32_t addr, int rt);
 void pgxp_mov(int rd, int rs);
+
+/* Diagnostic counters are guest refresh based. NCLIP writes a signed area,
+ * the caller chooses whether to discard the face. */
+extern bool g_trace_pgxp;
+typedef struct {
+    unsigned precise[4], span, nclip, nonpositive, corrected, clipped, recovered;
+} PgxpStats;
+extern PgxpStats g_pgxp_stats;
+void pgxp_trace_frame(void);
+void pgxp_trace_write(uint32_t addr, uint32_t pc, uint32_t instruction);
+void pgxp_trace_miss(uint32_t addr);
+void pgxp_trace_op(uint32_t pc, uint32_t op, int rs, int rt, uint32_t a, uint32_t b);

@@ -12,6 +12,7 @@
  */
 #include "psx.h"
 #include "savestate.h"
+#include "pgxp.h"
 
 /* When true, jal/jalr targets that have recompiled code are executed
  * natively; when false everything is interpreted (verification). */
@@ -218,6 +219,13 @@ void interp_run(CPU *c, uint32_t pc, uint32_t stop_ra) {
         default: hle_invalid(c, pc, w);
         }
 
+        if (g_trace_pgxp && g_pgxp) {
+            if ((op >= 0x28 && op <= 0x2B) || op == 0x2E || op == 0x3A)
+                pgxp_trace_write(RS + simm, pc, w);
+            if (wr_reg && (op == 0 || (op >= 8 && op <= 14)) &&
+                wr_val != RS && wr_val != RT)
+                pgxp_trace_op(pc, w, (int)rs, op == 0 ? (int)rt : 0, RS, RT);
+        }
         /* retire the previous load (unless this instruction overwrote it) */
         if (cur_load.reg && cur_load.reg != (int)wr_reg)
             c->r[cur_load.reg] = cur_load.val;

@@ -286,7 +286,8 @@ static void draw_polygon(const uint32_t *w) {
                     v[k].fy = sy + oy;
                     v[k].fz = p.w;
                 }
-            }
+            } else if (g_trace_pgxp)
+                pgxp_trace_miss(g_fifo_addr[i]);
         }
         unpack_xy(w[i++], &v[k]);
         if (tex) {
@@ -819,6 +820,8 @@ void gpu_vblank(void) {
     else
         D.field = false;
     g_gpu_frame_counter++;
+    if (g_trace_pgxp)
+        pgxp_trace_frame();
     if (g_gpu_backend->end_frame)
         g_gpu_backend->end_frame();
 }

@@ -652,11 +652,15 @@ static void hw_triangle(const GpuState *s, const GVtx v[3], uint32_t flags,
      * vertices behind the camera. Triangles whose vertices are all tracked
      * projections (PGXP) are exact and are drawn whole (clipped at the near
      * plane), with the GPU clipping them to the screen. */
+    if (g_trace_pgxp)
+        g_pgxp_stats.precise[v[0].precise + v[1].precise + v[2].precise]++;
     bool all_precise = v[0].precise && v[1].precise && v[2].precise;
     bool all_tracked = v[0].tracked && v[1].tracked && v[2].tracked;
     for (int i = 0; i < 3 && !all_tracked; i++) {
         int j = (i + 1) % 3;
         if (abs(v[i].x - v[j].x) >= lim || abs(v[i].y - v[j].y) >= 512) {
+            if (g_trace_pgxp)
+                g_pgxp_stats.span++;
             static unsigned long n;
             if (abs(v[i].x - v[j].x) < 1024 && abs(v[i].y - v[j].y) < 512 && (++n & 63) == 1)
                 LOGD("render", "rejected widened near-camera triangle (span %d, total %lu)",
@@ -677,6 +681,8 @@ static void hw_triangle(const GpuState *s, const GVtx v[3], uint32_t flags,
     uint32_t info0 = make_info0(tpage, flags, s);
     uint32_t tw = texwin(s);
     if (all_tracked && !all_precise) {
+        if (g_trace_pgxp)
+            g_pgxp_stats.clipped++;
         hw_triangle_clipped(s, v, flags, clut, tpage, info0, tw);
         return;
     }

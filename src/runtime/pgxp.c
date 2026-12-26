@@ -1,4 +1,5 @@
 #include "pgxp.h"
+#include <stdlib.h>
 
 #include "psx.h"
 
@@ -137,4 +138,65 @@ void pgxp_sw(uint32_t addr, int rt) {
 void pgxp_mov(int rd, int rs) {
     if (rd != 0)
         g_gpr[rd] = g_gpr[rs];
+}
+
+bool g_trace_pgxp;
+PgxpStats g_pgxp_stats;
+typedef struct { uint32_t pc, op; } Writer;
+static Writer *packet_writers;
+typedef struct { Writer writer; unsigned count; const char *why; } Site;
+static Site sites[1024];
+
+static void note_site(const char *why, Writer writer) {
+    if (!writer.pc)
+        return;
+    unsigned h = (writer.pc >> 2) % 1024;
+    for (unsigned k = 0; k < 1024; k++) {
+        Site *s = &sites[(h + k) % 1024];
+        if (!s->count || (s->writer.pc == writer.pc && s->why == why)) {
+            s->writer = writer;
+            s->why = why;
+            s->count++;
+            return;
+        }
+    }
+}
+
+void pgxp_trace_write(uint32_t addr, uint32_t pc, uint32_t instruction) {
+    if ((addr & 0x1FFFFFFFu) >= 0x800000)
+        return;
+    if (!packet_writers) {
+        packet_writers = calloc(0x80000, sizeof(Writer));
+        if (!packet_writers)
+            fatal("PGXP diagnostic storage");
+    }
+    packet_writers[(addr & 0x1FFFFF) >> 2] = (Writer){pc, instruction};
+}
+
+void pgxp_trace_miss(uint32_t addr) {
+    if (packet_writers && addr && (addr & 0x1FFFFFFFu) < 0x800000)
+        note_site("packet", packet_writers[(addr & 0x1FFFFF) >> 2]);
+}
+
+void pgxp_trace_op(uint32_t pc, uint32_t op, int rs, int rt, uint32_t a, uint32_t b) {
+    if ((rs && g_gpr[rs].w && g_gpr[rs].raw == a) ||
+        (rt && g_gpr[rt].w && g_gpr[rt].raw == b))
+        note_site("alu", (Writer){pc, op});
+}
+
+void pgxp_trace_frame(void) {
+    PgxpStats *s = &g_pgxp_stats;
+    unsigned frame = (unsigned)g_gpu_frame_counter;
+    LOGI("pgxp", "%u %u %u %u %u %u %u %u %u %u %u", frame, s->precise[3],
+         s->precise[2], s->precise[1], s->precise[0], s->span, s->nclip, s->nonpositive,
+         s->corrected, s->clipped, s->recovered);
+    memset(s, 0, sizeof *s);
+    for (unsigned i = 0; i < 1024; i++) {
+        Site *p = &sites[i];
+        if (p->count) {
+            LOGI("site", "%u %s %08X %08X %u", frame, p->why, p->writer.pc,
+                 p->writer.op, p->count);
+            p->count = 0;
+        }
+    }
 }

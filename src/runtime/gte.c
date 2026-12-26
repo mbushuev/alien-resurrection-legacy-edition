@@ -381,7 +381,13 @@ void gte_command(CPU *c, uint32_t cmd) {
         int64_t n = x0 * y1 + x1 * y2 + x2 * y0 - x0 * y2 - x1 * y0 - x2 * y1;
         if (g_pgxp) {
             const uint32_t sxy[3] = {D[SXY0], D[SXY1], D[SXY2]};
+            int64_t hardware = n;
             n = pgxp_nclip(n, sxy);
+            if (g_trace_pgxp) {
+                g_pgxp_stats.nclip++;
+                g_pgxp_stats.nonpositive += n <= 0;
+                g_pgxp_stats.corrected += n != hardware;
+            }
         }
         set_mac0(c, n);
         break;

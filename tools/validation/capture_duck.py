@@ -66,10 +66,18 @@ def capture(exe, cue):
 
     try:
         time.sleep(3)
-        hwnd = window(proc.pid)
+        # A cold Vulkan pipeline cache can delay window creation.
+        while True:
+            try:
+                hwnd = window(proc.pid)
+                break
+            except RuntimeError:
+                if proc.poll() is not None or time.monotonic() - start > 20:
+                    raise
+                time.sleep(.1)
         tap("F7")
         with (exe.parent / "duckstation.log").open(encoding="utf-8", errors="replace") as log:
-            while time.monotonic() - start < 180 and proc.poll() is None:
+            while time.monotonic() - start < 260 and proc.poll() is None:
                 line = log.readline()
                 if "D/CDROM: Play " in line:
                     break
@@ -101,6 +109,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("portable", type=Path, help="unused disposable DuckStation runtime with BIOS")
     parser.add_argument("cue", type=Path)
+    parser.add_argument("--gpu", action="store_true", help="Vulkan 4x with PGXP CPU mode")
     args = parser.parse_args()
     root = args.portable.resolve(strict=True)
     cue = args.cue.resolve(strict=True)
@@ -111,6 +120,14 @@ def main():
                                               "duckstation.log", "gamesettings", "playtime.dat"))):
         parser.error("Use a fresh portable runtime with no user profile, data or settings")
     config = Path(__file__).with_name("duck_capture.ini").read_bytes()
+    if args.gpu:
+        config = (config.replace(b"Renderer = Software", b"Renderer = Vulkan")
+                  .replace(b"ResolutionScale = 1", b"ResolutionScale = 4")
+                  .replace(b"PGXPEnable = false", b"PGXPEnable = true\nPGXPCPU = true\n"
+                           b"PGXPCulling = true\nPGXPTextureCorrection = true")
+                  .replace(b"VideoWidth = 640", b"VideoWidth = 1280")
+                  .replace(b"VideoHeight = 480", b"VideoHeight = 960")
+                  .replace(b"VideoBitrate = 6000", b"VideoBitrate = 16000"))
     with (root / "settings.ini").open("xb") as out:
         out.write(config)
     capture(exe, cue)

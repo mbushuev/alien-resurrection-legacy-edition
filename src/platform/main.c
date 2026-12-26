@@ -1155,6 +1155,7 @@ static void parse_args(int argc, char **argv) {
                    "  --renderer sw   software renderer\n"
                    "  --sharp         nearest-neighbour scaling to the window\n"
                    "  --no-vsync      present immediately (may tear, lowest latency)\n"
+                   "  --trace-pgxp   report GPU precision coverage and CPU provenance per refresh\n"
                    "  --trace-av      log refresh, flips, mixed, queued and dropped audio frames\n"
                    "  --trace-cd      log drive commands with guest vblank numbers\n"
                    "  --show-fps      show the game's frame rate in the window title\n"
@@ -1330,6 +1331,8 @@ static void parse_args(int argc, char **argv) {
                 exit(1);
             }
             i++;
+        } else if (!strcmp(a, "--trace-pgxp")) {
+            g_trace_pgxp = true;
         } else if (!strcmp(a, "--trace-av")) {
             opt.trace_av = true;
         } else if (!strcmp(a, "--trace-cd")) {
