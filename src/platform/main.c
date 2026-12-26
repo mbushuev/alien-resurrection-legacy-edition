@@ -743,13 +743,17 @@ static void script_tick(void) {
     switch (t->kind) {
     case TOK_KEY:
         if (k <= 1) {
-            SDL_Event e = {0};
+            /* SDL_Event is a union. Clear the full keyboard payload, including
+             * the repeat and modifier fields used by the overlay. */
+            SDL_Event e;
+            SDL_zero(e);
             e.type = k == 0 ? SDL_EVENT_KEY_DOWN : SDL_EVENT_KEY_UP;
             e.key.windowID = SDL_GetWindowID(g_win);
             e.key.scancode = (SDL_Scancode)t->code;
             e.key.key = SDL_GetKeyFromScancode(e.key.scancode, SDL_KMOD_NONE, false);
             e.key.down = k == 0;
-            SDL_PushEvent(&e);
+            if (!SDL_PushEvent(&e))
+                LOGW("script", "key event rejected at frame %ld: %s", g_frame, SDL_GetError());
         }
         next = k >= 3;
         break;

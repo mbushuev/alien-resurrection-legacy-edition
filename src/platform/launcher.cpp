@@ -1522,13 +1522,15 @@ void run_script() {
     int t = L.script_tick++ % 4;
     if (t != 0 && t != 1)
         return;
-    SDL_Event e = {};
+    SDL_Event e;
+    SDL_zero(e);
     e.type = t == 0 ? SDL_EVENT_KEY_DOWN : SDL_EVENT_KEY_UP;
     e.key.windowID = SDL_GetWindowID(L.win);
     e.key.scancode = L.script[L.script_pos];
     e.key.key = SDL_GetKeyFromScancode(e.key.scancode, SDL_KMOD_NONE, false);
     e.key.down = t == 0;
-    SDL_PushEvent(&e);
+    if (!SDL_PushEvent(&e))
+        SDL_Log("launcher: key event rejected: %s", SDL_GetError());
     if (t == 1)
         L.script_pos++;
 }
