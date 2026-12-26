@@ -97,6 +97,11 @@ static void cpu_budget_frame_done(int64_t cycles) {
     uint32_t needed = g_peak_work + g_peak_work / 4;
     if (needed > PSX_NTSC_FRAME_CYCLES * 16 / g_base_scale)
         wanted = PSX_NTSC_FRAME_CYCLES * 16 / needed;
+    /* Interpreted gameplay can hit the refresh boundary on the first
+     * expensive effect, before the peak estimator sees it. Reserve 8/7
+     * of the usual 60 Hz budget. The host limit below still wins. */
+    if (g_legacy_active && g_legacy_60 && g_interp_only && wanted > 7)
+        wanted = 7;
     if (wanted < g_fastest_scale)
         wanted = g_fastest_scale;
     if (wanted < g_cycle_scale) {

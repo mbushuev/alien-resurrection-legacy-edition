@@ -1,6 +1,7 @@
 """Private SLUS-00633 combat fixtures. All test inputs are local to the child process."""
 import argparse
 import csv
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import struct
 import subprocess
@@ -14,6 +15,24 @@ HOLD = ["--press", "2220:r1:632", "--press", "2900:r2:6"]
 def require(condition, name):
     if not condition:
         raise ValueError(name)
+
+
+def check_clocks(name, av, frames):
+    # The cumulative host mixer counter does not rewind on a state load.
+    # Require the full replay to agree before removing its constant offset.
+    if name.endswith("-state"):
+        first, replay = av[2340:2460], av[2460:2580]
+        require(len(first) == len(replay) == 120, name+" missing replay")
+        offset = replay[0][2] - first[0][2]
+        require(offset > 0 and all(x[:2] == y[:2] and y[2]-x[2] == offset and not y[4]
+                                   for x, y in zip(first, replay)), name+" AV replay")
+        av = av[:2460] + [(f, flips, mix-offset, queue, lost)
+                          for f, flips, mix, queue, lost in av[2580:]]
+    require([r[0] for r in av] == list(range(1, frames+1)), name+" AV frames")
+    # At equal event deadlines VBlank is dispatched before the SPU.
+    # The trace can then see a full 32-sample batch pending.
+    require(all(0 <= f*566107-mix*768 <= 32*768 and not lost
+                for f, _, mix, _, lost in av), name+" mixer timing")
 
 
 def run(args, name, frames, options):
@@ -30,8 +49,12 @@ def run(args, name, frames, options):
     def rows(tag):
         return [tuple(map(int, x.split("] ")[1].split())) for x in lines if x.startswith("[I "+tag+" ")]
 
+    check_clocks(name, rows("av"), frames)
     game = rows("game")
     require(any(r[0] == 2210 and r[6:8] == (7, 8) and r[9] == 4096 for r in game), name+" start")
+    if name.startswith("weapon") and not name.endswith("-stock"):
+        require(all(4 <= r[1] <= 8 and r[3] == 1 for r in game if 2210 <= r[0] <= 3300),
+                name+" unexpected update step")
     arms = [r for r in rows("arms") if r[0] >= 2210]
     require(arms and arms[-1][0] == frames, name+" inventory")
     return arms
@@ -111,6 +134,8 @@ def main():
     parser.add_argument("cue", type=Path)
     parser.add_argument("out", type=Path, help="new private directory for logs, state and RAM snapshots")
     parser.add_argument("--stock", action="store_true", help="also measure original-rate weapon controls")
+    parser.add_argument("--jobs", type=int, choices=range(1, 5), default=1,
+                        help="independent headless processes, use one for throughput measurements")
     args = parser.parse_args()
     args.exe = args.exe.resolve(strict=True)
     args.cue = args.cue.resolve(strict=True)
@@ -118,16 +143,15 @@ def main():
     cases = [(i, "legacy") for i in range(8)] + [(3, "release"), (3, "state")]
     if args.stock:
         cases += [(i, "stock") for i in range(8)]
-    with (args.out / "combat.csv").open("x", newline="") as out:
+    with ThreadPoolExecutor(max_workers=args.jobs) as pool, (args.out / "combat.csv").open("x", newline="") as out:
         writer = csv.writer(out)
         writer.writerow(["case", "debits", "first", "last", "reloads", "first_reload", "clip", "reserve"])
-        for slot, kind in cases:
-            row = weapon(args, slot, kind)
+        for row in pool.map(lambda case: weapon(args, *case), cases):
             writer.writerow(row)
             out.flush()
             print(*row, flush=True)
-    for mode in ("stock", "balance", "last"):
-        wave(args, mode)
+        for future in [pool.submit(wave, args, mode) for mode in ("stock", "balance", "last")]:
+            future.result()
 
 
 if __name__ == "__main__":

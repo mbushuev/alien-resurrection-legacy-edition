@@ -55,8 +55,9 @@ def capture(args, name, flags):
     run = game[2910][11]-game[2830][11]
     # The SPU hands off batches of 32 frames (spu.c). Bound the error
     # at every VBlank, including both ends of the movement window.
+    # When both deadlines match, VBlank runs before the pending SPU batch.
     lag = [f*566107/768 - a[2] for f, a in av.items()]
-    if min(lag) < 0 or max(lag) >= 32:
+    if min(lag) < 0 or max(lag) > 32:
         raise ValueError(f"{name} SPU clock outside a batch: {min(lag)}..{max(lag)}")
     return dict(mode=name, wall_s=round(seconds, 3), play=play, read_n=door,
                 door_s=round((door-play)/HZ, 6), boost_at=change,

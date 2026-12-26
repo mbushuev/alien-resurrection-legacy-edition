@@ -77,6 +77,30 @@ static int inventory(void) {
     return 0;
 }
 
+/* USA rotating beacon mode 6 advances by 32 on each visit. Verify the
+ * actual guest angle and the caller's step after the native hook. */
+static int beacon(void) {
+    const uint32_t obj=0x150000, tpl=0x151000, state=0x152000, light=0x153000;
+    mem_w32(obj+124,tpl);
+    mem_w32(obj+100,state);
+    mem_w32(state+20,light);
+    mem_w16(tpl+46,6);
+    for (unsigned mode=0; mode<3; mode++) {
+        unsigned step=mode==0 ? 2 : 1;
+        mem_w32(0xa48c4,mode==2);
+        mem_w16(obj+62,0);
+        mem_w32(0xa86a4,step);
+        for (unsigned t=step; t<=120; t+=step) {
+            mem_w32(0xa86a8,t);
+            invoke(0x80fe4,obj,0);
+            CHECK(mem_r32(0xa86a4)==step);
+            CHECK(mem_r16(obj+62)==32*(mode==2 ? t : t/2));
+        }
+    }
+    mem_w32(0xa48c4,0);
+    return 0;
+}
+
 static int saturated_wave(void) {
     const uint32_t pool=0x10d1d0, obj=pool+3*388, tpl=0x180000;
     mem_w8(0xa4613,8);
@@ -155,10 +179,11 @@ int legacy_guest_test(int argc, char **argv) {
     mem_w32(0xa86a4,1);
     invoke(0x1c5b4,PLAYER,512);
     CHECK((int16_t)mem_r16(PLAYER+0x15a)==-4607);
+    CHECK(!beacon());
     CHECK(!saturated_wave());
     CHECK(!speech_irq());
     CHECK(cpu.r[29]==0x801fff00u);
-    printf("%s: all site words, inventory, full pool, speech IRQ and breath passed\n",
+    printf("%s: all site words, inventory, beacon, full pool, speech IRQ and breath passed\n",
            g_interp_only ? "interpreter" : "recompiled");
     return 0;
 }
