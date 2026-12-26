@@ -139,7 +139,10 @@ static void dma_run(int ch) {
             spu_dma_write(addr, words);
         else
             spu_dma_read(addr, words);
-        cost += words * 4;
+        /* The guest waits on DMA4 before reusing a sound bank. Include
+         * SPU transfer time in the completion IRQ, overlapping CD pause.
+         * The elapsed time for a 69872-word transfer was about 132 ms. */
+        cost += (int64_t)words * 64;
         if (sync == 1)
             d->madr = (addr + words * 4) & 0x1FFFFC;
         break;
@@ -157,7 +160,10 @@ static void dma_run(int ch) {
         break;
     case CH_MDEC_OUT:
         mdec_dma_out(addr, words);
-        cost += words * 2;
+        /* MDEC delivers decoded slices to DMA1. A memory copy alone
+         * makes the film outrun XA audio. Model output availability,
+         * without stalling the CPU for asynchronous transfers. */
+        cost += mdec_output_cycles(words);
         if (sync == 1)
             d->madr = (addr + words * 4) & 0x1FFFFC;
         break;

@@ -321,6 +321,17 @@ void mdec_dma_in(uint32_t addr, uint32_t words) {
         feed_word(mem_r32(addr + i * 4));
 }
 
+/* An effective 448 CPU clocks per decoded 8x8 block, estimated from
+ * STR playback. Color macroblocks contain four luma and two chroma
+ * blocks. At 24 bpp this gives 6 * 448 / 192 = 14 clocks per word.
+ * The decoder still produces its pixels synchronously in decode_all. */
+int64_t mdec_output_cycles(uint32_t words) {
+    static const int words_per_unit[4] = {8, 16, 192, 128};
+    unsigned depth = (M.cmd >> 27) & 3;
+    int blocks = depth >= 2 ? 6 : 1;
+    return (int64_t)words * 448 * blocks / words_per_unit[depth];
+}
+
 void mdec_dma_out(uint32_t addr, uint32_t words) {
     for (uint32_t i = 0; i < words; i++) {
         uint32_t w = 0;

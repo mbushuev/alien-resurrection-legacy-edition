@@ -415,6 +415,16 @@ static void read_tick(int64_t now, int64_t late) {
 
 static void start_read(bool play) {
     int64_t delay = position_delay(cd.setloc_pending ? cd.setloc_lba : cd.lba);
+    /* A large SPU transfer can outlast Pause. If the next sequential
+     * request misses its sector while the disc is still turning, wait
+     * for the next pass. The delay must stay bounded to one revolution. */
+    if (!play && (cd.mode & 0x80) && cd.setloc_pending && cd.setloc_lba == cd.lba &&
+        g_timing.drive_ready > 0 && now_cycles() > g_timing.drive_ready) {
+        int64_t idle = now_cycles() - g_timing.drive_ready;
+        int64_t turn = pause_time(cd.lba) + 3 * sector_period();
+        if (idle > delay)
+            delay = turn - (idle - delay) % turn;
+    }
     /* Returning to the selected sector at 1x can take a full turn. */
     if (play && !(cd.mode & 0x80) && cd.setloc_pending && cd.lba == cd.setloc_lba) {
         int64_t rotation = ms(80 + (int)(cd.lba / 1050));
@@ -511,6 +521,8 @@ static void exec_command(uint8_t cmd) {
         int64_t delay = cd.reading ? pause_time(cd.lba) : ACK_DELAY;
         if (cd.playing)
             delay = ms(70 + (int)(cd.lba / 1050));
+        if (cd.reading)
+            g_timing.drive_ready = now_cycles() + delay;
         r[0] = cd.stat;
         push_irq(3, r, 1, ACK_DELAY, false);
         stop_reading();

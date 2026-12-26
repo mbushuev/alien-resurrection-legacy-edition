@@ -71,6 +71,7 @@ static struct {
     float aspect;
     bool no_vsync;
     bool show_fps;
+    bool trace_av;
     bool no_pgxp;
     const char *save_dir;
     const char *import_card;
@@ -407,6 +408,8 @@ static void poll_input(void) {
 
 static FILE *g_wav;
 static uint32_t g_wav_frames;
+/* Monotonic stream counters for a continuous run, independent of quick loads. */
+static uint64_t g_mixed_frames, g_dropped_frames;
 
 static void wav_header(FILE *f, uint32_t frames) {
     uint32_t data = frames * 4;
@@ -430,6 +433,8 @@ static void wav_close(void) {
 }
 
 void platform_audio_push(const int16_t *stereo, int frames) {
+    if (opt.trace_av)
+        g_mixed_frames += (unsigned)frames;
     if (g_wav) {
         fwrite(stereo, 4, (size_t)frames, g_wav);
         g_wav_frames += (uint32_t)frames;
@@ -437,9 +442,11 @@ void platform_audio_push(const int16_t *stereo, int frames) {
     if (!g_audio || g_turbo)
         return;
     /* keep latency bounded: drop if more than ~150 ms queued */
-    if (SDL_GetAudioStreamQueued(g_audio) > 44100 * 4 * 15 / 100)
-        return;
-    SDL_PutAudioStreamData(g_audio, stereo, frames * 4);
+    if (SDL_GetAudioStreamQueued(g_audio) > 44100 * 4 * 15 / 100 ||
+        !SDL_PutAudioStreamData(g_audio, stereo, frames * 4)) {
+        if (opt.trace_av)
+            g_dropped_frames += (unsigned)frames;
+    }
 }
 
 /* Keep the audio queue near a target latency by nudging the playback rate.
@@ -923,6 +930,12 @@ void platform_vblank(void) {
     g_frame++;
     if (opt.show_fps)
         fps_tick();
+    if (opt.trace_av) {
+        int bytes = g_audio ? SDL_GetAudioStreamQueued(g_audio) : -1;
+        LOGI("av", "%ld %llu %llu %d %llu", g_frame,
+             (unsigned long long)g_gpu_flip_counter, (unsigned long long)g_mixed_frames,
+             bytes < 0 ? -1 : bytes / 4, (unsigned long long)g_dropped_frames);
+    }
     for (int i = 0; i < opt.nshots; i++)
         if (opt.shots[i].frame == g_frame)
             write_shot(opt.shots[i].path, opt.shots[i].vram);
@@ -1124,6 +1137,7 @@ static void parse_args(int argc, char **argv) {
                    "  --renderer sw   software renderer\n"
                    "  --sharp         nearest-neighbour scaling to the window\n"
                    "  --no-vsync      present immediately (may tear, lowest latency)\n"
+                   "  --trace-av      log refresh, flips, mixed, queued and dropped audio frames\n"
                    "  --trace-cd      log drive commands with guest vblank numbers\n"
                    "  --show-fps      show the game's frame rate in the window title\n"
                    "  --pgxp, --hd-textures, --extra-ammo, --automap, --infinite-flashlight\n"
@@ -1298,6 +1312,8 @@ static void parse_args(int argc, char **argv) {
                 exit(1);
             }
             i++;
+        } else if (!strcmp(a, "--trace-av")) {
+            opt.trace_av = true;
         } else if (!strcmp(a, "--trace-cd")) {
             g_trace_cd = true;
         } else if (!strcmp(a, "--show-fps")) {

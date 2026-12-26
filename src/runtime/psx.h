@@ -228,6 +228,7 @@ uint32_t mdec_read(uint32_t addr);
 void mdec_write(uint32_t addr, uint32_t v);
 void mdec_dma_in(uint32_t addr, uint32_t words);
 void mdec_dma_out(uint32_t addr, uint32_t words);
+int64_t mdec_output_cycles(uint32_t words);
 
 /* ---- SIO0 (pads / memory cards) ---- */
 void sio_init(void);
