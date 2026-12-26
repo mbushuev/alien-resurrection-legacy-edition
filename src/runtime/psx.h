@@ -63,6 +63,10 @@ typedef struct Module {
 } Module;
 const Module *module_find_by_exe(const char *name);
 void module_activate(const Module *m);
+void overrides_refresh(void);
+bool native_enabled(uint32_t usa_addr);
+void camera_set_fov(int degrees);
+extern bool g_mouse_look, g_scripted_mouse, g_sprint_enabled;
 const Module *module_current(void);
 RecompFunc module_lookup(uint32_t addr);
 const char *module_func_name(uint32_t addr);

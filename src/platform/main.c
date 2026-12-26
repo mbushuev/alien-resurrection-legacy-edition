@@ -379,7 +379,7 @@ static void poll_input(void) {
         if (in.ly != 0x80) ly = in.ly;
         if (in.rx != 0x80) rx = in.rx;
         if (in.ry != 0x80) ry = in.ry;
-        sprint |= in.sprint;
+        sprint |= g_sprint_enabled && in.sprint;
         g_turbo = in.fast_forward;
         static bool qs_held, ql_held;
         if (g_cfg.quick_save && in.quick_save && !qs_held)
@@ -397,10 +397,11 @@ static void poll_input(void) {
             mdx += g_mouse_dx, mdy += g_mouse_dy;
         g_mouse_dx = g_mouse_dy = 0;
     }
-    mouse_look(mdx, mdy);
+    if (g_mouse_look || g_scripted_mouse)
+        mouse_look(mdx, mdy);
     pad_set_buttons(0, b);
     pad_set_analog(0, rx, ry, lx, ly);
-    g_sprint = sprint;
+    g_sprint = g_sprint_enabled && sprint;
 }
 
 /* ------------------------------------------------------------------ */
@@ -546,6 +547,17 @@ static float settings_aspect(const Settings *c) {
 }
 
 static void apply_extras(const Settings *c) {
+    g_sprint_enabled = c->sprint;
+    if (!g_sprint_enabled)
+        g_sprint = false;
+    g_mouse_look = c->mouse_look;
+    g_scripted_mouse = opt.nmice > 0;
+    if (!g_mouse_look) {
+        g_mouse_buttons = 0;
+        g_mouse_dx = g_mouse_dy = 0;
+        g_cam_mouse_x = g_cam_mouse_y = 0;
+        g_cam_mouse_age = 0;
+    }
     g_extra_ammo = c->extra_ammo;
     g_limit_flashes = c->limit_flashes;
     g_automap_enabled = c->automap;
@@ -614,7 +626,7 @@ static void apply_live(void) {
         LOGI("overlay", "infinite flashlight %s", c->infinite_flashlight ? "on" : "off");
     }
     if (c->fov != a->fov) {
-        g_fov_deg = c->fov;
+        camera_set_fov(c->fov);
         LOGI("overlay", "field of view %d", c->fov);
     }
     if (c->view_distance != a->view_distance) {
@@ -652,6 +664,8 @@ static void apply_live(void) {
     }
     if (memcmp(c->key, a->key, sizeof c->key) || memcmp(c->pad, a->pad, sizeof c->pad))
         LOGI("overlay", "bindings changed");
+    if (memcmp(c, a, sizeof *c))
+        overrides_refresh();
     *a = *c;
 }
 
@@ -797,6 +811,8 @@ static void script_tick(void) {
  * the order they were loaded */
 static void load_texture_packs(void) {
     static bool loaded;
+    if (g_texrep_on && !g_cfg.hd_textures)
+        texrep_new_frame();
     g_texrep_on = g_cfg.hd_textures;
     if (!g_texrep_on || !g_gpu_ok || loaded)
         return;
@@ -911,7 +927,7 @@ static void run_overlay(void) {
     LOGI("overlay", "resumed");
     if (g_audio)
         SDL_ResumeAudioStreamDevice(g_audio);
-    if (was_captured) {
+    if (was_captured && g_mouse_look) {
         g_mouse_captured = true;
         SDL_SetWindowRelativeMouseMode(g_win, true);
     }
@@ -1011,6 +1027,8 @@ void platform_vblank(void) {
             }
             break;
         case SDL_EVENT_MOUSE_BUTTON_DOWN:
+            if (!g_mouse_look)
+                break;
             if (!g_mouse_captured) {
                 g_mouse_captured = true;
                 SDL_SetWindowRelativeMouseMode(g_win, true);
@@ -1436,12 +1454,13 @@ static void apply_settings(const Settings *c) {
     opt.mouse_sens = c->mouse_sens;
     g_sprint_pct = c->sprint ? c->sprint_pct : 100;
     g_infinite_flashlight = c->infinite_flashlight;
-    g_fov_deg = c->fov;
+    camera_set_fov(c->fov);
     g_view_distance_pct = c->view_distance;
     cpu_budget_configure(cycle_scale_for(c->cpu_pct));
     g_enemy_damage_pct = c->enemy_damage_pct;
     memcpy(g_enemy_damage_group_pct, c->enemy_damage_group_pct, sizeof g_enemy_damage_group_pct);
     apply_camera(c);
+    overrides_refresh();
     g_eu_language = region_language_code(c->language);
     if (!opt.exe && c->skip_intro)
         opt.exe = "ALIEN.BIN";
@@ -1561,6 +1580,7 @@ int main(int argc, char **argv) {
     ws_configure(opt.software ? 4.0f / 3.0f : opt.aspect);
     /* precision geometry also needs the hardware renderer */
     g_pgxp = !opt.software && !opt.no_pgxp;
+    overrides_refresh();
     /* the in-game overlay applies later changes relative to these */
     g_applied = g_cfg;
     g_overlay_info = (OverlayInfo){.software = opt.software,

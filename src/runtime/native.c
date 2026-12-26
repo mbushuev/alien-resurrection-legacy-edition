@@ -181,13 +181,14 @@ void ALIEN_800A81BC(CPU *c) {
 #define PLAYER_OBJ_PTR rg(0x800A49E8u) /* gp+0x474 */
 #define DEMO_PLAYBACK  rg(0x800A48C4u)
 
-bool g_sprint;
+bool g_sprint, g_sprint_enabled;
+bool g_mouse_look, g_scripted_mouse;
 int g_sprint_pct = 100;
 
 void ALIEN_8005E8E8__orig(CPU *c);
 void ALIEN_8005E8E8(CPU *c) {
     uint32_t obj = c->r[4];
-    if (g_sprint && g_sprint_pct != 100 && obj && obj == mem_r32(PLAYER_OBJ_PTR) &&
+    if (g_sprint_enabled && g_sprint && g_sprint_pct != 100 && obj && obj == mem_r32(PLAYER_OBJ_PTR) &&
         mem_r8(obj + 0x171) == 0 && mem_r32(DEMO_PLAYBACK) == 0) {
         c->r[6] = (uint32_t)((int64_t)(int32_t)c->r[6] * g_sprint_pct / 100);
         c->r[7] = (uint32_t)((int64_t)(int32_t)c->r[7] * g_sprint_pct / 100);
@@ -317,10 +318,19 @@ static bool hurts_player(uint32_t obj) {
     return obj && obj == mem_r32(PLAYER_OBJ_PTR) && mem_r32(DEMO_PLAYBACK) == 0;
 }
 
+static bool damage_enabled(void) {
+    if (g_enemy_damage_pct != 100)
+        return true;
+    for (int i = 0; i < DMG_GROUP_COUNT; i++)
+        if (g_enemy_damage_group_pct[i] != 100)
+            return true;
+    return false;
+}
+
 void ALIEN_8004DEA8__orig(CPU *c);
 void ALIEN_8004DEA8(CPU *c) {
     uint32_t msg = c->r[5];
-    if (msg && hurts_player(c->r[4])) {
+    if (damage_enabled() && msg && hurts_player(c->r[4])) {
         uint32_t code = mem_r16(msg + MSG_CODE);
         if ((code == 4 || code == 7 || code == 402) && mem_r32(msg + MSG_SENDER) != c->r[4]) {
             uint32_t type = mem_r16(msg + MSG_TYPE);
@@ -340,7 +350,7 @@ void ALIEN_8004DEA8(CPU *c) {
 
 void ALIEN_800519D0__orig(CPU *c);
 void ALIEN_800519D0(CPU *c) {
-    if (c->r[6] == 2 && hurts_player(c->r[4])) {
+    if (damage_enabled() && c->r[6] == 2 && hurts_player(c->r[4])) {
         uint32_t a = c->r[5];
         c->r[5] = enemy_damage(a, DMG_ACID);
         if (c->r[5] != a)
@@ -496,10 +506,12 @@ static void camera_mouse(uint32_t player) {
 void ALIEN_8005ECBC__orig(CPU *c);
 void ALIEN_8005ECBC(CPU *c) {
     uint32_t obj = c->r[4];
-    if (obj && obj == mem_r32(PLAYER_OBJ_PTR) && mem_r32(DEMO_PLAYBACK) == 0) {
+    if ((g_stick_direct || g_mouse_look || g_scripted_mouse) && obj &&
+        obj == mem_r32(PLAYER_OBJ_PTR) && mem_r32(DEMO_PLAYBACK) == 0) {
         if (g_stick_direct)
             camera_stick();
-        camera_mouse(obj);
+        if (g_mouse_look || g_scripted_mouse)
+            camera_mouse(obj);
     }
     ALIEN_8005ECBC__orig(c);
 }
@@ -524,6 +536,13 @@ void ALIEN_8005ECBC(CPU *c) {
 
 int g_fov_deg;
 
+void camera_set_fov(int degrees) {
+    if (g_fov_deg > 0 && !degrees && module_current() &&
+        module_current() == module_find_by_exe("ALIEN.BIN"))
+        mem_w16(CAMERA_H_OFFSET, 0);
+    g_fov_deg = degrees;
+}
+
 double fov_original_deg(double ws_k) {
     return 2.0 * atan(SCREEN_HALF_W / (CAMERA_H * ws_k)) * 180.0 / FOV_PI;
 }
@@ -539,12 +558,17 @@ static int fov_h_offset(void) {
 
 void ALIEN_8001EEC0__orig(CPU *c);
 void ALIEN_8001EEC0(CPU *c) {
-    mem_w16(CAMERA_H_OFFSET, (uint16_t)(int16_t)fov_h_offset());
+    if (g_fov_deg > 0)
+        mem_w16(CAMERA_H_OFFSET, (uint16_t)(int16_t)fov_h_offset());
     ALIEN_8001EEC0__orig(c);
 }
 
 void ALIEN_80020848__orig(CPU *c);
 void ALIEN_80020848(CPU *c) {
+    if (g_fov_deg <= 0) {
+        ALIEN_80020848__orig(c);
+        return;
+    }
     /* the offset this frame's H was set up with */
     int32_t off = (int16_t)mem_r16(CAMERA_H_OFFSET);
     uint32_t h = gte_read_ctrl(c, 26);
@@ -585,6 +609,10 @@ static void shift_packets(uint32_t from, uint32_t to, int left_dx, int right_dx,
 
 /* run a HUD routine and send what it drew to the nearest screen edge */
 static void draw_at_edges(CPU *c, void (*draw)(CPU *), int dy) {
+    if (!g_ws_enabled) {
+        draw(c);
+        return;
+    }
     uint32_t from = mem_r32(PACKET_PTR);
     draw(c);
     if (!g_ws_wide_display)
@@ -609,6 +637,10 @@ void ALIEN_800343FC(CPU *c) { draw_at_edges(c, ALIEN_800343FC__orig, TRACKER_DOW
  * squashed: the shift cancels what the squash does to its position. */
 void ALIEN_80034A50__orig(CPU *c);
 void ALIEN_80034A50(CPU *c) {
+    if (!g_ws_enabled) {
+        ALIEN_80034A50__orig(c);
+        return;
+    }
     uint32_t from = mem_r32(PACKET_PTR);
     ALIEN_80034A50__orig(c);
     if (!g_ws_wide_display)
@@ -701,7 +733,7 @@ static void light_update_limited(CPU *c) {
 }
 
 void ALIEN_80080FE4(CPU *c) {
-    if (mem_r32(DEMO_PLAYBACK)) {
+    if ((!g_limit_flashes && g_base_scale >= NO_BOOST_SCALE) || mem_r32(DEMO_PLAYBACK)) {
         ALIEN_80080FE4__orig(c);
         return;
     }
@@ -717,4 +749,26 @@ void ALIEN_80080FE4(CPU *c) {
         ALIEN_80080FE4__orig(c);
     if (every_other)
         mem_w32(FRAME_STEP, 1);
+}
+
+/* Use canonical addresses here. cpu.c translates the selected entries for
+ * the disc region only after matching the option to its original wrapper. */
+bool native_enabled(uint32_t addr) {
+    bool boost = g_base_scale < NO_BOOST_SCALE;
+    switch (addr) {
+    case 0x80082C4C: case 0x800163D4: case 0x80082AD4: return true;
+    case 0x80030E68: case 0x80050730: return boost;
+    case 0x80080FE4: return boost || g_limit_flashes;
+    case 0x800A81BC: return g_pgxp;
+    case 0x8005E8E8: return g_sprint_enabled;
+    case 0x800625CC: return g_infinite_flashlight;
+    case 0x800524F0: return g_extra_ammo;
+    case 0x8004DEA8: case 0x800519D0: return damage_enabled();
+    case 0x80032530: return g_stick_direct;
+    case 0x8005ECBC: return g_stick_direct || g_mouse_look || g_scripted_mouse;
+    case 0x8001EEC0: case 0x80020848: return g_fov_deg > 0;
+    case 0x80033A9C: return g_ws_enabled || g_automap_enabled;
+    case 0x800343FC: case 0x80034A50: return g_ws_enabled;
+    default: return false;
+    }
 }

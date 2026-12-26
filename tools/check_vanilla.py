@@ -98,6 +98,8 @@ def main():
                    "direct sticks 0, mouse look 0, skip intro 0"):
         require(marker in boot, "boot missing " + marker)
 
+    require("SLUS_006.33 active 1" in boot and "ALIEN.BIN active 2" in boot,
+            "nontechnical hooks active in the original profile")
     # Measure guest audio against video throughout the boot. The SPU
     # publishes 32 stereo frames at a time, at 768 CPU cycles per sample.
     trace = [list(map(int, line.split("] ")[1].split())) for line in boot.splitlines()
@@ -156,6 +158,7 @@ def main():
 
     flags = run("opt-in", "--skip-intro", "--frames", "120", "--automap",
                 "--extra-ammo", "--limit-flashes", "--infinite-flashlight", "--cpu-speed", "300")
+    require("ALIEN.BIN active 8" in flags, "missing opt-in hooks")
     require("CPU 300%" in flags and "extra ammo 1" in flags and
             "flashlight lock 1, map 1, quick save 0, flash limiter 1" in flags, "options missing")
     require("loaded " in flags and "memcard0.mcr" in flags, "import not read")

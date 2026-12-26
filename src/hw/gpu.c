@@ -323,7 +323,7 @@ static void draw_polygon(const uint32_t *w) {
     queue_triangle(v, flags);
     if (quad)
         queue_triangle(v + 1, flags);
-    if (tex && quad && g_ot_slot < WS_OVERLAY_SLOTS && texrep_quad(&S, v, tpage, clut, flags))
+    if (g_texrep_on && tex && quad && g_ot_slot < WS_OVERLAY_SLOTS && texrep_quad(&S, v, tpage, clut, flags))
         return;
     g_gpu_backend->triangle(&S, v, flags, clut, tpage);
     if (quad) {
@@ -395,7 +395,7 @@ static void draw_rect(const uint32_t *w) {
     int bottom = bound(v.y + ht, S.area_y1, S.area_y2 + 1);
     if (right > left && bottom > top)
         queue_draw((right - left) * (bottom - top), flags);
-    if (tex && g_ot_slot < WS_OVERLAY_SLOTS && wd && ht && replaced_rect(&v, wd, ht, clut, flags))
+    if (g_texrep_on && tex && g_ot_slot < WS_OVERLAY_SLOTS && wd && ht && replaced_rect(&v, wd, ht, clut, flags))
         return;
     if (wd && ht)
         g_gpu_backend->rect(&S, &v, wd, ht, flags, clut);
@@ -810,8 +810,10 @@ void gpu_state(StateIO *s) {
 }
 
 void gpu_vblank(void) {
-    ws_new_frame();
-    texrep_new_frame();
+    if (g_ws_enabled)
+        ws_new_frame();
+    if (g_texrep_on)
+        texrep_new_frame();
     if ((D.mode >> 5) & 1)
         D.field = !D.field;
     else

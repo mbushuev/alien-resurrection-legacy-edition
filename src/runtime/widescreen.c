@@ -35,6 +35,8 @@ void ws_state(StateIO *s) {
 }
 
 void ws_configure(float aspect) {
+    g_ws_3d_count = g_idle = 0;
+    g_ws_wide_display = false;
     g_ws_aspect = aspect;
     g_ws_enabled = aspect > 4.0f / 3.0f + 0.01f;
     g_ws_k = g_ws_enabled ? (4.0f / 3.0f) / aspect : 1.0f;

@@ -68,7 +68,6 @@ extern const unsigned slus_resume_count;
 
 static Module g_modules[2];
 static const Module *g_mod;
-static void overrides_activate(const Module *m);
 
 static void modules_setup(void) {
     if (g_modules[0].name)
@@ -92,7 +91,7 @@ const Module *module_find_by_exe(const char *name) {
 
 void module_activate(const Module *m) {
     g_mod = m;
-    overrides_activate(m);
+    overrides_refresh();
     if (g_interp_only)
         LOGI("cpu", "active module: %s (interpreted from the disc)", m->name);
     else
@@ -144,17 +143,24 @@ static uint8_t g_ov_bits[0x200000 / 4 / 8];
 /* each override's address in the release on the disc (region.c: rg) */
 static uint32_t g_ov_addr[64];
 
-static void overrides_activate(const Module *m) {
+void overrides_refresh(void) {
+    const Module *m = g_mod;
+    if (!m)
+        return;
+    unsigned count = 0;
     memset(g_ov_bits, 0, sizeof g_ov_bits);
     if (g_native_override_count > sizeof g_ov_addr / sizeof g_ov_addr[0])
         fatal("too many native overrides");
     for (unsigned i = 0; i < g_native_override_count; i++) {
         g_ov_addr[i] = rg(g_native_overrides[i].addr);
-        if (!strcasecmp(g_native_overrides[i].module, m->name)) {
+        if (!strcasecmp(g_native_overrides[i].module, m->name) &&
+            native_enabled(g_native_overrides[i].addr)) {
+            count++;
             uint32_t w = (g_ov_addr[i] & 0x1FFFFFu) >> 2;
             g_ov_bits[w >> 3] |= (uint8_t)(1u << (w & 7));
         }
     }
+    LOGI("hooks", "%s active %u", m->name, count);
 }
 
 RecompFunc native_lookup(uint32_t addr) {
