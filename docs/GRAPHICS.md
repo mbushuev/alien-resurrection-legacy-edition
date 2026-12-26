@@ -58,3 +58,23 @@ describe the independent DuckStation reference and limitations. Original game
 files, firmware, screenshots and recordings stay local. Run
 `python -B tools/compile_shaders.py` after changing GLSL. Commit the generated
 header together with the sources.
+
+## First USA demo
+
+PGXP CPU mode keeps the game's colour and UV subdivisions on sloping
+surfaces. Nearby cells share projected vertices and sample the same texture.
+The enhanced 4:3 view uses the central 364×224 picture on the game's
+384×240 scan. The default Vanilla preset keeps its existing framing.
+
+For a hands-off comparison use a fresh destination and a local recording
+created with `capture_duck.py --gpu --demo`. Allow about 8 GB for 4× PNGs.
+The Python analysis uses NumPy and OpenCV.
+
+```text
+python -B tools/validation/demo_capture.py EXE CUE DEMO_DIR --scale 4 --gpu-driver vulkan --pgxp-cpu --pgxp-cull --true-color --trace-pgxp
+python -B tools/validation/demo_compare.py compare REFERENCE.mp4 DEMO_DIR --csv PAIRS.csv
+```
+
+The [demo measurements](research/2026-12-26-demo.md) cover lighting,
+animation cadence and the distinction between clipped and untracked
+vertices. Image captures and profiles stay outside version control.
