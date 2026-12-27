@@ -10,6 +10,7 @@
  * device, where settings apply while playing.
  */
 #include "launcher.h"
+#include "save_slots.h"
 
 #include <cfloat>
 #include <cmath>
@@ -42,7 +43,7 @@ const ImU32 C_ACCENT = IM_COL32(104, 230, 120, 255);
 const ImU32 C_WARN = IM_COL32(232, 176, 70, 255);
 const ImU32 C_PANEL = IM_COL32(4, 7, 6, 222);
 
-enum Page { PAGE_MAIN, PAGE_SETTINGS, PAGE_CONTROLS, PAGE_QUIT };
+enum Page { PAGE_MAIN, PAGE_MODES, PAGE_SLOTS, PAGE_SETTINGS, PAGE_CONTROLS, PAGE_QUIT };
 
 /* Keyboard/controller navigation of the Settings and Controls pages: the
  * items registered last frame form rows (and columns in the bindings
@@ -71,7 +72,12 @@ struct Launcher {
     ImVec2 S;           /* window size (points) */
 
     Page page = PAGE_MAIN;
-    int menu_sel = 0;
+    int menu_sel = 0, mode_sel = 0;
+    bool first_run = false;
+    int slot = 0, preview_slot = -1;
+    bool loading = false, previous = false, confirm = false, refresh_preview = false;
+    std::vector<SlotInfo> slots;
+    SDL_GPUTexture *preview = nullptr;
     const char *desc = nullptr;
 
     std::vector<NavItem> nav_items, nav_prev;
@@ -122,7 +128,7 @@ template <class T> void mark(T *field) {
 }
 
 void save_if_dirty() {
-    if (!L.dirty)
+    if (!L.dirty || (L.first_run && L.page == PAGE_MODES))
         return;
     if (!settings_save(L.saved, L.path))
         SDL_Log("launcher: cannot write %s", L.path);
@@ -146,7 +152,12 @@ SDL_GPUTexture *upload_rgba(const uint8_t *px, int w, int h) {
     bi.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD;
     bi.size = (Uint32)(w * h * 4);
     SDL_GPUTransferBuffer *tb = SDL_CreateGPUTransferBuffer(L.dev, &bi);
-    void *dst = SDL_MapGPUTransferBuffer(L.dev, tb, false);
+    void *dst = tb ? SDL_MapGPUTransferBuffer(L.dev, tb, false) : nullptr;
+    if (!dst) {
+        if (tb) SDL_ReleaseGPUTransferBuffer(L.dev, tb);
+        SDL_ReleaseGPUTexture(L.dev, t);
+        return nullptr;
+    }
     memcpy(dst, px, (size_t)w * (size_t)h * 4);
     SDL_UnmapGPUTransferBuffer(L.dev, tb);
     SDL_GPUCommandBuffer *cmd = SDL_AcquireGPUCommandBuffer(L.dev);
@@ -243,14 +254,18 @@ ImVec2 text_size(ImFont *f, float size, const char *s) {
 /* letter-spaced text centred on cx */
 void text_spaced(ImDrawList *dl, ImFont *f, float size, float cx, float y, ImU32 col,
                  const char *s, float spacing) {
-    float w = 0;
-    for (const char *p = s; *p; p++)
-        w += text_size(f, size, std::string(p, 1).c_str()).x + (p[1] ? spacing : 0);
-    float x = cx - w * 0.5f;
-    for (const char *p = s; *p; p++) {
-        char c[2] = {*p, 0};
-        dl->AddText(f, size, ImVec2(x, y), col, c);
-        x += text_size(f, size, c).x + spacing;
+    if (!s || !*s) return;
+    auto width = [&](const char *a, const char *b) {
+        return f->CalcTextSizeA(size, FLT_MAX, 0.0f, a, b).x;
+    };
+    float total = text_size(f, size, s).x + spacing * (float)(SDL_utf8strlen(s) - 1);
+    float x = cx - total * 0.5f;
+    for (const char *p = s; *p; ) {
+        const char *end = p+1;
+        while ((*end & 0xc0) == 0x80) ++end;
+        dl->AddText(f, size, ImVec2(x, y), col, p, end);
+        x += width(p, end) + spacing;
+        p = end;
     }
 }
 
@@ -422,7 +437,7 @@ int menu(ImDrawList *dl, const char *const *items, int n, int *sel, float y0,
     for (int i = 0; i < n; i++) {
         float y = y0 + i * step;
         ImVec2 ts = text_size(L.f_title, size, items[i]);
-        float spacing = 4 * L.U, w = ts.x + spacing * (float)strlen(items[i]);
+        float spacing = 4 * L.U, w = ts.x + spacing * (float)SDL_utf8strlen(items[i]);
         ImRect r(ImVec2(cx - w * 0.5f - 30 * L.U, y - 4 * L.U),
                  ImVec2(cx + w * 0.5f + 30 * L.U, y + size));
         if (r.Contains(io.MousePos) && (io.MouseDelta.x != 0 || io.MouseDelta.y != 0))
@@ -441,12 +456,85 @@ int menu(ImDrawList *dl, const char *const *items, int n, int *sel, float y0,
     return activate;
 }
 
+/* The launcher runs before the game loads its localization banks. */
+static const char *ui_text(const char *en, const char *ru) {
+    return !strcmp(L.cfg->loc_lang, "ru") ? ru : en;
+}
+
+static void label(ImDrawList *dl, float x, float y, float size, ImU32 color, const char *s,
+                  float wrap = 0) {
+    dl->AddText(L.f_body, size * L.U, ImVec2(x,y), color, s, nullptr, wrap);
+}
+
+static bool hot_rect(ImDrawList *dl, ImRect r, bool selected, const char *text, bool enabled = true) {
+    bool hover = enabled && r.Contains(ImGui::GetIO().MousePos);
+    dl->AddRectFilled(r.Min, r.Max, selected ? C_ACCENT : IM_COL32(19,35,27,255), 3 * L.U);
+    dl->AddRect(r.Min, r.Max, hover ? C_HOT : selected ? C_ACCENT : C_FAINT, 3 * L.U);
+    float fs = 18 * L.U;
+    ImVec2 t = text_size(L.f_label, fs, text);
+    dl->AddText(L.f_label, fs, ImVec2(r.GetCenter().x-t.x/2, r.GetCenter().y-fs/2),
+                enabled ? selected ? C_BG : C_HOT : C_FAINT, text);
+    return hover && ImGui::IsMouseClicked(ImGuiMouseButton_Left);
+}
+
+void draw_modes(ImDrawList *dl) {
+    const float u = L.U, x = (L.S.x - 960*u)/2, y = (L.S.y - 530*u)/2;
+    const int current = settings_profile(L.cfg);
+    header(dl, ui_text("CHOOSE HOW TO PLAY", "ВЫБЕРИТЕ РЕЖИМ"), L.S.x/2, y);
+    const char *tip = L.first_run ? ui_text("Choose a starting point. You can switch later in Play mode.", "Режим можно изменить в главном меню лаунчера.")
+        : current == PRESET_CUSTOM ? ui_text("Custom settings are active. Back keeps them. Choosing a mode replaces them.", "Сейчас действуют ваши настройки. Выбор режима заменит их. «Назад» оставит всё как есть.")
+        : ui_text("Changing mode keeps your disc, language, bindings and saves.", "При смене режима сохранятся диск, язык, назначение клавиш и сохранения.");
+    label(dl, x, y+64*u, 20, C_HOT, tip);
+    if (L.first_run && nav_back()) { L.result = 0; return; }
+    if (key_left() || key_right() || nav_down() || nav_up()) L.mode_sel ^= 1;
+    int chosen = nav_accept() ? L.mode_sel : -1;
+    for (int i = 0; i < 2; ++i) {
+        const float left = x + 492*i*u;
+        ImRect card({left,y+112*u}, {left+468*u,y+409*u});
+        const ImGuiIO &io = ImGui::GetIO();
+        if (card.Contains(io.MousePos)) {
+            if (io.MouseDelta.x || io.MouseDelta.y) L.mode_sel = i;
+            if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) chosen = i;
+        }
+        bool active = i == L.mode_sel;
+        dl->AddRectFilled(card.Min, card.Max, IM_COL32(6,15,12,249), 5*u);
+        dl->AddRect(card.Min, card.Max, active ? C_ACCENT : C_FAINT, 5*u, 0, active ? 2*u : u);
+        float tx = left+24*u;
+        label(dl, tx, y+135*u, 16, i ? C_TEXT : C_ACCENT, i ? ui_text("ORIGINAL PRESENTATION", "КАК НА PLAYSTATION") : ui_text("RECOMMENDED FOR PC", "РЕКОМЕНДУЕМ ДЛЯ ПК"));
+        dl->AddText(L.f_title, 32*u, {tx,y+170*u}, C_HOT, i ? "VANILLA" : "LEGACY EDITION");
+        dl->AddLine({tx,y+222*u}, {left+444*u,y+222*u}, C_FAINT);
+        const char *legacy[] = {ui_text("16:9   /   2x   /   Stabilized geometry", "16:9   /   2×   /   Стабилизация геометрии"), ui_text("60 FPS target in USA gameplay", "Цель — 60 кадров/с в версии США"),
+                                ui_text("Mouse look and modern controls", "Обзор мышью и управление для ПК"), ui_text("Dynamic lighting and optional HD HUD", "Динамический свет и HD-интерфейс с пакетом")};
+        const char *vanilla[] = {ui_text("4:3   /   1x resolution", "4:3   /   исходное разрешение"), ui_text("Original timing and geometry", "Оригинальный темп и геометрия"),
+                                 ui_text("Original control scheme", "Классическое управление"), ui_text("Classic HUD, textures and lighting", "Классический интерфейс, текстуры и свет")};
+        for (int j = 0; j < 4; ++j)
+            label(dl, tx, y+(244+36*j)*u, 20, active ? C_HOT : C_TEXT, i ? vanilla[j] : legacy[j]);
+    }
+    label(dl, x, y+435*u, 19, C_TEXT, ui_text("Both modes start with original damage and ammo settings. Change them in Settings.", "Исходный урон и количество патронов сохранены. Изменить их можно в настройках."));
+    if (!L.first_run && (nav_back() || hot_rect(dl, {{x,y+482*u},{x+170*u,y+527*u}}, false, ui_text("BACK", "НАЗАД"))))
+        open_page(PAGE_MAIN);
+    if (hot_rect(dl, {{x+605*u,y+482*u},{x+960*u,y+527*u}}, true,
+                 L.mode_sel ? ui_text("CHOOSE VANILLA", "ВЫБРАТЬ VANILLA") : ui_text("CHOOSE LEGACY", "ВЫБРАТЬ LEGACY"))) chosen = L.mode_sel;
+    if (chosen >= 0) {
+        int mode = chosen ? PRESET_VANILLA : PRESET_LEGACY;
+        settings_preset(L.cfg, mode);
+        settings_preset(L.saved, mode);
+        L.dirty = true;
+        L.first_run = false;
+        L.menu_sel = L.disc == DISC_OK ? 0 : 1;
+        open_page(PAGE_MAIN);
+    }
+}
+
 void draw_main(ImDrawList *dl) {
-    enum { M_START, M_DISC, M_SETTINGS, M_CONTROLS, M_ABOUT, M_QUIT, M_COUNT };
-    static const char *const items[M_COUNT] = {"START GAME", "SELECT DISC IMAGE", "SETTINGS",
-                                               "CONTROLS", "ABOUT", "QUIT"};
+    enum { M_START, M_DISC, M_MODE, M_SETTINGS, M_CONTROLS, M_ABOUT, M_QUIT, M_COUNT };
+    const int preset = settings_profile(L.cfg);
+    const char *mode = preset == PRESET_LEGACY ? ui_text("PLAY MODE   /   LEGACY", "РЕЖИМ   /   LEGACY") :
+                       preset == PRESET_VANILLA ? ui_text("PLAY MODE   /   VANILLA", "РЕЖИМ   /   VANILLA") : ui_text("PLAY MODE   /   CUSTOM", "РЕЖИМ   /   СВОЙ");
+    const char *const items[M_COUNT] = {ui_text("START GAME", "НАЧАТЬ ИГРУ"), ui_text("SELECT DISC IMAGE", "ВЫБРАТЬ ОБРАЗ ДИСКА"), mode, ui_text("SETTINGS", "НАСТРОЙКИ"),
+                                               ui_text("CONTROLS", "УПРАВЛЕНИЕ"), ui_text("ABOUT", "О ПРОЕКТЕ"), ui_text("QUIT", "ВЫХОД")};
     const bool ok = L.disc == DISC_OK;
-    const float size = 28;
+    const float size = 25;
     float step = size * L.U * 1.38f;
     float y0 = fminf(L.S.y * 0.61f, L.S.y * 0.90f - step * M_COUNT);
     text_spaced(dl, L.f_title, 21 * L.U, L.S.x * 0.5f, y0 - 43 * L.U, C_ACCENT,
@@ -463,11 +551,15 @@ void draw_main(ImDrawList *dl) {
         }
         break;
     case M_DISC: open_disc_dialog(); break;
+    case M_MODE:
+        L.mode_sel = preset == PRESET_VANILLA;
+        open_page(PAGE_MODES);
+        break;
     case M_SETTINGS: open_page(PAGE_SETTINGS); break;
     case M_CONTROLS: open_page(PAGE_CONTROLS); break;
     case M_ABOUT:
         SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_INFORMATION, "About " ARLE_TITLE,
-            ARLE_TITLE "\n" ARLE_BUILD "  /  Graphics preview\n"
+            ARLE_TITLE "\n" ARLE_BUILD "  /  Independent fan edition\n"
             "Original vision. Modern hardware.\n\n"
             "Original PlayStation game by Argonaut Games (2000).\n"
             "Recompilation and runtime by Diego de Dios and the AlienReRecomp contributors.\n"
@@ -519,32 +611,135 @@ void menu_panel(ImDrawList *dl, float y0, float y1, float w) {
     dl->AddRect(p0, p1, IM_COL32(104, 230, 120, 60), 6 * L.U, 0, 1.0f * L.U);
 }
 
-void draw_pause(ImDrawList *dl) {
-    enum { P_RESUME, P_QUICK_SAVE, P_QUICK_LOAD, P_SETTINGS, P_CONTROLS, P_QUIT, P_COUNT };
-    static const char *const names[P_COUNT] = {"RESUME",   "QUICK SAVE", "QUICK LOAD",
-                                               "SETTINGS", "CONTROLS",   "QUIT TO DESKTOP"};
-    /* the quick save entries only while that feature is on */
-    const char *items[P_COUNT];
-    int ids[P_COUNT], n = 0;
-    for (int i = 0; i < P_COUNT; i++)
-        if (L.cfg->quick_save || (i != P_QUICK_SAVE && i != P_QUICK_LOAD)) {
-            ids[n] = i;
-            items[n++] = names[i];
+static void release_preview() {
+    if (L.preview) SDL_ReleaseGPUTexture(L.dev, L.preview);
+    L.preview = nullptr;
+    L.preview_slot = -1;
+}
+
+static void open_slots(bool load) {
+    release_preview();
+    L.loading = load;
+    L.confirm = L.previous = false;
+    L.slot = load ? 0 : 1;
+    L.slots.resize(SLOT_COUNT+1);
+    for (int i = 0; i < SLOT_COUNT; i++) slot_read(i, false, &L.slots[i]);
+    if (!load) {
+        for (int i = 1; i < SLOT_COUNT; i++)
+            if (!L.slots[i].occupied) { L.slot = i; break; }
+    }
+    open_page(PAGE_SLOTS);
+}
+
+void draw_slots(ImDrawList *dl) {
+    const float u = L.U, x = (L.S.x - 960*u)/2, y = (L.S.y - 606*u)/2;
+    const bool load = L.loading;
+    header(dl, load ? ui_text("LOAD GAME", "ЗАГРУЗИТЬ ИГРУ") : ui_text("SAVE GAME", "СОХРАНИТЬ ИГРУ"), L.S.x/2, y);
+    ImRect body({x-20*u,y+64*u},{x+980*u,y+605*u});
+    dl->AddRectFilled(body.Min, body.Max, IM_COL32(4,10,8,248), 6*u);
+    dl->AddRect(body.Min, body.Max, C_FAINT, 6*u);
+    if (!L.confirm) {
+        if (nav_up()) L.slot = (L.slot+SLOT_COUNT-1)%SLOT_COUNT;
+        if (nav_down()) L.slot = (L.slot+1)%SLOT_COUNT;
+    }
+    bool activate = nav_accept();
+    for (int i = 0; i < SLOT_COUNT; i++) {
+        const auto &s = L.slots[i];
+        float top = y+(84+44*i)*u;
+        ImRect row({x,top}, {x+402*u,top+40*u});
+        const ImGuiIO &io = ImGui::GetIO();
+        if (!L.confirm && row.Contains(io.MousePos) && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+            L.slot = i;
+            activate = ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left);
         }
-    if (L.menu_sel >= n)
-        L.menu_sel = 0;
+        bool active = i == L.slot;
+        dl->AddRectFilled(row.Min, row.Max, active ? IM_COL32(21,62,38,255) : IM_COL32(13,23,19,255), 3*u);
+        if (active) dl->AddRect(row.Min, row.Max, C_ACCENT, 3*u);
+        char name[40];
+        SDL_strlcpy(name, ui_text("QUICKSAVE", "БЫСТРОЕ"), sizeof name);
+        if (i) snprintf(name, sizeof name, ui_text("SLOT  %02d", "СЛОТ  %02d"), i);
+        label(dl, x+14*u, top+10*u, 18, active ? C_ACCENT : C_HOT, name);
+        label(dl, x+166*u, top+10*u, 17, !s.occupied ? C_DIM : s.valid ? C_TEXT : C_WARN,
+              !s.occupied ? ui_text("Empty", "Пусто") : !s.valid ? ui_text("Unavailable", "Недоступно") : s.date);
+    }
+    if (L.preview_slot != L.slot) {
+        release_preview();
+        L.previous = false;
+        L.preview_slot = L.slot;
+        if (load) slot_read(L.slot, true, &L.slots.back());
+        L.refresh_preview = true;
+    }
+    const float px = x+438*u;
+    const auto &primary = L.slots[L.slot];
+    const bool has_backup = load && L.slots.back().occupied;
+    if (has_backup && !L.confirm) {
+        if (hot_rect(dl, {{px,y+476*u},{px+522*u,y+518*u}}, false,
+              L.previous ? ui_text("<   SHOW CURRENT   >", "<   ТЕКУЩАЯ ЗАПИСЬ   >") : ui_text("<   SHOW BACKUP   >", "<   РЕЗЕРВНАЯ КОПИЯ   >")) || key_left() || key_right()) {
+            L.previous = !L.previous;
+            L.refresh_preview = true;
+        }
+    }
+    const auto &s = L.previous ? L.slots.back() : primary;
+    if (L.refresh_preview) {
+        if (L.preview) SDL_ReleaseGPUTexture(L.dev, L.preview);
+        L.preview = s.preview ? upload_rgba(s.rgba, SLOT_WIDTH, SLOT_HEIGHT) : nullptr;
+        L.refresh_preview = false;
+    }
+    ImRect frame({px,y+84*u},{px+522*u,y+378*u});
+    dl->AddRectFilled(frame.Min, frame.Max, C_BG);
+    if (L.preview)
+        dl->AddImage(ImTextureRef((ImTextureID)(intptr_t)L.preview), frame.Min, frame.Max);
+    else {
+        const char *status = !s.occupied ? ui_text("EMPTY SLOT", "ПУСТОЙ СЛОТ") : ui_text("NO PREVIEW", "НЕТ СНИМКА");
+        text_spaced(dl, L.f_label, 19*u, frame.GetCenter().x, y+222*u, C_DIM, status, 2*u);
+    }
+    dl->AddRect(frame.Min, frame.Max, C_FAINT);
+    char detail[112];
+    SDL_strlcpy(detail, s.detail, sizeof detail);
+    if (s.valid) {
+        if (s.level > 0) snprintf(detail, sizeof detail, ui_text("Level %02u   /   Section %02u",
+            "Уровень %02u   /   Секция %02u"), s.level, s.section);
+        else SDL_strlcpy(detail, ui_text("Saved game", "Сохранённая игра"), sizeof detail);
+    }
+    label(dl, px, y+394*u, 21, s.occupied && !s.valid ? C_WARN : C_HOT,
+          !s.occupied ? (load ? ui_text("No saved game", "Нет сохранения") : ui_text("Create a new save", "Создать сохранение")) : detail, 520*u);
+    if (s.occupied) {
+        label(dl, px, y+435*u, 18, L.previous ? C_WARN : C_TEXT, L.previous ? ui_text("BACKUP", "КОПИЯ") : ui_text("CURRENT", "ТЕКУЩАЯ"));
+        label(dl, px+145*u, y+435*u, 18, C_TEXT, s.date);
+    }
+    dl->AddLine({x,y+534*u}, {x+960*u,y+534*u}, C_FAINT);
+    if (nav_back() || hot_rect(dl, {{x,y+548*u},{x+141*u,y+590*u}}, false, L.confirm ? ui_text("CANCEL", "ОТМЕНА") : ui_text("BACK", "НАЗАД"))) {
+        if (L.confirm) L.confirm = false;
+        else open_page(PAGE_MAIN);
+        return;
+    }
+    const bool enabled = load ? s.valid : !s.occupied || s.valid;
+    const char *action = load ? L.previous ? ui_text("LOAD BACKUP", "ЗАГРУЗИТЬ КОПИЮ") : ui_text("LOAD", "ЗАГРУЗИТЬ") : s.occupied ? ui_text("OVERWRITE", "ЗАМЕНИТЬ") : ui_text("SAVE", "СОХРАНИТЬ");
+    const char *tip = L.confirm ? load ? ui_text("Load and discard unsaved progress?", "Загрузить? Несохранённый прогресс будет потерян.") : ui_text("Replace this save? A backup will be kept.", "Заменить запись? Предыдущая останется в копии.")
+                     : load ? ui_text("Select a slot to load.", "Выберите сохранение.") : ui_text("Memory card saves are separate.", "Карта памяти хранится отдельно.");
+    label(dl, x+167*u, y+560*u, 18, L.confirm ? C_WARN : C_TEXT, tip);
+    bool clicked = hot_rect(dl, {{x+724*u,y+548*u},{x+960*u,y+590*u}}, enabled,
+                            L.confirm ? ui_text("CONFIRM", "ПОДТВЕРДИТЬ") : action, enabled);
+    if (enabled && (activate || clicked)) {
+        if (!L.confirm && (load || s.occupied)) L.confirm = true;
+        else L.overlay_result = load ? OVERLAY_QUICK_LOAD : OVERLAY_QUICK_SAVE;
+    }
+}
+
+void draw_pause(ImDrawList *dl) {
+    enum { P_RESUME, P_SAVE, P_LOAD, P_SETTINGS, P_CONTROLS, P_QUIT, P_COUNT };
+    const char *const names[P_COUNT] = {ui_text("RESUME", "ПРОДОЛЖИТЬ"), ui_text("SAVE GAME", "СОХРАНИТЬ ИГРУ"), ui_text("LOAD GAME", "ЗАГРУЗИТЬ ИГРУ"),
+                                               ui_text("SETTINGS", "НАСТРОЙКИ"), ui_text("CONTROLS", "УПРАВЛЕНИЕ"), ui_text("QUIT TO DESKTOP", "ВЫЙТИ ИЗ ИГРЫ")};
     float step = 34 * L.U * 1.38f;
-    float y0 = L.S.y * 0.5f - step * (float)n * 0.5f + 30 * L.U;
-    menu_panel(dl, y0 - 128 * L.U, y0 + step * (float)n + 14 * L.U, 560 * L.U);
-    header(dl, "ARLE  /  PAUSED", L.S.x * 0.5f, y0 - 92 * L.U);
-    int sel = menu(dl, items, n, &L.menu_sel, y0, nullptr);
-    int activate = sel >= 0 ? ids[sel] : -1;
-    if (nav_back())
-        activate = P_RESUME;
+    float y0 = L.S.y * 0.5f - step * P_COUNT * 0.5f + 30 * L.U;
+    menu_panel(dl, y0 - 128 * L.U, y0 + step * P_COUNT + 14 * L.U, 560 * L.U);
+    header(dl, ui_text("ARLE  /  PAUSED", "ARLE  /  ПАУЗА"), L.S.x * 0.5f, y0 - 92 * L.U);
+    int activate = menu(dl, names, P_COUNT, &L.menu_sel, y0, nullptr);
+    if (nav_back()) activate = P_RESUME;
     switch (activate) {
     case P_RESUME: L.overlay_result = OVERLAY_RESUME; break;
-    case P_QUICK_SAVE: L.overlay_result = OVERLAY_QUICK_SAVE; break;
-    case P_QUICK_LOAD: L.overlay_result = OVERLAY_QUICK_LOAD; break;
+    case P_SAVE: open_slots(false); break;
+    case P_LOAD: open_slots(true); break;
     case P_SETTINGS: open_page(PAGE_SETTINGS); break;
     case P_CONTROLS: open_page(PAGE_CONTROLS); break;
     case P_QUIT:
@@ -556,17 +751,17 @@ void draw_pause(ImDrawList *dl) {
 
     float fs = 17 * L.U, fy = L.S.y - fs - 18 * L.U, mx = 28 * L.U;
     dl->AddText(L.f_body, fs, ImVec2(mx, fy), C_DIM,
-                "F2 or Select + Start on a controller: resume");
+                ui_text("F2 or Select + Start on a controller: resume", "F2 или Select + Start на геймпаде для возврата в игру"));
     const char *ver = "ARLE  " ARLE_BUILD;
     float vw = text_size(L.f_body, fs, ver).x;
     dl->AddText(L.f_body, fs, ImVec2(L.S.x - mx - vw, fy), C_DIM, ver);
 }
 
 void draw_quit(ImDrawList *dl) {
-    static const char *const items[2] = {"CANCEL", "QUIT TO DESKTOP"};
+    const char *const items[2] = {ui_text("CANCEL", "ОТМЕНА"), ui_text("QUIT TO DESKTOP", "ВЫЙТИ ИЗ ИГРЫ")};
     float y = L.S.y * 0.5f - 120 * L.U;
     menu_panel(dl, y - 36 * L.U, y + 120 * L.U + 34 * L.U * 1.38f * 2 + 14 * L.U, 640 * L.U);
-    header(dl, "QUIT TO DESKTOP?", L.S.x * 0.5f, y);
+    header(dl, ui_text("QUIT TO DESKTOP?", "ВЫЙТИ ИЗ ИГРЫ?"), L.S.x * 0.5f, y);
     const char *m = "Progress since your last save will be lost.";
     float fs = 20 * L.U;
     float mw = text_size(L.f_body, fs, m).x;
@@ -804,7 +999,7 @@ void draw_settings(ImDrawList *dl) {
         static const char *const modes[] = {"Vanilla", "Legacy Edition", "Custom"};
         int mode = settings_profile(c);
         if (choice("Preset", &mode, modes, mode == PRESET_CUSTOM ? 3 : 2,
-                   "Vanilla restores the original PS1 experience. Legacy Edition enables 60 FPS, "
+                   "Vanilla restores the original PS1 experience. Legacy Edition targets 60 FPS with "
                    "modern controls, HD HUD, HD text, and per-pixel lighting.")) {
             settings_preset(c, mode);
             settings_preset(L.saved, mode);
@@ -1057,10 +1252,9 @@ void draw_settings(ImDrawList *dl) {
                "Optional USA changes to pistol damage, late ammo pickups and selected enemy waves. "
                "Off keeps original values. Completed waves and collected ammo persist in saves."))
         mark(&c->legacy_balance);
-    if (toggle("Quick save", &c->quick_save,
-               "Save the game anywhere with F5 and return to that moment with F9 (keys in "
-               "Controls; also in the pause menu). One slot, kept apart from the memory card "
-               "saves. Added by this port."))
+    if (toggle("Quicksave hotkeys", &c->quick_save,
+               "Use F5 to save and F9 to load the dedicated quicksave. Rebind in Controls. "
+               "F2 always offers nine manual slots and the quicksave. Memory cards stay separate."))
         mark(&c->quick_save);
     restart_tag(c->skip_intro != L.info.running_skip_intro);
     if (toggle("Skip intro movies", &c->skip_intro,
@@ -1604,6 +1798,8 @@ void frame() {
     ImDrawList *dl = ImGui::GetWindowDrawList();
     switch (L.page) {
     case PAGE_MAIN: L.ingame ? draw_pause(dl) : draw_main(dl); break;
+    case PAGE_MODES: draw_modes(dl); break;
+    case PAGE_SLOTS: draw_slots(dl); break;
     case PAGE_SETTINGS: draw_settings(dl); break;
     case PAGE_CONTROLS: draw_controls(dl); break;
     case PAGE_QUIT: draw_quit(dl); break;
@@ -1721,7 +1917,8 @@ extern "C" void launcher_debug_shot(const char *path, const char *page) {
         return;
     }
     L.shot_path = path;
-    L.page = !page ? PAGE_MAIN : !strcmp(page, "settings") ? PAGE_SETTINGS
+    L.page = !page ? PAGE_MAIN : !strcmp(page, "modes") ? PAGE_MODES
+             : !strcmp(page, "settings") ? PAGE_SETTINGS
              : !strcmp(page, "controls")                   ? PAGE_CONTROLS
                                                            : PAGE_MAIN;
 }
@@ -1732,8 +1929,10 @@ extern "C" bool launcher_run(SDL_Window *win, Settings *cfg, Settings *saved, co
     L.saved = saved;
     L.path = path;
     L.result = -1;
+    SDL_PathInfo file;
+    L.first_run = !SDL_GetPathInfo(path, &file) && !L.auto_start && L.script.empty();
     if (!L.shot_path)
-        L.page = PAGE_MAIN;
+        L.page = L.first_run ? PAGE_MODES : PAGE_MAIN;
     L.menu_sel = 0;
 
     L.dev = render_create_device();
@@ -1911,11 +2110,16 @@ extern "C" void overlay_render(SDL_GPUCommandBuffer *cmd, SDL_GPUTexture *target
     SDL_EndGPURenderPass(rp);
 }
 
+extern "C" int overlay_selected_slot(void) { return L.slot; }
+extern "C" bool overlay_previous_save(void) { return L.previous; }
+
 extern "C" void overlay_close(void) {
     if (!L.ingame)
         return;
     save_if_dirty();
     L.cap.action = -1;
+    release_preview();
+    L.slots.clear();
     L.ingame = false;
 }
 

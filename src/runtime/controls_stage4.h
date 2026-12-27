@@ -83,6 +83,7 @@ void stage4_feed_input(bool interact_held, bool reload_held, bool flashlight_hel
 
 /* True when live gameplay HUD is active (false in Main Menu, Pause, Cutscenes, Demo) */
 bool stage4_is_gameplay_live(void);
+void stage4_display_tick(void);
 
 /* Guest hooks called from native.c */
 void stage4_on_cmd_block(void);                      /* after ALIEN_80032530__orig */

@@ -178,8 +178,13 @@ void settings_preset(Settings *s, int preset) {
     s->legacy_balance = false;
     s->extras = false;
     settings_gate_extras(s);
-    s->skip_intro = s->widescreen = s->hd_textures = s->smooth = false;
-    s->mouse_look = s->stick_direct = s->quick_save = false;
+    s->skip_intro = s->hd_textures = s->smooth = false;
+    s->stick_direct = false;
+    s->widescreen = s->mouse_look = s->quick_save = preset == PRESET_LEGACY;
+    if (s->widescreen) {
+        s->aspect_w = 16;
+        s->aspect_h = 9;
+    }
     s->fov = 0;
     s->view_distance = 100;
     s->pgxp_tolerance = 2.0f;
@@ -196,6 +201,7 @@ void settings_preset(Settings *s, int preset) {
     memset(&s->video, 0, sizeof s->video);
     if (preset == PRESET_LEGACY) {
         s->video.true_color = true;
+        s->video.texture_cache = s->video.mipmaps = true;
         s->video.scaler = SCALE_LINEAR;
         s->video.fmv_scaler = SCALE_LANCZOS;
         s->video.texture_filter = TEX_LINEAR;
@@ -203,13 +209,16 @@ void settings_preset(Settings *s, int preset) {
 }
 
 int settings_profile(const Settings *s) {
-    if (s->extras || s->skip_intro || s->widescreen || s->hd_textures || s->smooth ||
-        s->fov || s->view_distance != 100 || s->mouse_look || s->stick_direct || s->quick_save ||
+    if (s->extras || s->skip_intro || s->hd_textures || s->smooth ||
+        s->fov || s->view_distance != 100 || s->stick_direct ||
         s->pgxp_depth || (s->pgxp_cpu && !s->pgxp_world) || s->pgxp_cache || s->pgxp_tolerance != 2.0f) return PRESET_CUSTOM;
     int preset = s->pgxp ? PRESET_LEGACY : PRESET_VANILLA;
     Settings expected = {0};
     settings_preset(&expected, preset);
-    if (s->legacy_60 != expected.legacy_60 || s->legacy_balance ||
+    if (s->widescreen != expected.widescreen || s->mouse_look != expected.mouse_look ||
+        s->quick_save != expected.quick_save ||
+        (s->widescreen && (s->aspect_w != 16 || s->aspect_h != 9)) ||
+        s->legacy_60 != expected.legacy_60 || s->legacy_balance ||
         s->hd_text != expected.hd_text || s->modern_controls != expected.modern_controls ||
         (s->modern_lighting && !s->contrast_lighting) ||
         s->modern_hud != expected.modern_hud || s->modern_lighting != expected.modern_lighting ||

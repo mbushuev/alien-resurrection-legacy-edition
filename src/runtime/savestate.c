@@ -428,6 +428,17 @@ static const char *check_header(const Header *h, size_t file_size) {
     return NULL;
 }
 
+const char *state_inspect(const char *path, uint32_t *crc) {
+    size_t size = 0;
+    uint8_t *buf = read_file(path, &size);
+    if (!buf) return "cannot read file";
+    const Header *h = (const Header *)buf;
+    const char *why = check_header(h, size);
+    if (!why && crc) *crc = h->payload_crc;
+    free(buf);
+    return why;
+}
+
 static bool try_load(CPU *c) {
     if (!g_load_buf) {
         g_load_buf = read_file(g_req_path, &g_load_size);

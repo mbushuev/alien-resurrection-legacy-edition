@@ -7,8 +7,8 @@ The original PlayStation game was developed by Argonaut Games.
 There is no official affiliation or endorsement.
 
 Use your own legally obtained Alien Resurrection disc image.
-Keep the CUE and its BIN files together. No game code or assets are
-included. Initial validation targets the USA release SLUS-00633.
+Keep the CUE and its BIN files together. Public builds contain no game
+code or assets. Initial validation targets the USA release SLUS-00633.
 
 Requirements
 ------------
@@ -19,19 +19,23 @@ Getting started
 ---------------
 1. Keep the package contents together.
 2. Open AlienResurrectionLE.exe.
-3. Choose Select disc image if needed, then Start game.
+3. On a fresh profile choose Legacy Edition or Vanilla.
+4. Choose Select disc image if needed, then Start game.
 
-F2 opens the host settings. F11 toggles fullscreen. Use a controller
-or WASD and arrows, Space to accept and Backspace to cancel.
-Settings opens with a play profile selector. Vanilla is the default.
-Legacy preview enables 2x rendering, precision geometry, true colour,
-bilinear texture filtering, Lanczos video and a 60 FPS target during
-USA gameplay. The Legacy preset also enables modern controls, HUD,
-text and lighting. Both presets keep original damage and inventory
-rules unless you select optional balance changes. Settings > Gameplay
-lets you turn off Legacy 60 FPS or try optional Legacy balance. Changes
-to collected items and completed waves persist in saves.
-F2 opens individual options in game. Restart for options marked "applies on next start".
+Use Play mode to switch later. Existing settings stay until you pick
+a preset. Both presets keep the original damage and ammo settings.
+- Legacy Edition for PC. Widescreen 16:9, 2x resolution, mouse look,
+  modern controls, dynamic lighting and a 60 FPS target in USA gameplay.
+  HD text, HUD and wheels require the separate presentation pack.
+- Vanilla for the original 4:3 presentation, controls and timing.
+
+F2 opens the host menu. F11 toggles fullscreen.
+Use F2 > Save game or Load game for Quicksave and nine manual slots.
+Select a slot for its picture and date. Use Left or Right on Load game
+to switch to the backup after an overwrite. F5 and F9 use only Quicksave
+and are enabled in Legacy Edition. Older snapshots have no picture
+until saved again. Keep using memory card stations for long-term saves.
+
 Extras contains upstream experiments that may affect balance and
 stability. The original contains flashing lights. The optional Extras
 limiter affects some level lights. Movies and demos are unaffected.

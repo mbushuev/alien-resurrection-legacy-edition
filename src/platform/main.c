@@ -36,6 +36,7 @@
 #include "../runtime/widescreen.h"
 #include "discinfo.h"
 #include "launcher.h"
+#include "save_slots.h"
 #include "settings.h"
 
 int png_write_rgb(const char *path, const uint8_t *rgb, int w, int h);
@@ -126,19 +127,8 @@ static bool g_input_hold;      /* after closing: buttons still held stay with th
 /* ------------------------------------------------------------------ */
 /* quick save / quick load (save states, runtime/savestate.c)          */
 
-static const char *quicksave_path(void) {
-    static char path[1100];
-    snprintf(path, sizeof path, "%s/quicksave.state", platform_data_dir());
-    return path;
-}
-
 static void quick_request(bool load) {
-    if (state_request_pending())
-        return;
-    if (load)
-        state_request_load(quicksave_path());
-    else
-        state_request_save(quicksave_path());
+    slot_request(0, load, false);
 }
 
 /* the frame counter goes with the machine, so frame-numbered test options
@@ -152,7 +142,11 @@ void platform_state(StateIO *s) {
 
 void platform_state_done(bool save, bool ok, const char *message) {
     char text[160];
-    if (ok)
+    int slot = slot_finished(save, ok);
+    if (slot > 0) {
+        if (ok) snprintf(text, sizeof text, "Slot %02d %s", slot, save ? "saved" : "loaded");
+        else snprintf(text, sizeof text, "Slot %02d: %s", slot, message ? message : "error");
+    } else if (ok)
         snprintf(text, sizeof text, "%s", save ? "Quick saved" : "Quick loaded");
     else
         snprintf(text, sizeof text, "%s: %s", save ? "Quick save failed" : "Can't quick load",
@@ -1024,6 +1018,14 @@ static void write_window_shot(void) {
 
 static bool script_done(void) { return g_script.pos >= g_script.n; }
 
+/* Let only synthetic overlay keys through the silent window test. */
+#define SCRIPT_KEYBOARD ((SDL_KeyboardID)0xfffffffeu)
+static bool window_test_event(const SDL_Event *e) {
+    return !opt.window_test || e->type == SDL_EVENT_QUIT || e->type == SDL_EVENT_WINDOW_CLOSE_REQUESTED ||
+           ((e->type == SDL_EVENT_KEY_DOWN || e->type == SDL_EVENT_KEY_UP) &&
+            e->key.which == SCRIPT_KEYBOARD);
+}
+
 static void script_tick(void) {
     if (script_done() || g_frame < g_script.start)
         return;
@@ -1039,6 +1041,7 @@ static void script_tick(void) {
             SDL_zero(e);
             e.type = k == 0 ? SDL_EVENT_KEY_DOWN : SDL_EVENT_KEY_UP;
             e.key.windowID = SDL_GetWindowID(g_win);
+            e.key.which = SCRIPT_KEYBOARD;
             e.key.scancode = (SDL_Scancode)t->code;
             e.key.key = SDL_GetKeyFromScancode(e.key.scancode, SDL_KMOD_NONE, false);
             e.key.down = k == 0;
@@ -1139,6 +1142,7 @@ static void run_overlay(void) {
         script_tick();
         SDL_Event e;
         while (SDL_PollEvent(&e)) {
+            if (!window_test_event(&e)) continue;
             switch (e.type) {
             case SDL_EVENT_QUIT:
                 result = OVERLAY_QUIT;
@@ -1189,7 +1193,7 @@ static void run_overlay(void) {
         exit(0);
     }
     if (result == OVERLAY_QUICK_SAVE || result == OVERLAY_QUICK_LOAD)
-        quick_request(result == OVERLAY_QUICK_LOAD);
+        slot_request(overlay_selected_slot(), result == OVERLAY_QUICK_LOAD, overlay_previous_save());
     LOGI("overlay", "resumed");
     if (g_audio && !g_refill_audio)
         SDL_ResumeAudioStreamDevice(g_audio);
@@ -1352,6 +1356,19 @@ void platform_vblank(void) {
     if (opt.show_fps)
         fps_tick();
     legacy_vblank();
+    stage4_display_tick();
+    if (g_trace_controls) {
+        DisplayInfo d;
+        gpu_display_info(&d);
+        Stage4HudState hud;
+        stage4_snapshot_hud(&hud);
+        LOGI("hud", "%ld %llu %u %u %u %u %u %u %u %u %u %d %u %u %u",
+             g_frame, (unsigned long long)g_gpu_flip_counter,
+             mem_r8(rg(0x800A4612u)), mem_r8(rg(0x800A4613u)), mem_r32(rg(0x800A49E8u)),
+             mem_r32(rg(0x800A48C4u)), mem_r32(rg(0x800A48CCu)), d.enabled, d.rgb24,
+             d.w, d.h, (int16_t)mem_r16(rg(0x8010C572u)), mem_r32(rg(0x8010C550u)) & 0xffffff,
+             g_legacy_active, hud.in_gameplay);
+    }
     if (opt.trace_game && g_region == REGION_USA) {
         uint32_t obj = mem_r32(0x800A49E8u) & 0x1fffffu;
         bool valid = obj >= 0x10000 && obj <= 0x1ffe00;
@@ -1448,7 +1465,7 @@ void platform_vblank(void) {
     script_tick();
     SDL_Event e;
     while (SDL_PollEvent(&e)) {
-        if (opt.window_test && e.type != SDL_EVENT_QUIT && e.type != SDL_EVENT_WINDOW_CLOSE_REQUESTED)
+        if (!window_test_event(&e))
             continue;
         if (opt.window_test && e.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED)
             g_quit = true;
@@ -1742,6 +1759,8 @@ static void parse_args(int argc, char **argv) {
             else if (!strcmp(v, "legacy")) {
                 /* Keep archived Stage 3 validation commands reproducible. */
                 settings_preset(&g_cfg, PRESET_LEGACY);
+                g_cfg.mouse_look = g_cfg.widescreen = g_cfg.quick_save = false;
+                g_cfg.video.texture_cache = g_cfg.video.mipmaps = false;
                 g_cfg.hd_text = g_cfg.modern_controls = false;
                 g_cfg.modern_hud = g_cfg.modern_lighting = false;
             }
@@ -2181,7 +2200,7 @@ int main(int argc, char **argv) {
     g_pgxp_world = g_pgxp_cpu && g_applied.pgxp_world;
     LOGI("ARLE", "Profile %s, Extras %d, PGXP CPU %d cull %d cache %d depth %d world %d",
          settings_profile(&g_cfg) == PRESET_VANILLA ? "Vanilla" :
-         settings_profile(&g_cfg) == PRESET_LEGACY ? "Legacy preview" : "Custom",
+         settings_profile(&g_cfg) == PRESET_LEGACY ? "Legacy Edition" : "Custom",
          g_applied.extras, g_pgxp_cpu, g_pgxp_cull, g_pgxp_cache, g_pgxp_depth, g_pgxp_world);
     LOGI("ARLE", "CPU %d%%, aspect %.3f, scale %dx, PGXP %d, HD %d, extra ammo %d, "
          "sprint %d%%, flashlight lock %d, map %d, quick save %d, flash limiter %d, "

@@ -1,9 +1,10 @@
 # Controls, interface and lighting preview
 
-The **Legacy preview** preset in Settings enables modern controls, HUD,
-text and lighting. Vanilla remains the first-run profile. An existing
-custom profile keeps its saved choices. The **Legacy Edition** section
-in the launcher and F2 lets you switch each feature separately.
+Choose **Legacy Edition** at first launch or under **Play mode** for
+widescreen, mouse look, modern controls, HUD, text and lighting.
+**Vanilla** keeps the original presentation. Existing profiles retain
+their saved choices. Use **Settings → Legacy Edition** or F2 to adjust
+individual features. Both modes support [snapshot slots](../README.md#save-and-resume).
 The original third-stage comparison is documented in [Stage 3](STAGE3.md).
 
 ## Playing

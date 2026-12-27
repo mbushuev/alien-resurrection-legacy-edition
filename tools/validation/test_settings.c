@@ -27,7 +27,17 @@ int main(int argc, char **argv) {
     assert(!s.automap && s.enemy_damage_pct == 100 && s.cpu_pct == 100);
     s.key[ACT_RELOAD][0] = BIND_WHEEL_UP;
     s.pad[ACT_INTERACT] = SDL_GAMEPAD_BUTTON_SOUTH;
+    strcpy(s.loc_lang, "ru");
     settings_preset(&s,PRESET_LEGACY);
+    assert(s.widescreen && s.aspect_w == 16 && s.aspect_h == 9);
+    assert(s.mouse_look && s.quick_save && s.modern_controls && s.modern_hud && s.hd_text);
+    assert(s.video.texture_cache && s.video.mipmaps && !strcmp(s.loc_lang,"ru"));
+    s.aspect_w = 21;
+    assert(settings_profile(&s) == PRESET_CUSTOM);
+    s.aspect_w = 16;
+    s.quick_save = false;
+    assert(settings_profile(&s) == PRESET_CUSTOM);
+    s.quick_save = true;
     assert(settings_profile(&s) == PRESET_LEGACY && s.pgxp_cpu && !s.extras);
     assert(s.legacy_60 && !s.legacy_balance && s.pgxp_world);
     assert(s.modern_lighting && s.contrast_lighting);
@@ -55,6 +65,7 @@ int main(int argc, char **argv) {
     assert(settings_load(&t,argv[1]));
     assert(!memcmp(&s.video,&t.video,sizeof s.video) && t.pgxp_depth && !t.pgxp_world && t.extras && t.automap);
     assert(t.legacy_60 && t.legacy_balance);
+    assert(t.mouse_look && t.quick_save && t.widescreen && !strcmp(t.loc_lang,"ru"));
     assert(t.modern_lighting && !t.contrast_lighting);
     char text[64];
     assert(!strcmp(action_label(&t,ACT_RELOAD,0,SDL_GAMEPAD_TYPE_UNKNOWN,text,sizeof text),"Wheel Up"));
@@ -71,6 +82,8 @@ int main(int argc, char **argv) {
     assert(settings_profile(&t) == PRESET_VANILLA && !t.pgxp && !t.extras && !t.automap);
     assert(t.key[ACT_RELOAD][0] == BIND_WHEEL_UP && t.video.msaa == 0);
     assert(!t.legacy_60 && !t.legacy_balance);
+    assert(!t.mouse_look && !t.quick_save && !t.widescreen && !t.modern_hud);
+    assert(!t.video.texture_cache && !t.video.mipmaps && !strcmp(t.loc_lang,"ru"));
     SDL_Quit();
     return 0;
 }

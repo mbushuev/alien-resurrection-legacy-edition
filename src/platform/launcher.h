@@ -56,6 +56,8 @@ bool overlay_open(SDL_Window *win, SDL_GPUDevice *dev, SDL_GPUTextureFormat fmt,
                   Settings *cfg, Settings *saved, const char *path, const OverlayInfo *info);
 void overlay_event(const SDL_Event *e);
 int overlay_update(void);
+int overlay_selected_slot(void);
+bool overlay_previous_save(void);
 void overlay_render(SDL_GPUCommandBuffer *cmd, SDL_GPUTexture *target, int w, int h);
 void overlay_close(void);
 

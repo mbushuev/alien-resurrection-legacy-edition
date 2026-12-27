@@ -3,10 +3,10 @@
 See [controls, interface and lighting](LEGACY_FEATURES.md) for the current Legacy preview.
 See the [Stage 3 checkpoint](STAGE3.md) for assumptions, remaining defects and reproduction steps.
 
-Select **Legacy preview** in Settings to use 2× graphics and a gameplay target
-of one update per NTSC refresh (about 59.83 Hz on SLUS-00633). Vanilla remains
-the first-run profile. Select either preset to restore original balance.
-Previously saved custom settings keep their existing frame-rate choice.
+Choose **Play mode → Legacy Edition** for 16:9, 2× rendering and a gameplay
+target of one update per NTSC refresh (about 59.83 Hz on SLUS-00633).
+The first interactive launch offers both modes. Existing custom profiles
+keep their frame-rate choice. Either preset restores original balance settings.
 
 Under **Gameplay** you can change **Legacy 60 FPS** and **Legacy balance**
 independently. These changes apply on the next gameplay update. To compare

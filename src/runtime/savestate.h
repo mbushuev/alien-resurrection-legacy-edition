@@ -55,6 +55,8 @@ void platform_state(StateIO *s); /* frontend: frame counter */
 void state_request_save(const char *path);
 void state_request_load(const char *path);
 bool state_request_pending(void);
+/* Same compatibility and payload checks as loading, without changing guest state. */
+const char *state_inspect(const char *path, uint32_t *crc);
 /* once per vblank: gives up on a request that found no safe point */
 void state_tick(void);
 void platform_state_done(bool save, bool ok, const char *message);

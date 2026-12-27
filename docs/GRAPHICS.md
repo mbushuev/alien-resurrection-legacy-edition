@@ -1,11 +1,15 @@
 # Graphics preview
 
-Use Settings in the launcher to choose a preset. Vanilla remains the first-run
-default. Legacy preview starts with conservative enhancements on the hardware
-renderer. It also selects the [USA gameplay clock](LEGACY.md). Use
-`--profile legacy --original-rate` to isolate graphics. For a one-time run, pass `--profile vanilla` or `--profile legacy`
-before other switches. The preset resets gameplay modifiers, skip intro, custom
-projection, optional camera controls and quick saves. It keeps device bindings.
+Choose **Play mode** at first launch or from the main menu. Legacy Edition
+selects 16:9, 2× rendering, filtered textures with mipmaps, high contrast
+lighting, mouse look, HD features and the [USA gameplay clock](LEGACY.md).
+Vanilla restores 4:3 and the original timing.
+
+For a one-time run, pass `--profile modern` for current Legacy Edition or
+`--profile vanilla` for Vanilla before other switches. The older
+`--profile legacy` command reproduces the Stage 3 comparison without
+the newer interface, mouse look, widescreen or lighting. Add
+`--original-rate` to that command to isolate graphics.
 A manual change outside a preset produces a Custom configuration. Extras are
 excluded unless explicitly enabled. Older modifier values are read but stay
 inactive until the Extras switch is turned on. A command-line modifier such as
@@ -78,7 +82,7 @@ mouse turns. Recoil and walking still use the current animation. The
 root XYZ in Q12. The `world` rows report frame, world vertex corrections,
 validated texture cells and depth-tested triangles submitted for drawing.
 The enhanced 4:3 view uses the central 364×224 picture on the game's
-384×240 scan. The default Vanilla preset keeps its existing framing.
+384×240 scan. The Vanilla preset keeps its existing framing.
 
 For a hands-off comparison use a fresh destination and a local recording
 created with `capture_duck.py --gpu --demo`. Allow about 8 GB for 4× PNGs.

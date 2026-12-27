@@ -2,7 +2,7 @@
 
 *Original vision. Modern hardware.*
 
-Vanilla Restoration is an unverified development snapshot. The independent fan project builds on AlienReRecomp by Diego de Dios and contributors. It has no official affiliation or endorsement. Argonaut Games developed the original PlayStation game.
+This is a development preview. The independent fan project builds on AlienReRecomp by Diego de Dios and contributors. It has no official affiliation or endorsement. Argonaut Games developed the original PlayStation game.
 
 | Platform | Package | Start |
 | --- | --- | --- |
@@ -10,6 +10,6 @@ Vanilla Restoration is an unverified development snapshot. The independent fan p
 | Linux x86_64 | `AlienResurrectionLE-0.1.0-dev-linux-x86_64.tar.gz` | `./AlienResurrectionLE` |
 | macOS | `AlienResurrectionLE-0.1.0-dev-macos.zip` | `Alien Resurrection Legacy Edition.app` |
 
-Keep your own legally obtained CUE and BIN tracks together. Select the CUE and choose **Start game**. Interpreted bundles contain no game code or assets. Settings and saved games use a separate AlienResurrectionLE profile. The original game contains flashing lights. An optional limiter applies to some level effects.
+Keep your own legally obtained CUE and BIN tracks together. Choose **Legacy Edition** for PC controls, 16:9 and dynamic lighting or **Vanilla** for original timing and presentation. Select the CUE and choose **Start game**. Use **F2** for Quicksave, nine manual slots with previews and previous saves. Interpreted bundles contain no game code or assets. Settings and saved games use a separate AlienResurrectionLE profile. The original game contains flashing lights. An optional limiter applies to some level effects.
 
 See the platform README, CREDITS.md and included licenses. Game content and trademarks belong to their respective owners.

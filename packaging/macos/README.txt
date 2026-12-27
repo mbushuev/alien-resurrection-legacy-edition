@@ -1,14 +1,14 @@
 Alien Resurrection: Legacy Edition
 Original vision. Modern hardware.
 
-Vanilla Restoration is a development build. This unofficial independent
+This is a development build. This unofficial independent
 fan project is based on AlienReRecomp by Diego de Dios and contributors.
 The original PlayStation game was developed by Argonaut Games.
 There is no official affiliation or endorsement.
 
 Use your own legally obtained Alien Resurrection disc image.
-Keep the CUE and its BIN files together. No game code or assets are
-included. Initial validation targets the USA release SLUS-00633.
+Keep the CUE and its BIN files together. Public builds contain no game
+code or assets. Initial validation targets the USA release SLUS-00633.
 
 Requirements
 ------------
@@ -18,11 +18,23 @@ Getting started
 ---------------
 1. Keep the package contents together.
 2. Open Alien Resurrection Legacy Edition.app.
-3. Choose Select disc image if needed, then Start game.
+3. On a fresh profile choose Legacy Edition or Vanilla.
+4. Choose Select disc image if needed, then Start game.
 
-F2 opens the host settings. F11 toggles fullscreen. Use a controller
-or WASD and arrows, Space to accept and Backspace to cancel.
-Mouse look, quick saves and gameplay enhancements are optional.
+Use Play mode to switch later. Existing settings stay until you pick
+a preset. Both presets keep the original damage and ammo settings.
+- Legacy Edition for PC. Widescreen 16:9, 2x resolution, mouse look,
+  modern controls, dynamic lighting and a 60 FPS target in USA gameplay.
+  HD text, HUD and wheels require the separate presentation pack.
+- Vanilla for the original 4:3 presentation, controls and timing.
+
+F2 opens the host menu. F11 toggles fullscreen.
+Use F2 > Save game or Load game for Quicksave and nine manual slots.
+Select a slot for its picture and date. Use Left or Right on Load game
+to switch to the backup after an overwrite. F5 and F9 use only Quicksave
+and are enabled in Legacy Edition. Older snapshots have no picture
+until saved again. Keep using memory card stations for long-term saves.
+
 The original contains flashing lights. Settings offers a limiter
 for some level lights. Movies and demos are unaffected.
 

@@ -117,6 +117,32 @@ static int scale_hud_amount(uint16_t code, int raw_val, bool *out_is_pct) {
     return raw_val;
 }
 
+/* The title screen owns a real player object. New Game writes the level
+ * number before retiring it, so neither the level nor the native panel
+ * call alone identifies a playable view. Keep this visual test separate
+ * from the input gate (interacting with a movie must still be possible). */
+static uint32_t menu_actor;
+static uint64_t panel_flip;
+
+void stage4_display_tick(void) {
+    if (!g_modern_controls && !g_modern_hud) return;
+    uint32_t p = mem_r32(PLAYER_OBJ_PTR);
+    if (!p || mem_r8(rg(0x800A4612u)) == 30) menu_actor = p;
+}
+
+static bool hud_scene(void) {
+    DisplayInfo d;
+    gpu_display_info(&d);
+    uint32_t p = mem_r32(PLAYER_OBJ_PTR);
+    unsigned level = mem_r8(rg(0x800A4612u));
+    if (!d.enabled || d.rgb24 || !level || level > 12 || !in_ram(p) || p == menu_actor)
+        return false;
+    /* The opening scripted camera still invokes both panel routines
+     * before the first cut. The USA actor loses this bit at handoff. */
+    if (g_region == REGION_USA && (mem_r32(p + 40) & 0x8000u)) return false;
+    return (mem_r32(rg(0x8010C550u)) & 0xffffffu) != 0;
+}
+
 void stage4_mark_hud_frame(uint32_t wpn_list_ptr, uint32_t itm_list_ptr) {
     uint32_t vb = mem_r32(rg(0x800A86A8u));
     int16_t hud_slide = (int16_t)mem_r16(rg(0x8010C550u) + 0x22u);
@@ -131,6 +157,7 @@ void stage4_mark_hud_frame(uint32_t wpn_list_ptr, uint32_t itm_list_ptr) {
     } else {
         C4.hud_streak = 1;
     }
+    panel_flip = g_gpu_flip_counter;
     C4.last_hud_vb = vb;
     C4.have_hud_vb = true;
 
@@ -228,6 +255,8 @@ void stage4_reset(void) {
     C4.wheel_open_vb = 0;
     C4.ui_sfx_pending = false;
     C4.wheel_aim_x = C4.wheel_aim_y = 0.0f;
+    menu_actor = 0;
+    panel_flip = 0;
     C4.last_hud_vb = 0;
     C4.have_hud_vb = false;
     C4.hud_streak = 0;
@@ -712,7 +741,7 @@ void stage4_weapon_update_exit(uint32_t saved_cur, uint32_t saved_prev, uint16_t
 void stage4_snapshot_hud(Stage4HudState *out) {
     memset(out, 0, sizeof *out);
     if (!g_modern_controls && !g_modern_hud) return;
-    out->in_gameplay = gameplay_live();
+    out->in_gameplay = gameplay_live() && hud_scene() && g_gpu_flip_counter - panel_flip <= 1;
     if (!out->in_gameplay) return;
     out->hud_visible = (mem_r32(HUD_HIDDEN_FLAG) == 0u);
 
@@ -725,16 +754,10 @@ void stage4_snapshot_hud(Stage4HudState *out) {
     if (tg > 1.0f) tg = 1.0f;
     if (tb > 1.0f) tb = 1.0f;
     float peak = fmaxf(tr, fmaxf(tg, tb));
-    if (peak < 0.01f) {
-        /* Fallback if 0x8010C550 hasn't been initialized yet on the first frame */
-        out->hud_fade = 1.0f;
-        out->hud_tint_r = out->hud_tint_g = out->hud_tint_b = 1.0f;
-    } else {
-        out->hud_fade = fmaxf(0.32f, fminf(1.0f, peak));
-        out->hud_tint_r = 0.35f + 0.65f * (tr / peak);
-        out->hud_tint_g = 0.35f + 0.65f * (tg / peak);
-        out->hud_tint_b = 0.35f + 0.65f * (tb / peak);
-    }
+    out->hud_fade = peak;
+    out->hud_tint_r = 0.35f + 0.65f * (tr / peak);
+    out->hud_tint_g = 0.35f + 0.65f * (tg / peak);
+    out->hud_tint_b = 0.35f + 0.65f * (tb / peak);
     int16_t hud_slide = (int16_t)mem_r16(rg(0x8010C550u) + 0x22u);
     if (hud_slide > 0) {
         float sf = 1.0f - (float)hud_slide / 3072.0f;

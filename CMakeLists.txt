@@ -144,6 +144,7 @@ set(RUNTIME_SRC
   src/platform/settings.c
   src/platform/discinfo.c
   src/platform/launcher.cpp
+  src/platform/save_slots.c
   src/platform/png.c
 )
 

@@ -30,8 +30,10 @@ of Argonaut Games' original release. Each module must pass its own tests before
 it joins the default experience.
 
 Vanilla is a permanent preservation option and the default regression profile.
-It starts with original timing, 4:3, 1× and no gameplay enhancements. Keep it
-available independently as the reference when the default eventually changes.
+It starts with original timing, 4:3, 1× and no gameplay enhancements.
+A fresh interactive launcher offers Legacy Edition and Vanilla side by side.
+Existing configurations retain their choices. Unattended comparisons keep
+Vanilla as their baseline unless a preset is supplied explicitly.
 
 Extras groups experimental upstream modifiers behind an explicit switch. They
 are outside Legacy Edition's balance and stability targets. Switching to either
@@ -247,5 +249,6 @@ independently of timing and graphics. Verify hazards, combat and scripted
 progression across later levels before considering either feature complete.
 The global CPU speed modifier in Extras remains a separate experiment.
 
-Later work includes modern controls and rumble, dynamic HD prompts, a unified
-menu, lighting, materials and OpenXR.
+[Controls, HD text and lighting](LEGACY_FEATURES.md) are available for
+testing in Legacy Edition. Further work includes rumble, menu integration,
+material tuning and OpenXR.

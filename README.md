@@ -2,61 +2,53 @@
 
 *Original vision. Modern hardware.*
 
-Alien Resurrection: Legacy Edition is an unofficial, open-source preservation project dedicated to bringing Argonaut Games' original 2000 PlayStation survival horror experience to modern platforms while preserving its gameplay, atmosphere, and identity.
+Play Argonaut Games’ 2000 PlayStation survival horror game on a modern computer. **Legacy Edition** offers mouse controls, widescreen rendering and dynamic lighting. **Vanilla** keeps the original presentation and pacing available in the same application.
 
-Built on [AlienReRecomp](https://github.com/DiegoDeDios/AlienReRecomp), Legacy Edition aims to offer a modern way to play while keeping the original experience available in Vanilla Mode.
+This independent, open-source fan port builds on [Diego de Dios’ AlienReRecomp](https://github.com/DiegoDeDios/AlienReRecomp). You need your own legally obtained disc image. The public interpreter reads the game from that image and leaves it untouched. Public builds do not include original game assets.
 
-A legally obtained original copy of Alien Resurrection is required.
-No original game assets are distributed with this project.
-
-## Independent fork
-
-[Alien Resurrection: Legacy Edition](https://github.com/mbushuev/alien-resurrection-legacy-edition) is a separately maintained version of [Diego de Dios' AlienReRecomp](https://github.com/DiegoDeDios/AlienReRecomp). Vanilla Mode preserves the PlayStation release as our comparison point for pacing, difficulty, artwork and sound. Changes to gameplay and presentation are opt-in. The original disc stays untouched.
-
-Development takes place on [`vanilla-restoration`](https://github.com/mbushuev/alien-resurrection-legacy-edition/tree/vanilla-restoration). The [`main` branch](https://github.com/mbushuev/alien-resurrection-legacy-edition/tree/main) preserves the unmodified upstream starting point. See [Credits](CREDITS.md) for the original developers and upstream contributions.
-
-## Current development milestone
-
-**Stage 3 · USA gameplay timing preview · v0.1.0-dev**
-
-Choose a preset in **Settings → Play profile** before starting. Individual changes are marked Custom. Both presets turn off Extras. Your disc selection, bindings, window and graphics API remain available.
-
-| Selection | What it does |
-| --- | --- |
-| Vanilla | Default and permanent preservation reference. Original CPU budget, 4:3, 1×, integer geometry and unfiltered textures. |
-| Legacy preview | Targets 60 FPS in USA gameplay with 2×, PGXP CPU and culling, true colour, bilinear filtering and Lanczos video. Original balance. Menus and demos keep stock timing. |
-| Extras | Separate, disabled group of experimental upstream options. Changes to ammo, damage, battery, movement and CPU speed can affect balance and stability. |
-
-**Settings → Gameplay** has independent switches for Legacy 60 FPS and Legacy balance. Both presets reset balance to original. Pick Legacy again to upgrade an old custom profile. See the [timing and balance preview](docs/LEGACY.md) for what changes, save implications and test coverage.
-
-F2 opens the in-game settings. Some graphics changes apply at next start. [Graphics options and tests](docs/GRAPHICS.md) cover custom profiles, hardware limits and validation. The [roadmap](docs/PROJECT.md) describes the work still ahead, including later-level validation and modern controls.
-
-Alien Resurrection LE (ARLE) is in development. Initial testing covers the USA disc, the opening movies, menu, attract mode and the beginning of level one. Timing and gameplay parity remain under investigation. See the [Windows research log](docs/research/2026-12-26-windows.md), [post-intro timing comparison](docs/research/2026-12-26-timing.md), [audio sync and first-room measurements](docs/research/2026-12-26-av.md) and [validation plan](docs/VANILLA.md).
+**Development preview · v0.1.0-dev** · [Active fork](https://github.com/mbushuev/alien-resurrection-legacy-edition/tree/vanilla-restoration) · [Unmodified upstream starting point](https://github.com/mbushuev/alien-resurrection-legacy-edition/tree/main) · [Credits](CREDITS.md)
 
 ## Start playing
 
-1. Keep the original `.cue` and all its `.bin` tracks together. The USA release is `SLUS-00633`. The inherited European path (`SLES-02913`) uses NTSC timing and has not been validated for PAL accuracy.
-2. Open `AlienResurrectionLE.exe` on Windows, `./AlienResurrectionLE` on Linux or `Alien Resurrection Legacy Edition.app` on macOS. [Build instructions](docs/BUILDING.md) cover each platform.
-3. Choose **Select disc image** and open the CUE if it was not detected. A folder named `ISO` beside the unpacked Windows package is detected automatically. Choose **Start game**.
+1. Keep the original `.cue` and all its `.bin` tracks together. Testing focuses on the USA disc (`SLUS-00633`). The European path (`SLES-02913`) currently uses NTSC timing.
+2. Open `AlienResurrectionLE.exe` on Windows, `./AlienResurrectionLE` on Linux or `Alien Resurrection Legacy Edition.app` on macOS. See [build instructions](docs/BUILDING.md). No external emulator or BIOS is required to play.
+3. On a fresh profile, choose a mode. Choose **Select disc image** if the launcher did not find the CUE, then **Start game**. Windows also checks an `ISO` folder next to the unpacked package.
 
-The packaged interpreter reads code and content from your disc. DuckStation and an external BIOS are only needed for independent reference tests.
+## Which mode should I choose?
 
-## Original behavior and optional settings
+| | Legacy Edition · recommended for PC | Vanilla · original presentation |
+| --- | --- | --- |
+| Display | 16:9, 2× internal resolution, stabilized geometry, filtered textures | 4:3, 1×, original geometry and textures |
+| Timing | Targets 60 FPS in USA gameplay. Original movie and menu timing | Original CPU budget and gameplay timing |
+| Controls | Mouse look, separate use and reload, sprint | Original stick response and button scheme |
+| Light and interface | Per-pixel light and flashlight shadows. Optional HD interface and radial menus | Original lighting, HUD and text |
+| Save options | F2 slots and F5/F9 shortcuts | F2 slots. Shortcuts off by default |
 
-First launch uses the original intro, 4:3 presentation, 1× internal resolution, integer geometry, disc artwork, a fixed 100% CPU budget and the game's own stick handling. The game's Invert Y setting and saved options take precedence. No sprint, extra ammunition, unlimited battery, map, quick saves, direct mouse look or damage adjustments are applied by default.
+Choose **Play mode** in the launcher to switch. Existing profiles keep their settings. **Custom** means your selection differs from the presets. Choosing a preset replaces those options and keeps the disc, language, bindings and saves. Both presets turn off experimental **Extras** and the optional **Legacy balance** changes.
 
-The original game contains flashing lights. **Settings → Extras → Enable experimental modifiers → Limit flashing lights** enables the upstream limiter for some level lights. Other effects, demos and movies are unaffected.
+The [HD text, translated screens, HUD and wheels](docs/LEGACY_FEATURES.md) need a separate presentation pack. Without it, the original text and HUD remain. [Modern lighting](docs/GRAPHICS.md) requires hardware rendering and PGXP. Some changes take effect after restart.
 
-| Action | Default input |
-| --- | --- |
-| Move and look | Left and right sticks, or WASD and arrows |
-| Navigate, accept, go back | D-pad or arrows, Space, Backspace |
-| Fire, action, use item | Left Ctrl, F, E |
-| Original pause | Start or Esc |
-| Host settings | F2 or hold Select + Start |
-| Fullscreen | F11 |
+This preview has known [combat and timing differences](docs/STAGE3.md). The [60 FPS target and optional balance changes](docs/LEGACY.md) are separate settings. Full campaign and PAL parity are still under review. See the [roadmap](docs/PROJECT.md) and [validation plan](docs/VANILLA.md).
 
-Use **Controls** to opt into direct mouse look or responsive sticks. **Reset to defaults** on Settings and **Reset controls** on Controls reset their respective pages. Gameplay and rendering enhancements inherited from AlienReRecomp are optional. Higher CPU settings also enable its high-frame-rate adjustments.
+## Controls
+
+| Action | Legacy Edition | Vanilla |
+| --- | --- | --- |
+| Move and look | WASD and mouse | Sticks or WASD and arrows |
+| Interact / reload | E / R | F for the original action |
+| Flashlight / use selected item | F after pickup / G | Select an item and press E to use it |
+| Choose weapon / item | Hold Q / Tab with the HD pack | Original inventory |
+| Host menu / fullscreen | F2 or hold Select + Start / F11 | Same |
+
+See [controls and interface](docs/LEGACY_FEATURES.md) for wheel behavior and **Controls** in the launcher for bindings. The original game contains flashing lights. **Settings → Extras → Enable experimental modifiers → Limit flashing lights** limits some level lights. Other effects, demos and movies are unaffected.
+
+## Save and resume
+
+Use **F2 → Save game** or **Load game**. The first entry is **Quicksave**. The nine manual slots are independent. In Legacy Edition, **F5** replaces only Quicksave and **F9** loads it. In the menu, select a row to see the screenshot, level, section and local time. Confirm loads and overwrites. Use **Left / Right** or the backup button on the load screen to switch between the current entry and its previous version.
+
+The original `quicksave.state` still works. Older saves show a placeholder until you save again. Keep each `.state` file with its `.preview` and any `.bak` files when copying a profile. Missing images do not block loading. If a save is damaged or incompatible, try its backup and save to an empty slot.
+
+Snapshots wait for a safe point and depend on disc and runtime compatibility. **Save at a station** for lasting progress on the memory card, especially before changing builds.
 
 ## Progress and profiles
 
@@ -66,7 +58,7 @@ Use **Controls** to opt into direct mouse look or responsive sticks. **Reset to 
 | Linux | `$XDG_DATA_HOME/AlienResurrectionLE/` or `~/.local/share/AlienResurrectionLE/` |
 | macOS | `~/Library/Application Support/AlienResurrectionLE/` |
 
-ARLE keeps its own `config.ini`, raw cards, optional `quicksave.state` and texture overrides. It never searches upstream profiles. On Windows, launches without a console log to `AlienResurrectionLE.log`. Run `--version` for the build ID.
+ARLE keeps its own `config.ini`, raw cards, snapshot slots and texture overrides. It never searches upstream profiles. On Windows, launches without a console log to `AlienResurrectionLE.log`. Run `--version` for the build ID.
 
 Save normally at a station. For a one-time import, close the game and run the following from the Windows package directory, substituting your own raw 128 KiB card path.
 
