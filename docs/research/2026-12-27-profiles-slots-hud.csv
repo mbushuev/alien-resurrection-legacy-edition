@@ -1,0 +1,16 @@
+run,first_hud_tick,last_hud_tick,consecutive_ticks,total_route_ticks
+modernbase,878,895,18,2750
+modernbase,1530,1557,28,2750
+modernbase,2572,2750,179,2750
+modernnew,2572,2750,179,2750
+fullnew,10887,11550,664,11550
+publicHud/skip,2572,2750,179,2750
+publicHud/full,10887,11550,664,11550
+releaseHud/skip,2572,2750,179,2750
+releaseHud/full,10887,11550,664,11550
+public/nopack/run/bareHud/skip,2573,2750,178,2750
+public/nopack/run/bareHud/full,10887,11550,664,11550
+public/plain/run/bareHud/skip,2573,2750,178,2750
+public/plain/run/bareHud/full,10887,11550,664,11550
+finalHud/skip,2572,2750,179,2750
+finalHud/full,10887,11550,664,11550
