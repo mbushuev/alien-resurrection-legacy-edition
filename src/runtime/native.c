@@ -844,13 +844,15 @@ void ALIEN_800343FC(CPU *c) {
             int y2 = (int16_t)(mem_r32(p + 24) >> 16);
             int w = x1 - x0;
             int h = y2 - y0;
-            if (w == 2 && h == 2) {
-                /* The marker moves in from negative X during pickup. */
+            /* During deployment 3373C clamps the left edge to zero.
+             * The right edge is still signed and carries the original X.
+             * Only the player and contacts have heights of 2 and 7. */
+            if (h == 2 && (w == 2 || (x0 == 0 && w < 2))) {
                 have_center = true;
-                cx = x0;
+                cx = x1 - 2;
                 cy = y0;
-            } else if (w == 7 && h == 7 && nb < 16) {
-                bx[nb] = x0 + 3;
+            } else if (h == 7 && (w == 7 || (x0 == 0 && w < 7)) && nb < 16) {
+                bx[nb] = x1 - 4;
                 by[nb] = y0 + 3;
                 nb++;
             }
