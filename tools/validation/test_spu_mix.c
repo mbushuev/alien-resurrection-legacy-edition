@@ -232,6 +232,10 @@ int main(void) {
         last=x;
     }
     CHECK(room_gain(0)==0 && room_gain(-6144)==-room_gain(6144));
+    CHECK(room_loop(0,0x41));
+    CHECK(!room_loop(0x10e88c,0x41));  /* Actor with repeat bit. */
+    CHECK(!room_loop(0,0x11) && !room_loop(0,0x101));
+    CHECK(!room_loop(0,0x401) && !room_loop(0,0x141));
     test_ears();
     test_paths();
     test_distance();

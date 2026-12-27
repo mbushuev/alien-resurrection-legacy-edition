@@ -22,8 +22,15 @@ typedef struct {
     float direction[3];
     unsigned cursor;
     uint32_t owner;
-    bool initialized;
+    bool initialized, ambient;
 } SpatialVoice;
+
+/* An actorless persistent emitter carries the game's signed stereo
+ * image. A temporary detach or a repeat flag on an actor alone is
+ * insufficient to classify a sound as a room loop. */
+static inline bool room_loop(uint32_t actor, uint32_t flags) {
+    return !actor && flags==0x41;
+}
 
 static inline float cubic_sample(float a, float b, float c, float d, float t) {
     return b + .5f*t*((c-a)+t*((2*a-5*b+4*c-d)+t*(3*(b-c)+d-a)));

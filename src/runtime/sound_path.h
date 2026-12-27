@@ -2,6 +2,9 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+/* Camera observations are also needed when PGXP is disabled. */
+bool spu_uses_listener(void);
+
 /* US disc. Build one read-only room graph per listener update. */
 typedef struct {
     int listener, source;

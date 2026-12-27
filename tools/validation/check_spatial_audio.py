@@ -108,6 +108,39 @@ def check_paths(folder, label, mode):
         require(any(r[4] == "15" and 0 < float(r[9]) < .8 for r in paths), "Missing corner route")
 
 
+def check_listener(exe, cue, root):
+    # A persistent room source in 3.1 changes gains as the camera turns.
+    # Compare only the section with that loop and no point emitters.
+    def turn(label, section, mode, action):
+        folder = root / label
+        capture(exe, cue, folder,
+                f"--trace-spatial --trace-av --trace-actors --audio-mode {mode} --wav audio.wav "
+                f"--frames 2760 --press 865:cross:8 --poke 874:a4612:{section}:2 "
+                f"--poke 874:96bbe:{section}:2 --press 1920:cross:6 {action}")
+        log = (folder/"run.log").read_text(errors="replace").splitlines()
+        return {key: [r[10:].split() for r in log if r.startswith(f"[I {key:5}] ")]
+                for key in ("av", "walls", "hrtf", "bed")}
+
+    fight = turn("fight", "907", 2, "--no-pgxp --stick 2300:650:128:0:128:128")
+    warriors = [r for r in fight["hrtf"] if r[-1] == "21"]
+    az = [abs(math.degrees(math.atan2(float(r[7]), float(r[9])))) for r in warriors]
+    require(len(fight["walls"]) > 200 and az and min(az) < 70 and max(az) > 120,
+            "Missing listener or directional enemy tracking with PGXP off")
+    action = "--mouse 2240:60:42:0 --mouse 2440:60:-42:0"
+    stereo = turn("bed1", "103", 1, action)
+    ears = turn("bed3", "103", 2, action)
+    require(ears["bed"] == stereo["bed"] and len({tuple(r[-2:]) for r in ears["bed"]}) > 15,
+            "Missing dynamic game stereo gains in 3.1")
+    require(not ears["hrtf"], "A room loop received a point-source ear filter")
+    for run in (fight, stereo, ears):
+        require(run["av"] and run["av"][-1][0] == "2760" and not any(int(r[4]) for r in run["av"]),
+                "Camera replay incomplete or dropped samples")
+    require(stereo["av"] == ears["av"] and
+            (root/"bed1/audio.wav").read_bytes() == (root/"bed3/audio.wav").read_bytes(),
+            "Binaural changed the isolated stereo bed")
+    print("Room loop retained, enemy tracking without PGXP OK")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("exe", "cue", "output"):
@@ -164,6 +197,7 @@ def main():
                       for i in range(10) for k, value in enumerate((1930, 330, 4561-i*3)))
     _, dirs = replay("907", "height", 2, height)
     require(sum(el > 60 for _, el in dirs[21]) >= 3, "Missing overhead warrior")
+    check_listener(exe, cue, root)
     print("Acoustic checks passed")
 
 

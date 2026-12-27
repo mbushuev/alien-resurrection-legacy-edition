@@ -70,6 +70,10 @@ void spu_set_mix(int mode, bool trace) {
     LOGI("audio","SPU mixer %d (0 PS1, 1 enhanced, 2 headphones)",mode);
 }
 
+bool spu_uses_listener(void) {
+    return mix_mode!=0;
+}
+
 static uint32_t sound_ptr(uint32_t addr) {
     uint32_t p = mem_r32(addr) & 0x1fffffffu;
     return p >= 0x10000 && p <= 0x1ffc00 && !(p&3) ? p : 0;
@@ -121,6 +125,10 @@ static void locate_voices(unsigned frame, uint32_t sends) {
             v->owner = 0;
             continue;
         }
+        /* 80028D58..80028DA8 keeps the actorless loop alive. Preserve
+         * its original signed stereo gains through the same obstruction
+         * and reverb path, independent of turn angle or channel index. */
+        v->ambient=room_loop(actor,flags);
         float source[3],delta[3],local[3];
         for (int j=0;j<3;j++) source[j]=(int32_t)mem_r32(owner+0x34+j*4)/4096.f;
         bool probe=refresh || v->owner!=owner;
@@ -146,13 +154,16 @@ static void locate_voices(unsigned frame, uint32_t sends) {
                 LOGI("path","%u %u %x %x %u %x %d %d %.3f %.3f %.0f %.0f %.0f %.0f %.0f %.0f",
                      frame,i,V[i].start,actor,actor_type(actor),flags,path->listener,path->source,
                      path->door,path->bend,source[0],source[1],source[2],path->via[0],path->via[1],path->via[2]);
-                if (mix_mode==2 && (v->owner!=owner || actor))
+                if (v->ambient)
+                    LOGI("bed","%u %u %x %x %x %04x %04x",frame,i,V[i].start,owner,flags,
+                         V[i].vol_l,V[i].vol_r);
+                if (mix_mode==2 && !v->ambient && (v->owner!=owner || actor))
                     LOGI("hrtf","voice %u owner %x flags %x XYZ %.1f %.1f %.1f vol %04x %04x frame %u actor %x type %u",
                          i,owner,flags,local[0],local[1],local[2],V[i].vol_l,V[i].vol_r,frame,actor,actor_type(actor));
             }
         }
         v->owner = owner;
-        if (mix_mode==2) spatial_target(v,local[0],local[1],local[2]);
+        if (mix_mode==2 && !v->ambient) spatial_target(v,local[0],local[1],local[2]);
     }
     fx.new_keys=0;
 }
@@ -640,7 +651,7 @@ void spu_generate(int16_t *out, int frames) {
                         send_l+=send*gl;
                         send_r+=send*gr;
                     }
-                    if (mix_mode==2 && (fx.voice[i].owner || fx.voice[i].level))
+                    if (mix_mode==2 && !fx.voice[i].ambient && (fx.voice[i].owner || fx.voice[i].level))
                         spatial_mix(fx.voice+i,smooth*sqrtf(.5f*(gl*gl+gr*gr)),&a,&b);
                     left+=a;
                     right+=b;

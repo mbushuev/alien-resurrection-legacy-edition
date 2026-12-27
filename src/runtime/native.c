@@ -6,6 +6,7 @@
 #include <stdlib.h>
 
 #include "camera.h"
+#include "sound_path.h"
 #include "enemy_damage.h"
 #include "pgxp.h"
 #include "legacy.h"
@@ -851,8 +852,9 @@ void ALIEN_8001EEC0(CPU *c) {
         g_camera.reset_filter = !g_camera.view_valid || g_camera.await_world;
         g_camera.await_world = g_modern_controls && g_pgxp_cpu && g_region == REGION_USA;
         for (int j = 0; j < 3; j++) g_camera.step[j] = 0;
-        camera_observe(c->gte.ctrl, false);
     }
+    if (g_pgxp || spu_uses_listener())
+        camera_observe(c->gte.ctrl, false);
 }
 
 void ALIEN_80020848__orig(CPU *c);
@@ -1355,7 +1357,10 @@ bool native_enabled(uint32_t addr) {
     case 0x8004DEA8: case 0x800519D0: return damage_enabled();
     case 0x80032530: return g_stick_direct || g_modern_controls;
     case 0x8005ECBC: return g_stick_direct || g_mouse_look || g_scripted_mouse || g_modern_controls;
-    case 0x8001EEC0: case 0x80020848: return g_camera.fov_deg > 0 || g_modern_lighting || g_trace_lighting || (g_modern_controls && g_pgxp_cpu);
+    case 0x8001EEC0:
+        if (spu_uses_listener()) return true;
+        /* fall through */
+    case 0x80020848: return g_camera.fov_deg > 0 || g_modern_lighting || g_trace_lighting || (g_modern_controls && g_pgxp_cpu);
     case 0x80033A9C: return g_ws_enabled || g_automap_enabled || g_modern_hud || g_modern_controls;
     case 0x800343FC: return g_ws_enabled || g_modern_hud || g_modern_controls;
     case 0x80034A50: return g_ws_enabled || g_modern_hud;

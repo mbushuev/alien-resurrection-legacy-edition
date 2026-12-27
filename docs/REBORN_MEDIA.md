@@ -20,6 +20,8 @@ Both modes track sliding door travel and routes between connected rooms. Behind 
 
 The same processing covers every verified world emitter, including enemies, weapons, impacts and machinery. Your own weapon and footsteps still excite the room when the game enables their effect send. Menu sounds, speech and non-positional tracks keep their original routing.
 
+In 3D, persistent background loops with no attached actor retain their original left and right gains, including the sign of each channel as you turn. These sources still pass through door, corner, distance and room processing. Enemy voices, impacts and other point sources keep their binaural cues. Camera tracking for sound also works with PGXP disabled.
+
 For 3D Binaural, select stereo headphones and disable additional virtual surround processing. The renderer interpolates ear filters and delays from 368 [MIT KEMAR measurements](https://sound.media.mit.edu/resources/KEMAR.html) by Bill Gardner and Keith Martin. Copyright 1994 MIT Media Laboratory. Elevation is clamped below −40°. Perceived height and front/back separation vary with the listener. Player-owned footsteps and channels without a verified world position keep their game stereo balance.
 
 Effects are processed at the 44.1 kHz SPU clock. Game state, speech interrupts and voice lifetime remain on the PS1 path. Changing modes or loading a state seeds the main room effect from the emulated delay memory and resets the added filters.
