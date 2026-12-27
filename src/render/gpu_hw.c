@@ -3342,16 +3342,23 @@ static bool prepare_glow(const DisplayInfo *d, SDL_GPUTexture **coverage,
     return true;
 }
 
+typedef struct {
+    SDL_GPUTexture *coverage, *reflection;
+    bool glow;
+} SceneLight;
+
 static void display_pass(SDL_GPUTexture *target, SDL_GPUGraphicsPipeline *pipe,
-                         int tw, int th) {
+                         int tw, int th, const SceneLight *ready) {
     DisplayInfo d;
     gpu_display_info(&d);
     float dw = (float)tw, dh = (float)th;
     bool hd_ready = false;
     if (d.enabled) {
-        init_hd_overlay();
-        hd_screen_update(g_vram, d.x, d.y, d.w, d.h, d.rgb24,
-                         g_ws_enabled && g_ws_aspect > 1.45f);
+        if (!ready) {
+            init_hd_overlay();
+            hd_screen_update(g_vram, d.x, d.y, d.w, d.h, d.rgb24,
+                             g_ws_enabled && g_ws_aspect > 1.45f);
+        }
         if (d.rgb24 && movie_present(H.cmd,target,tw,th)) return;
         float aspect = display_aspect(&d);
         if (g_ws_enabled && d.rgb24 && d.w == 320 && d.h == 240 && movie_wide()) {
@@ -3372,8 +3379,9 @@ static void display_pass(SDL_GPUTexture *target, SDL_GPUGraphicsPipeline *pipe,
             hd_ready = true;
         }
     }
-    SDL_GPUTexture *coverage = NULL, *reflection = NULL;
-    bool glow = prepare_glow(&d, &coverage, &reflection);
+    SDL_GPUTexture *coverage=ready ? ready->coverage : NULL;
+    SDL_GPUTexture *reflection=ready ? ready->reflection : NULL;
+    bool glow=ready ? ready->glow : prepare_glow(&d, &coverage, &reflection);
     SDL_GPUColorTargetInfo ct = {.texture = target,
                                  .clear_color = {0, 0, 0, 1},
                                  .load_op = SDL_GPU_LOADOP_CLEAR,
@@ -3480,7 +3488,7 @@ void render_benchmark(void) {
     if (!H.dev) fatal("Benchmark needs hardware rendering");
     present_prepare();
     ensure_offscreen(1920, 1080);
-    display_pass(H.offscreen, H.disp_off_pipe, 1920, 1080);
+    display_pass(H.offscreen, H.disp_off_pipe, 1920, 1080, NULL);
     submit_frame();
 }
 
@@ -3489,13 +3497,36 @@ void render_present(void) {
         return;
     present_prepare();
     if (H.win && !H.cfg.headless) {
+        SceneLight light={0};
+        const SceneLight *ready=NULL;
+        // The scene, traced visibility and depth work are independent
+        // of the back buffer. Queue them before a possibly blocking
+        // swapchain acquire. The display submission and its fence stay
+        // on this same queue, preserving order and the in-flight limit.
+        if (g_ray_tracing && H.direct_count && H.direct_frame<=g_gpu_flip_counter &&
+            g_gpu_flip_counter-H.direct_frame<=1) {
+            DisplayInfo d;
+            gpu_display_info(&d);
+            if (d.enabled && !d.rgb24 && stage4_is_gameplay_live() && !movie_inset()) {
+                init_hd_overlay();
+                hd_screen_update(g_vram,d.x,d.y,d.w,d.h,d.rgb24,g_ws_enabled && g_ws_aspect>1.45f);
+                if (g_pgxp && g_pgxp_cpu && !g_ws_enabled && !H.cfg.software)
+                    gpu_active_area(&d);
+                light.glow=prepare_glow(&d,&light.coverage,&light.reflection);
+                ready=&light;
+            }
+            if (!SDL_SubmitGPUCommandBuffer(H.cmd))
+                fatal("submit traced scene: %s",SDL_GetError());
+            H.cmd=NULL;
+            ensure_cmd();
+        }
         SDL_GPUTexture *sw = NULL;
         Uint32 w = 0, h = 0;
         if (!SDL_WaitAndAcquireGPUSwapchainTexture(H.cmd, H.win, &sw, &w, &h)) {
             LOGW("render", "swapchain: %s", SDL_GetError());
         }
         if (sw) {
-            display_pass(sw, H.disp_pipe, (int)w, (int)h);
+            display_pass(sw, H.disp_pipe, (int)w, (int)h, ready);
             if (H.overlay)
                 H.overlay(H.cmd, sw, (int)w, (int)h);
         }
@@ -3506,7 +3537,7 @@ void render_present(void) {
         int w = (int)((float)h * (g_ws_enabled ? g_ws_aspect : 4.0f / 3.0f) + 0.5f);
         ensure_offscreen(w, h);
         if (H.capture_wanted) ensure_download(w, h);
-        display_pass(H.offscreen, H.disp_off_pipe, w, h);
+        display_pass(H.offscreen, H.disp_off_pipe, w, h, NULL);
         if (g_trace_hud_layout)
             LOGI("layout", "%d %d %d %d %d", w, h, d.enabled, d.rgb24, hd_screen_is_active());
         if (!H.capture_wanted) {
@@ -3597,7 +3628,7 @@ bool render_capture_window(uint8_t **rgb, int *w, int *h) {
         return false;
     }
     present_prepare();
-    display_pass(t, H.disp_pipe, pw, ph);
+    display_pass(t, H.disp_pipe, pw, ph, NULL);
     if (H.overlay)
         H.overlay(H.cmd, t, pw, ph);
     SDL_GPUCopyPass *cp = SDL_BeginGPUCopyPass(H.cmd);
