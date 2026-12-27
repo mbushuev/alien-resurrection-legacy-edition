@@ -16,7 +16,7 @@ extern "C" {
 #endif
 
 #define STAGE6_MAX_LIGHTS 64u
-#define STAGE6_ROOM_SHADOWS 2u
+#define STAGE6_ROOM_SHADOWS 4u
 #define STAGE6_FACE_SIZE 384u
 #define STAGE6_MAX_CELLS 4096u
 #define STAGE6_LIGHT_SEGMENT (1u << 3)
@@ -31,6 +31,7 @@ extern "C" {
 #define STAGE6_F_ENABLE_SHADOWS  (1u << 1)
 #define STAGE6_F_ENABLE_SPECULAR (1u << 2)
 #define STAGE6_F_ENABLE_FOG      (1u << 3)
+#define STAGE6_F_CONTRAST        (1u << 6)
 #define STAGE6_F_ENABLE_BOUNCE   (1u << 5)
 #define STAGE6_F_DITHER_PS1      (1u << 4)
 
@@ -44,7 +45,7 @@ typedef struct Stage6VertUniform {
     float view_to_world[3][4];
 } Stage6VertUniform;
 
-/* Storage Buffer Light Entry (set = 2, binding = 5) — 64 bytes, std430 */
+/* Storage Buffer Light Entry (set = 2, binding = 6) — 64 bytes, std430 */
 typedef struct Stage6GpuLight {
     float pos[3];          /* +0x00: camera-space position (GTE units) */
     float radius;          /* +0x0C: attenuation radius (GTE units) */
@@ -58,7 +59,7 @@ typedef struct Stage6GpuLight {
     uint32_t shadow_slot;  /* +0x3C: one-based room cubemap, 0 = none */
 } Stage6GpuLight;
 
-/* Fragment Uniform Buffer (set = 3, binding = 0) — 80 bytes, std140 */
+/* Fragment Uniform Buffer (set = 3, binding = 0) — 128 bytes, std140 */
 typedef struct Stage6FragUniform {
     float camera_pos[3];      /* +0x00: world-space eye position */
     float scale;              /* +0x0C: internal resolution scale */
@@ -74,6 +75,7 @@ typedef struct Stage6FragUniform {
     uint32_t pass;            /* +0x44: PS1 semi-transparency pass (0/1/2) */
     uint32_t cell_count;      /* +0x48 */
     float lamp_tan_half;      /* +0x4C */
+    float cube_axis[3][4];    /* +0x50: view to local shadow axes */
 } Stage6FragUniform;
 
 #define STAGE6_LAMP_NEAR 2.0f

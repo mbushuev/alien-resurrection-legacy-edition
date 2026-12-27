@@ -17,6 +17,7 @@ layout(set = 2, binding = 1) uniform sampler2D decoded;
 layout(set = 2, binding = 2) uniform sampler2D shadow_map;
 layout(set = 2, binding = 3) uniform sampler2D room_map;
 layout(set = 2, binding = 4) uniform sampler2D surface_map;
+layout(set = 2, binding = 5) uniform sampler2D material_map;
 
 struct GpuLight {
     vec3 pos;
@@ -31,7 +32,7 @@ struct GpuLight {
     uint shadow_slot;
 };
 
-layout(std430, set = 2, binding = 5) readonly buffer LightBuffer {
+layout(std430, set = 2, binding = 6) readonly buffer LightBuffer {
     GpuLight lights[64];
     uvec2 cells[];
 } lb;
@@ -51,6 +52,7 @@ layout(std140, set = 3, binding = 0) uniform Stage6FragUni {
     uint pass;
     uint cell_count;
     float lamp_tan_half;
+    vec4 cube_axis[3];
 } u;
 
 #include "common.glsl"
@@ -64,6 +66,7 @@ const uint F_ENABLE_LIGHTING = 1u;
 const uint F_ENABLE_SHADOWS  = 2u;
 const uint F_ENABLE_SPECULAR = 4u;
 const uint F_ENABLE_FOG      = 8u;
+const uint F_CONTRAST = 64u;
 const uint F_ENABLE_BOUNCE = 32u;
 const uint F_DITHER_PS1      = 16u;
 
@@ -157,7 +160,9 @@ float sample_flashlight_shadow(vec4 sc, vec3 Ng, vec3 ray, vec3 axis) {
     // Relative blocker separation (receiverZ / blockerZ - 1). Keep
     // contact edges tight, widen only behind a genuinely closer blocker.
     float separation = dot(max(gap, vec4(0.0)), vec4(0.25)) / q;
-    float radius = 0.38 + 1.85 * smoothstep(0.0, 0.28, separation);
+    float penumbra = smoothstep(0.0, 0.28, separation);
+    float radius = (u.flags & F_CONTRAST) != 0u ? 0.26 + 0.88 * penumbra
+                                               : 0.38 + 1.85 * penumbra;
     vec2 dx = radius * vec2(0.924, 0.383);
     vec2 dy = vec2(-dx.y, dx.x);
     float edges = beam_tap(st, dx, z, slope) + beam_tap(st, -dx, z, slope)
@@ -212,6 +217,9 @@ vec3 local_bounce(vec4 sc, vec3 normal, vec3 ray, vec3 axis) {
 // Six 90 degree views in +X,-X,+Y,-Y,+Z,-Z order. The vertical
 // faces use +X for "up", matching stage6_build_spot_matrix.
 float room_visibility(vec3 ray, vec3 N, float radius, uint slot) {
+    mat3 basis = transpose(mat3(u.cube_axis[0].xyz, u.cube_axis[1].xyz, u.cube_axis[2].xyz));
+    ray = basis * ray;
+    N = basis * N;
     vec3 a = abs(ray);
     int k = a.x >= a.y && a.x >= a.z ? 0 : (a.y >= a.z ? 1 : 2);
     float z = a[k];
@@ -287,6 +295,22 @@ vec3 eval_ggx_specular(vec3 N, vec3 V, vec3 L, float roughness, vec3 F0) {
     return min(spec, vec3(1.8)) * ndotl;
 }
 
+// UV handedness can flip between mirrored trims. Use the actual triangle
+// derivatives for both axes. Degenerate UVs leave the face normal intact.
+vec3 mapped_normal(vec3 N, vec2 slope, vec3 dx, vec3 dy, vec2 ux, vec2 uy) {
+    float det = ux.x * uy.y - ux.y * uy.x;
+    vec3 T = dx * uy.y - dy * ux.y;
+    vec3 B = dy * ux.x - dx * uy.x;
+    T -= N * dot(N, T);
+    B -= N * dot(N, B);
+    float tt = dot(T,T);
+    float bb = dot(B,B);
+    if (abs(det) < 1e-10 || min(tt, bb) < 1e-14) return N;
+    T *= inversesqrt(tt);
+    B *= inversesqrt(bb);
+    return normalize(N - sign(det) * (T * slope.x + B * slope.y));
+}
+
 void main() {
     uint pflags = v_info.x >> 16;
     bool textured = (pflags & 1u) != 0u;
@@ -294,6 +318,11 @@ void main() {
     bool semi     = (pflags & 4u) != 0u;
     bool setmask  = (pflags & 8u) != 0u;
 
+    bool contrast = (u.flags & F_CONTRAST) != 0u;
+    bool mapped = contrast && (pflags & 512u) != 0u;
+    vec4 material = vec4(128.0/255.0,128.0/255.0,0.0,1.0);
+    vec3 dpdx = dFdx(v_view_pos.xyz), dpdy = dFdy(v_view_pos.xyz);
+    vec2 duvdx = dFdx(v_uv), duvdy = dFdy(v_uv);
     if ((pflags & 16u) != 0u && texelFetch(vram, ivec2(gl_FragCoord.xy), 0).a > 0.5)
         discard;
 
@@ -310,6 +339,8 @@ void main() {
             ivec2 center = clamp(ivec2(floor(uv * vec2(size))), ivec2(0), size - 1);
             float code = texelFetch(decoded, center, 0).a;
             vec4 colour = texture(decoded, uv);
+            if (mapped)
+                material = textureGrad(material_map, uv, duvdx / extent, duvdy / extent);
             if ((pflags & 256u) != 0u && max(length(dFdx(v_uv)), length(dFdy(v_uv))) <= 1.0)
                 colour = jinc2(uv * vec2(size), size);
             if (code < 0.25) discard;
@@ -337,7 +368,7 @@ void main() {
         vec3 V = (u.camera_pos - pos) / max(cam_dist, 1e-5);
 
         // Geometric face normal facing camera
-        vec3 face = cross(dFdx(pos), dFdy(pos));
+        vec3 face = cross(dpdx, dpdy);
         vec3 n = length(v_normal) > 0.001 ? v_normal : face;
         vec3 Ng = n / max(length(n), 1e-6);
         if (dot(Ng, V) < 0.0)
@@ -362,10 +393,29 @@ void main() {
         float edge = smoothstep(0.065, 0.33, fwidth(luma));
         float distant = smoothstep(1250.0, 6000.0, cam_dist);
         float bump = (textured ? 0.18 : 0.0) * (1.0 - distant) * (1.0 - 0.85 * edge);
-        vec3 N = perturb_micro_normal(Ng, pos, luma, bump);
+        vec3 N;
+        float cavity = 1.0;
+        if (mapped) {
+            vec2 slope = (material.rg * 255.0 - 128.0) / 128.0;
+            float strength = (weapon ? 0.56 : 0.86) * (1.0 - 0.46 * distant);
+            N = mapped_normal(Ng, slope * strength, dpdx, dpdy, duvdx, duvdy);
+            finish = mix(finish, material.b, 0.62);
+            roughness = mix(0.76, weapon ? 0.50 : 0.445, finish);
+            cavity = material.a;
+        } else {
+            N = perturb_micro_normal(Ng, pos, luma, contrast ? 0.0 : bump);
+        }
         roughness = min(0.90, roughness + 0.10 * edge + 0.075 * distant);
 
         vec3 lit_diff = max(baked, u.ambient_rgb);
+        // Preserve the artist's coloured ambient floor and bright signs.
+        // Leave headroom for local light instead of brightening every wall.
+        if (contrast && !weapon) {
+            float peak = max(baked.r, max(baked.g, baked.b));
+            float indirect = mix(0.64, 1.0, smoothstep(0.16, 0.92, peak));
+            lit_diff *= mix(indirect, 1.0, smoothstep(0.09,0.36,chroma)) * cavity;
+        }
+        vec3 room_base = lit_diff;
         vec3 lit_spec = vec3(0.0);
         vec3 blocked_room = vec3(0.0);
         uint cell_lights = 0u;
@@ -412,7 +462,14 @@ void main() {
                 if (cosine <= L.cos_outer) continue;
                 float spill = smoothstep(L.cos_outer, L.cos_inner, cosine);
                 float core = smoothstep(0.915, 0.999, cosine);
-                atten *= spill * (0.34 + 0.66 * core);
+                if (contrast && !weapon) {
+                    // Focused centre, short shoulder, retaining a dim spill.
+                    float lens = smoothstep(0.927, 0.994, cosine);
+                    atten *= spill * (0.19 + 0.96 * lens);
+                    reflectance *= 1.20;
+                } else {
+                    atten *= spill * (0.34 + 0.66 * core);
+                }
                 tint *= mix(vec3(0.965, 0.985, 1.0), vec3(1.075, 1.015, 0.98), core);
                 if (weapon) atten *= 0.26;
                 float visibility = ((u.flags & F_ENABLE_SHADOWS) != 0u)
@@ -428,16 +485,25 @@ void main() {
                 // the supplemental per-pixel detail by the local illumination.
                 float support = dot(baked, tint) / max(dot(tint, vec3(1.0)), 0.001);
                 atten *= smoothstep(0.008, 0.18, support);
+                if (contrast && !weapon) {
+                    // Concentrate the lamp on the light-facing surface.
+                    atten *= 1.32 / (1.0 + 0.6 * r2);
+                    reflectance *= 1.18;
+                }
                 if (!weapon && L.shadow_slot != 0u) {
                     float vis = room_visibility(-to_light, Ng, L.radius, L.shadow_slot);
                     // The guest already mixed the diffuse light into the
                     // vertices. Remove only a bounded estimate in the
                     // source's colour channels. Never darken the torch.
-                    blocked_room += tint * (0.50 * L.intensity * atten * ndotl * (1.0 - vis));
+                    float removal = contrast ? 0.97 : 0.50;
+                    blocked_room += tint * (removal * L.intensity * atten * ndotl * (1.0 - vis));
                     atten *= vis;
                 }
                 vec3 direct = tint * (L.intensity * atten);
-                lit_diff += min(direct * (0.16 * ndotl), baked * 0.18);
+                if (contrast && !weapon)
+                    lit_diff += min(direct * (0.84 * ndotl), baked * 1.25);
+                else
+                    lit_diff += min(direct * (0.16 * ndotl), baked * 0.18);
                 if ((L.flags & LIGHT_SEGMENT) != 0u) reflectance *= 0.78;
             }
 
@@ -452,7 +518,8 @@ void main() {
         // applying a second gamma curve to the game's diffuse image. A toe
         // limits the lift on almost black textures. A smooth cap on the
         // aggregate response protects seams lit by several overlapping lamps.
-        lit_diff -= min(blocked_room, 0.45 * baked);
+        lit_diff -= min(blocked_room, contrast ? 0.77 * room_base : 0.45 * baked);
+        if (contrast) lit_spec *= cavity * cavity;
         vec3 diffuse = albedo * lit_diff;
         vec3 floor_rgb = diffuse + 0.075;
         vec3 reflected = 0.060 * lit_spec / (0.060 + lit_spec);
@@ -461,8 +528,8 @@ void main() {
         vec3 film = min(combined, vec3(0.60)) + 0.40 * high / (high + 0.40);
         // Keep some of the original hue in bright painted signage and beacons.
         float peak = max(combined.r, max(combined.g, combined.b));
-        float mapped = max(film.r, max(film.g, film.b));
-        rgb = mix(film, combined * (mapped / max(peak, 1e-5)), 0.35);
+        float mapped_peak = max(film.r, max(film.g, film.b));
+        rgb = mix(film, combined * (mapped_peak / max(peak, 1e-5)), 0.35);
     }
 
     if (v_view_pos.w > 0.5 && (u.flags & F_ENABLE_FOG) != 0u && u.fog_end > u.fog_start) {

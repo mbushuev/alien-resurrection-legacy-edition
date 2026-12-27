@@ -9,7 +9,8 @@
 enum { SLOTS = 2048, BUCKETS = 4096, BUDGET = 64 * 1024 * 1024, WIDTH = 1024 };
 typedef struct Entry {
     TextureKey key;
-    SDL_GPUTexture *texture;
+    SDL_GPUTexture *texture, *map;
+    bool tried_map;
     uint64_t version, used;
     unsigned bytes, passes;
     struct Entry *next, *older, *newer;
@@ -51,8 +52,10 @@ CacheStats texcache_stats(void) { return cache.stats; }
 
 CacheStats texcache_shutdown(void) {
     for (int i = 0; i < SLOTS; i++)
-        if (cache.entry[i].texture)
+        if (cache.entry[i].texture) {
             cache.release(cache.entry[i].texture);
+            if (cache.entry[i].map) cache.release(cache.entry[i].map);
+        }
     CacheStats stats = cache.stats;
     memset(&cache, 0, sizeof cache);
     return stats;
@@ -202,6 +205,7 @@ static void discard(Entry *e) {
     unlink_entry(e);
     cache.stats.bytes -= e->bytes;
     cache.release(e->texture);
+    if (e->map) cache.release(e->map);
     *e = (Entry){.next = cache.available};
     cache.available = e;
 }
@@ -232,6 +236,13 @@ static bool saturated(unsigned pixels, bool prominent) {
 
 SDL_GPUTexture *texcache_get(const uint16_t *vram, uint16_t page, uint16_t clut,
                               uint32_t rect, bool prominent, unsigned *passes) {
+    return texcache_surface(vram, page, clut, rect, prominent, passes, NULL, NULL);
+}
+
+SDL_GPUTexture *texcache_surface(const uint16_t *vram, uint16_t page, uint16_t clut,
+                                uint32_t rect, bool prominent, unsigned *passes,
+                                CacheUpload upload_map, SDL_GPUTexture **map) {
+    if (map) *map = NULL;
     if (passes) *passes = TEX_BOTH;
     if (!cache.upload) return NULL;
     int u = rect & 255, v = (rect >> 8) & 255;
@@ -245,6 +256,8 @@ SDL_GPUTexture *texcache_get(const uint16_t *vram, uint16_t page, uint16_t clut,
     page &= 0x19fu;
     clut = colors ? clut & 0x7fffu : 0;
     unsigned area = (unsigned)(w*h*cache.scale*cache.scale);
+    bool want_map = map && upload_map && w >= 4 && h >= 4;
+    unsigned map_bytes = want_map ? (unsigned)(w*h)*6u : 0;
     uint64_t stamp = version(x,y,words,h);
     uint64_t pal = colors ? version(cx,cy,colors,1) : 0;
     if (pal > stamp) stamp = pal;
@@ -253,7 +266,9 @@ SDL_GPUTexture *texcache_get(const uint16_t *vram, uint16_t page, uint16_t clut,
     for (Entry *e = *head; e; e = e->next) {
         if (e->key.tpage == page && e->key.clut == clut && e->key.uv_rect == rect) {
             match = e;
-            if (e->version == stamp) goto reuse;
+            if (e->version == stamp &&
+                (!want_map || e->tried_map || cache.stats.bytes + map_bytes > BUDGET ||
+                 saturated((unsigned)(w*h), prominent))) goto reuse;
             break;
         }
     }
@@ -282,6 +297,20 @@ SDL_GPUTexture *texcache_get(const uint16_t *vram, uint16_t page, uint16_t clut,
     }
     if (match && match->key.content_hash == hash) {
         match->version = stamp;
+        /* Turning lighting on mid-room must never evict a valid colour
+         * or stall a frame rebuilding the entire cache at once. */
+        if (want_map && !match->tried_map && !saturated((unsigned)(w*h), prominent) &&
+            cache.stats.bytes + map_bytes <= BUDGET) {
+            match->tried_map = true;
+            match->map = upload_map(decoded, w, h);
+            cache.uploads++;
+            cache.pixels += (unsigned)(w*h);
+            if (match->map) {
+                match->bytes += map_bytes;
+                cache.stats.bytes += map_bytes;
+                if (cache.stats.bytes > cache.stats.peak) cache.stats.peak = cache.stats.bytes;
+            }
+        }
         goto reuse;
     }
     if (saturated(area, prominent)) goto defer;
@@ -290,6 +319,11 @@ SDL_GPUTexture *texcache_get(const uint16_t *vram, uint16_t page, uint16_t clut,
     if (!make_room(bytes)) goto defer;
     cache.uploads++;
     cache.pixels += area;
+    SDL_GPUTexture *detail = NULL;
+    if (want_map && cache.stats.bytes + bytes + map_bytes <= BUDGET) {
+        detail = upload_map(decoded, w, h);
+        if (detail) bytes += map_bytes;
+    }
     for (int scale = 1; scale < cache.scale; scale *= 2) {
         uint16_t *up = scale == 1 ? doubled : decoded;
         magnify(pixels,up,w,h);
@@ -298,10 +332,14 @@ SDL_GPUTexture *texcache_get(const uint16_t *vram, uint16_t page, uint16_t clut,
         h *= 2;
     }
     SDL_GPUTexture *texture = cache.upload(pixels,w,h);
-    if (!texture) goto miss;
+    if (!texture) {
+        if (detail) cache.release(detail);
+        goto miss;
+    }
     match = cache.available;
     cache.available = match->next;
-    *match = (Entry){.key = {page,clut,rect,hash}, .texture = texture, .version = stamp,
+    *match = (Entry){.key = {page,clut,rect,hash}, .texture = texture, .map = detail,
+                     .tried_map = want_map, .version = stamp,
                      .bytes = bytes, .passes = kinds, .next = *head};
     touch(match);
     *head = match;
@@ -310,8 +348,10 @@ SDL_GPUTexture *texcache_get(const uint16_t *vram, uint16_t page, uint16_t clut,
     cache.stats.uploads++;
     if (cache.scale > 1) cache.stats.magnified++;
     if (passes) *passes = kinds;
+    if (map) *map = detail;
     return texture;
 reuse:
+    if (map && want_map) *map = match->map;
     if (passes) *passes = match->passes;
     touch(match);
     cache.stats.hits++;

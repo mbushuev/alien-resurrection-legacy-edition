@@ -74,6 +74,7 @@ typedef struct Settings {
     int prompt_style;        /* 0=pc, 1=xbox, 2=ps, 3=switch */
     bool modern_controls;    /* split E/R/F, radial wheels, stamina sprint, mouse wheel */
     bool modern_hud;         /* compact HD USM Auriga HUD (off = original PS1 HUD) */
+    bool contrast_lighting;  /* stronger local lighting and material maps */
     bool modern_lighting;    /* per-pixel lighting + 2048x2048 flashlight shadow map */
     bool extras;
     bool extra_ammo;         /* upstream pickup amounts */

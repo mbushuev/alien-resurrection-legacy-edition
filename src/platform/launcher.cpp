@@ -854,6 +854,12 @@ void draw_settings(ImDrawList *dl) {
                "Requires PGXP. Per-pixel room lighting, GGX surface reflections, and 2048x2048 dynamic flashlight "
                "shadow map. Off restores original PS1 Gouraud vertex lighting."))
         mark(&c->modern_lighting);
+    ImGui::BeginDisabled(!c->modern_lighting);
+    if (toggle("High-contrast lighting", &c->contrast_lighting,
+               "Deeper shadows, a focused beam and textured highlights. Material detail uses the decoded "
+               "texture cache. Turn off to restore the softer lighting."))
+        mark(&c->contrast_lighting);
+    ImGui::EndDisabled();
     ImGui::EndDisabled();
     section("GRAPHICS");
     ImGui::BeginDisabled(hw_only);

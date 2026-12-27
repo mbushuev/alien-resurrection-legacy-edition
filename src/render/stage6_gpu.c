@@ -9,10 +9,11 @@
 #include <string.h>
 
 _Static_assert(sizeof(Stage6VertUniform) == 192, "light projection layout");
-_Static_assert(sizeof(Stage6FragUniform) == 80, "light parameter layout");
+_Static_assert(sizeof(Stage6FragUniform) == 128, "light parameter layout");
 _Static_assert(sizeof(Stage6GpuLight) == 64, "light storage stride");
 
 bool g_modern_lighting = false;
+bool g_contrast_lighting = false;
 bool g_trace_lighting = false;
 bool g_stage6_force_flashlight = false;
 bool g_disable_lamp_shadows = false;
@@ -232,17 +233,53 @@ void stage6_extract_frame_lights(void) {
     lamp_level = fminf(1, fmaxf(0, level / peak));
 }
 
-// Budget two cubemaps for the strongest nearby point sources. Tubes
+/* Lock the point-light texel grid to the room. Orthonormalize the
+ * observed axes so the inverse used for shadow rendering is exactly
+ * the transpose used in the lighting pass, even with GTE scaling. */
+static void shadow_axes(void) {
+    float (*axis)[4] = S6.cube_axis;
+    if (g_contrast_lighting && g_camera.view_valid) {
+        memcpy(axis[0], S6.view_to_world[0], 3*sizeof(float));
+        memcpy(axis[1], S6.view_to_world[1], 3*sizeof(float));
+        vec3_cross(axis[2], axis[0], axis[1]);
+        if (vec3_norm(axis[0]) > 1e-6f && vec3_norm(axis[2]) > 1e-6f) {
+            vec3_cross(axis[1], axis[2], axis[0]);
+            return;
+        }
+    }
+    memset(axis, 0, sizeof S6.cube_axis);
+    for (int i = 0; i < 3; i++) axis[i][i] = 1;
+}
+
+void stage6_build_cube_face(float out[16], const Stage6GpuLight *l, uint32_t face) {
+    float dir[3] = {0};
+    dir[face / 2] = (face & 1) ? -1.0f : 1.0f;
+    float eye[3];
+    for (int j = 0; j < 3; ++j) eye[j] = vec3_dot(S6.cube_axis[j], l->pos);
+    float m[16];
+    stage6_build_spot_matrix(m, eye, dir, 1.570796327f, l->radius / 512.0f, l->radius);
+    for (int col = 0; col < 3; ++col)
+        for (int row = 0; row < 4; ++row)
+            out[4*col+row] = m[row]   * S6.cube_axis[0][col]
+                           + m[row+4] * S6.cube_axis[1][col]
+                           + m[row+8] * S6.cube_axis[2][col];
+    memcpy(out+12, m+12, 4*sizeof(float));
+}
+
+// Budget cubemaps for the strongest nearby point sources. Tubes
 // have no single centre of projection. Leave those on the BSP path.
 static void select_room_shadows(void) {
     static uint32_t previous[STAGE6_ROOM_SHADOWS];
     float ranked[STAGE6_ROOM_SHADOWS] = {0};
     S6.room_count = 0;
+    uint32_t budget = g_contrast_lighting ? STAGE6_ROOM_SHADOWS : 2u;
+    shadow_axes();
     if (g_disable_room_shadows) return;
     for (uint32_t i = 0; i < S6.light_count; i++) {
         Stage6GpuLight *l = &S6.lights[i];
         if (l->flags & (STAGE6_LIGHT_SPOT | STAGE6_LIGHT_SEGMENT)) continue;
         if (l->radius < 24.0f * S6.world_to_gte_scale) continue;
+        if (g_contrast_lighting && l->pos[2] + l->radius < 2 * S6.world_to_gte_scale) continue;
         float range = l->radius * l->radius;
         float d2 = vec3_dot(l->pos, l->pos);
         if (d2 > 6.25f * range) continue;
@@ -252,15 +289,15 @@ static void select_room_shadows(void) {
         for (uint32_t j = 0; j < STAGE6_ROOM_SHADOWS; ++j)
             if (l->mask && previous[j] == l->mask) score *= 1.15f;
         uint32_t slot = 0;
-        while (slot < STAGE6_ROOM_SHADOWS && ranked[slot] >= score) ++slot;
-        if (slot == STAGE6_ROOM_SHADOWS) continue;
-        for (uint32_t j = STAGE6_ROOM_SHADOWS - 1; j > slot; --j) {
+        while (slot < budget && ranked[slot] >= score) ++slot;
+        if (slot == budget) continue;
+        for (uint32_t j = budget - 1; j > slot; --j) {
             ranked[j] = ranked[j-1];
             S6.room_index[j] = S6.room_index[j-1];
         }
         ranked[slot] = score;
         S6.room_index[slot] = i;
-        if (S6.room_count < STAGE6_ROOM_SHADOWS) S6.room_count++;
+        if (S6.room_count < budget) S6.room_count++;
     }
     memset(previous, 0, sizeof previous);
     for (uint32_t j = 0; j < S6.room_count; ++j) {

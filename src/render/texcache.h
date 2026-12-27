@@ -27,3 +27,7 @@ void texcache_copy(int x, int y, int w, int h, int dx, int dy);
 enum { TEX_SOLID = 1, TEX_BLEND = 2, TEX_BOTH = TEX_SOLID | TEX_BLEND };
 SDL_GPUTexture *texcache_get(const uint16_t *vram, uint16_t page, uint16_t clut,
                               uint32_t rect, bool prominent, unsigned *passes);
+/* Optional companion map keyed and invalidated with the decoded colour. */
+SDL_GPUTexture *texcache_surface(const uint16_t *vram, uint16_t page, uint16_t clut,
+                                uint32_t rect, bool prominent, unsigned *passes,
+                                CacheUpload upload_map, SDL_GPUTexture **map);

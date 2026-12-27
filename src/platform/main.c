@@ -808,6 +808,7 @@ static void apply_legacy_features(const Settings *c, bool live) {
     g_modern_controls = want_controls;
     g_modern_hud = want_hud;
     g_modern_lighting = want_lighting;
+    g_contrast_lighting = want_lighting && c->contrast_lighting;
     if (!want_hd_text && !want_hud)
         hd_text_clear_all();
 
@@ -836,11 +837,12 @@ static void apply_live(void) {
     apply_extras(c);
     if (c->hd_text != a->hd_text || strcmp(c->loc_lang, a->loc_lang) != 0 ||
         c->prompt_style != a->prompt_style || c->modern_controls != a->modern_controls ||
-        c->modern_hud != a->modern_hud || c->pgxp != a->pgxp || c->modern_lighting != a->modern_lighting) {
+        c->modern_hud != a->modern_hud || c->pgxp != a->pgxp || c->modern_lighting != a->modern_lighting ||
+        c->contrast_lighting != a->contrast_lighting) {
         apply_legacy_features(c, true);
-        LOGI("overlay", "Legacy features: hd_text=%d lang=%s prompts=%d controls=%d hud=%d lighting=%d",
+        LOGI("overlay", "Legacy features: hd_text=%d lang=%s prompts=%d controls=%d hud=%d lighting=%d contrast=%d",
              (int)g_hd_text_enabled, g_hd_text_lang, (int)g_hd_text_plat,
-             (int)g_modern_controls, (int)g_modern_hud, (int)g_modern_lighting);
+             (int)g_modern_controls, (int)g_modern_hud, (int)g_modern_lighting, (int)g_contrast_lighting);
     }
     if (c->pgxp != a->pgxp) {
         bool on = c->pgxp && !opt.software;
@@ -1597,6 +1599,7 @@ static void parse_args(int argc, char **argv) {
                    "  --loc en|ru|de|es|fr|it    HD text with local presentation assets\n"
                    "  --prompt-style pc|ps|xbox|switch  action icons\n"
                    "  --modern-controls, --modern-hud, --modern-lighting (requires PGXP)\n"
+                   "  --contrast-lighting, --no-contrast-lighting (with modern lighting)\n"
                    "  --no-modern-controls, --classic-hud, --no-hd-text, --no-modern-lighting\n"
                    "  --no-room-relight, --no-room-masks, --no-room-shadows, --no-light-bounce, --no-light-specular  lighting diagnostics\n"
                    "  --trace-lighting, --force-flashlight, --no-flashlight-shadows  diagnostics\n"
@@ -1906,6 +1909,10 @@ static void parse_args(int argc, char **argv) {
             g_hd_text_trace = true;
         } else if (!strcmp(a, "--modern-lighting")) {
             g_cfg.modern_lighting = true;
+        } else if (!strcmp(a, "--contrast-lighting")) {
+            g_cfg.contrast_lighting = true;
+        } else if (!strcmp(a, "--no-contrast-lighting")) {
+            g_cfg.contrast_lighting = false;
         } else if (!strcmp(a, "--no-modern-lighting")) {
             g_cfg.modern_lighting = false;
         } else if (!strcmp(a, "--no-light-bounce")) {

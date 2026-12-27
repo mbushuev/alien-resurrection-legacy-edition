@@ -18,6 +18,7 @@ extern "C" {
 #endif
 
 extern bool g_modern_lighting;
+extern bool g_contrast_lighting;
 extern bool g_trace_lighting;
 extern bool g_stage6_force_flashlight;
 extern bool g_disable_lamp_shadows;
@@ -33,6 +34,7 @@ typedef struct Stage6FrameState {
     uint32_t cells[STAGE6_MAX_CELLS][2]; /* SSBO tail, adjacent to lights */
     uint32_t cell_count;
     uint32_t room_count, room_index[STAGE6_ROOM_SHADOWS];
+    float cube_axis[3][4];
     float view_to_world[3][4];
     uint32_t light_count;
     float ambient_rgb[3];
@@ -50,6 +52,8 @@ void stage6_extract_frame_lights(void);
 /* Called right before 3D GPU flush when g_camera.view is fresh for the current frame,
  * transforming world-space lights into exact current camera space (zero 1-frame lag). */
 void stage6_sync_camera_lights(void);
+
+void stage6_build_cube_face(float out[16], const Stage6GpuLight *l, uint32_t face);
 
 /* Access latest frame state for gpu_hw.c */
 const Stage6FrameState *stage6_get_frame(void);
