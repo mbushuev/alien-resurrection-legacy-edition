@@ -1192,7 +1192,7 @@ bool native_enabled(uint32_t addr) {
     bool boost = g_base_scale < NO_BOOST_SCALE || g_legacy_60;
     switch (addr) {
     case 0x80082C4C: case 0x800163D4: case 0x80082AD4: return true;
-    case 0x80030134: return true;
+    case 0x80030134:
     case 0x8002F364: case 0x8002F2E4: return g_hd_text_enabled;
     case 0x8001DB54: return g_modern_lighting || g_trace_lighting;
     case 0x8001D544: return g_modern_lighting;

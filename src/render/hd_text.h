@@ -27,6 +27,7 @@ extern bool g_hd_text_trace;        /* diagnostic logging of text calls */
 /* Asset discovery (localization/locales, localization/fonts, ui_design/atlas) */
 bool hd_text_init_locale(const char *lang_code, LocPlatform plat);
 void hd_text_shutdown_locale(void);
+void hd_text_scan_loaded_banks(void);
 
 /* GPU resource lifecycle (called from gpu_hw.c render_init / render_shutdown) */
 bool hd_text_needs_gpu(void);

@@ -188,7 +188,6 @@ void platform_state_loaded(void) {
     g_fps_flips = g_gpu_flip_counter;
     g_fps_frame = g_frame;
     {
-        void hd_text_scan_loaded_banks(void);
         hd_text_scan_loaded_banks();
         stage4_reset();
         if (g_modern_lighting) stage6_extract_frame_lights();
@@ -818,6 +817,10 @@ static void apply_legacy_features(const Settings *c, bool live) {
         g_hd_text_enabled = g_modern_hud = false;
         hd_text_clear_all();
     }
+    // If HD text was off while the level loaded, the TUK hook was
+    // inactive. Recover the already-fixed tables when opting in via F2.
+    if (live && g_hd_text_enabled && locale_changed)
+        hd_text_scan_loaded_banks();
     g_wheels_enabled = locale_ready && !opt.software;
     if (want_controls)
         g_sprint_pct = (c->sprint_pct >= 140) ? c->sprint_pct : 185;
