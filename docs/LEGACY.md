@@ -1,5 +1,7 @@
 # USA gameplay preview
 
+See the [Stage 3 checkpoint](STAGE3.md) for assumptions, remaining defects and reproduction steps.
+
 Select **Legacy preview** in Settings to use 2× graphics and a gameplay target
 of one update per NTSC refresh (about 59.83 Hz on SLUS-00633). Vanilla remains
 the first-run profile. Select either preset to restore original balance.
