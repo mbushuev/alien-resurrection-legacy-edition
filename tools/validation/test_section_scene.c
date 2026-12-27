@@ -1,0 +1,80 @@
+/* Private NTSC-U fixtures only. Pass state paths, no game process required.
+ * Link with section_scene.c, ray_scene.c and texcache.c. */
+#include "section_scene.h"
+#include <stdio.h>
+#include <string.h>
+#include <assert.h>
+#include <stdlib.h>
+#include <math.h>
+
+static unsigned char data[8<<20];
+static uint16_t vram[1024*512];
+static unsigned lamps;
+static void emitter(const RayFace *face,const PanelSeed *s,int reverse) {
+    (void)face;
+    assert(reverse==0 || reverse==1);
+    assert(s->texels>0 && isfinite(s->texels));
+    ++lamps;
+}
+static unsigned char *tag(unsigned start,size_t n,const char *label) {
+    for (size_t i=start;i+4<=n;i++)
+        if (!memcmp(data+i,label,4)) return data+i+4;
+    return NULL;
+}
+static unsigned visit(SectionTree *tree, SectionStats *s, unsigned id, unsigned *n) {
+    assert(id<s->nodes);
+    RayNode *box=tree->node+id;
+    if (box->lo[3]>0) {
+        unsigned next=visit(tree,s,id+1,n);
+        next=visit(tree,s,next,n);
+        assert(next==(unsigned)box->lo[3]);
+        return next;
+    }
+    assert((unsigned)box->hi[3]==*n+1);
+    int size=-(int)box->lo[3];
+    assert(size>=1 && size<=3);
+    while (size--) {
+        assert(*n<s->faces);
+        RayFace *f=tree->face+(*n)++;
+        for (int i=0;i<3;i++) {
+            float a=f->a[i], b=a+f->ab[i], c=a+f->ac[i];
+            assert(box->lo[i]<=fminf(a,fminf(b,c)) && box->hi[i]>=fmaxf(a,fmaxf(b,c)));
+        }
+    }
+    return id+1;
+}
+int main(int argc, char **argv) {
+    assert(argc>1);
+    puts("fixture,rooms,triangles,quads,faces,nodes,materials,emitter_candidates");
+    for (int i=1;i<argc;i++) {
+        FILE *file=fopen(argv[i],"rb");
+        assert(file);
+        size_t n=fread(data,1,sizeof data,file);
+        fclose(file);
+        unsigned char *m=tag(0,n,"MEM ");
+        assert(m && m+2097152<=data+n);
+        unsigned char *g=tag((unsigned)(m-data)+2097152,n,"GPU ");
+        assert(g && g+sizeof vram<=data+n);
+        memcpy(vram,g,sizeof vram);
+        lamps=0;
+        SectionStats s;
+        SectionTree *tree=section_build(m,vram,&s,emitter);
+        assert(tree && s.faces==s.triangles+2*s.quads);
+        unsigned total=0;
+        assert(visit(tree,&s,0,&total)==s.nodes && total==s.faces);
+        printf("%d,%u,%u,%u,%u,%u,%u,%u\n",i-1,s.rooms,s.triangles,s.quads,s.faces,s.nodes,s.materials,lamps);
+        free(tree);
+        // Reject a bad word index even if the table itself is in RAM.
+        if (s.triangles) {
+            uint32_t map, tri;
+            memcpy(&map,m+0xa4758,4);
+            memcpy(&tri,m+(map&0x1fffff)+4,4);
+            memset(m+(tri&0x1fffff),255,2);
+            assert(section_build(m,vram,&s,NULL)==NULL);
+        }
+        // Reject corrupt pointers in the private in-memory copy.
+        memset(m+0xa4758,255,4);
+        assert(section_build(m,vram,&s,NULL)==NULL);
+    }
+    return 0;
+}

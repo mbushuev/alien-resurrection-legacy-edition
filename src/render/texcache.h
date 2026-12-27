@@ -13,6 +13,7 @@ typedef struct {
     float u, v, rgb[3], texels, variance_u, variance_v;
     uint32_t tile[64];
 } PanelSeed;
+PanelSeed texcache_proxy(const uint16_t *decoded, int w, int h, int u, int v);
 const PanelSeed *texcache_panel(uint16_t page, uint16_t clut, uint32_t rect, SDL_GPUTexture *tex);
 typedef SDL_GPUTexture *(*CacheUpload)(const uint16_t *src, int w, int h);
 typedef void (*CacheRelease)(SDL_GPUTexture *texture);

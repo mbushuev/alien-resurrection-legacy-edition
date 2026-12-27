@@ -106,6 +106,18 @@ tracing first. The settings file keeps them under `[legacy]`.
   textures. This hybrid renderer works without a dedicated RT API.
   Unseen areas, transparent surfaces and fine details can be missing.
   With tracing off, light fixtures still reflect and cast shadows.
+- **Path tracing** (`path_tracing`, off by default) replaces the local
+  ray pass while enabled. On the US disc, it reads the textured geometry
+  of every room in the current MAP at load time. A reflection can show a
+  wall behind the player before the camera has turned. It requires the
+  hardware renderer, PGXP, texture cache, modern and high-contrast lighting.
+  Use **Reflections** independently to keep diffuse bounce lighting alone.
+  The setting in F2 is shared with the launcher.
+  The primary view and direct lights still use rasterization. Secondary
+  paths use a smaller light buffer, up to three further hits and temporal
+  filtering. Texture detail, glass and moving objects outside the current
+  draw list are approximate. Other sections on disc are outside the scene.
+  On an unsupported map the renderer falls back to local tracing.
 
 **Blue lens flares** adds horizontal blue streaks near bright lights.
 Toggle them in the launcher or F2 under Settings. They default to on
@@ -126,6 +138,8 @@ them off from a configuration file, set `lens_flares = false` under
 - `--[no-]reflections` switches fixture and environment reflections.
 - `--[no-]color-grading` switches the final colour treatment.
 - `--[no-]ray-tracing` switches room rays and diffuse probes.
+- `--[no-]path-tracing` switches section-wide transport. Enabling this
+  takes priority over `ray_tracing` and preserves its saved value.
 - `--no-flashlight-shadows` keeps the new beam but skips its shadow pass.
 - `--force-flashlight` tests rendering at full brightness and bypasses the
   battery and switch for the beam. Leave it off during normal play.

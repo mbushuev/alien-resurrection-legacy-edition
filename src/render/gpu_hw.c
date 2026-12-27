@@ -36,6 +36,7 @@
 #include "stage6_gpu.h"
 #include "texcache.h"
 #include "ray_scene.h"
+#include "section_scene.h"
 #include "relief.h"
 
 /* shaders: GLSL sources in shaders/, compiled for every backend by
@@ -96,6 +97,17 @@ typedef struct {
 typedef struct {
     float world[3][4], rect[4], cam[4], grid[4], options[4], reuse[4];
 } TraceView;
+
+typedef struct {
+    float pos[4], rgb[4], axis[4];
+} PathLight;
+
+typedef struct {
+    TraceView cur;
+    float old_view[3][4], old_rect[4], old_cam[4], path[4];
+    PathLight source[STAGE6_MAX_LIGHTS];
+} PathView;
+_Static_assert(sizeof(PathView)==224+48*64,"section path uniforms");
 
 typedef struct {
     float rect[4], camera[4], inv_fade, count, metric_y, eye_z;
@@ -168,6 +180,15 @@ static struct {
     uint32_t probe_epoch, probe_phase;
     uint64_t probe_frame;
     SDL_GPUGraphicsPipeline *trace_pipe, *probe_pipe, *room_pipe;
+    SDL_GPUBuffer *section;
+    SDL_GPUGraphicsPipeline *path_pipe, *section_pipe;
+    SDL_GPUTexture *history[2];
+    SectionStats section_stats;
+    uint32_t section_epoch, map, section_id, atlas, section_generation, path_count, path_flags;
+    uint64_t path_frame, retry_frame;
+    float prev_view[3][4], prev_rect[4], prev_cam[4];
+    PanelLight static_lamps[512];
+    unsigned static_count;
     PanelRecord panels[PANEL_CACHE];
     uint64_t panel_frame;
     uint32_t panel_epoch;
@@ -178,6 +199,9 @@ static struct {
         float cam[4], inv_fade;
         PanelUniform panels;
         TraceView view;
+        float path_view[3][4];
+        uint32_t section_generation, light_count;
+        PathLight source[STAGE6_MAX_LIGHTS];
         PanelLight world_lamp[PANEL_COUNT];
         uint32_t ray_vertices;
         SDL_GPUBuffer *tree;
@@ -349,7 +373,7 @@ static SDL_GPUGraphicsPipeline *make_stage6_pipeline(SDL_GPUShader *vs, SDL_GPUS
     return p;
 }
 
-typedef enum { SHADOW_DEPTH, SHADOW_PANEL, SHADOW_ROOM, SHADOW_FLUX, RECEIVER, COVERAGE } SurfacePass;
+typedef enum { SHADOW_DEPTH, SHADOW_PANEL, SHADOW_ROOM, SHADOW_SECTION, SHADOW_FLUX, RECEIVER, COVERAGE } SurfacePass;
 
 static SDL_GPUGraphicsPipeline *make_shadow_pipeline(SurfacePass pass) {
     bool reflective = pass == SHADOW_FLUX || pass == RECEIVER || pass == COVERAGE;
@@ -359,8 +383,8 @@ static SDL_GPUGraphicsPipeline *make_shadow_pipeline(SurfacePass pass) {
         {.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM}};
     if (pass == RECEIVER) colors[0].format = SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT;
     if (coverage) colors[0].format = SDL_GPU_TEXTUREFORMAT_R8_UNORM;
-    bool world = pass == SHADOW_ROOM;
-    SDL_GPUShader *vs = world ? make_shader_ex(&k_room_shadow_vert, SDL_GPU_SHADERSTAGE_VERTEX, 0, 1, 1) :
+    bool world = pass == SHADOW_ROOM || pass == SHADOW_SECTION;
+    SDL_GPUShader *vs = world ? make_shader_ex(pass == SHADOW_SECTION ? &k_section_shadow_vert : &k_room_shadow_vert, SDL_GPU_SHADERSTAGE_VERTEX, 0, 1, 1) :
                        make_shader(coverage || pass == RECEIVER ? &k_receiver_vert :
                                      pass == SHADOW_PANEL ? &k_panel_shadow_vert : &k_flashlight_shadow_vert, SDL_GPU_SHADERSTAGE_VERTEX, 0, 1);
     SDL_GPUShader *fs = world ? make_shader(&k_room_shadow_frag,SDL_GPU_SHADERSTAGE_FRAGMENT,0,0) :
@@ -447,7 +471,7 @@ static SDL_GPUGraphicsPipeline *make_display_pipeline(SDL_GPUTextureFormat fmt, 
                    fragment == &k_reflection_filter_frag ? 1 : 3;
     int uniforms = fragment == &k_reflection_filter_frag ? 0 : 1;
     bool tracing = fragment == &k_room_trace_frag || fragment == &k_room_probe_frag;
-    SDL_GPUShader *fs = make_shader_ex(fragment, SDL_GPU_SHADERSTAGE_FRAGMENT, samplers, tracing, uniforms);
+    SDL_GPUShader *fs = make_shader_ex(fragment, SDL_GPU_SHADERSTAGE_FRAGMENT, samplers, fragment == &k_path_trace_frag ? 2 : tracing, uniforms);
     SDL_GPUColorTargetDescription ctd = {.format = fmt};
     SDL_GPUGraphicsPipelineCreateInfo ci = {
         .vertex_shader = vs,
@@ -763,13 +787,13 @@ static void remember_panel(const PanelLight *p, bool bright) {
 /* Find the luminous patch in the original texture, never in the
  * post-lit framebuffer. Interpolate the same UV point even when the
  * panel is clipped or split into many triangles by the guest. */
-static void track_panel(const HwVertex *v, const PanelSeed *seed) {
+static void track_panel(const HwVertex *v, const PanelSeed *seed, int reverse) {
     if (v->view_pos[3] < 0.5f || v[1].view_pos[3] < 0.5f || v[2].view_pos[3] < 0.5f) return;
     float du = seed->u - v->u, dv = seed->v - v->v;
     float ax = v[1].u - v->u, ay = v[1].v - v->v;
     float bx = v[2].u - v->u, by = v[2].v - v->v;
     float det = ax*by - ay*bx;
-    if (fabsf(det) < 0.1f) return;
+    if (fabsf(det) < (reverse<0 ? 0.1f : 1e-6f)) return;
     float a = (du*by - dv*bx)/det, b = (dv*ax - du*ay)/det;
     if (a < -0.002f || b < -0.002f || a+b > 1.002f) return;
     const Stage6FrameState *s = stage6_get_frame();
@@ -787,7 +811,7 @@ static void track_panel(const HwVertex *v, const PanelSeed *seed) {
         col[j] *= seed->rgb[j] / 128.0f;
         peak = fmaxf(peak,col[j]);
     }
-    if (pos[2] < scale || pos[2] > 4*s->fog_start) return;
+    if (reverse<0 && (pos[2] < scale || pos[2] > 4*s->fog_start)) return;
     float e1[3], e2[3];
     for (int j = 0; j < 3; ++j) {
         e1[j] = v[1].view_pos[j] - v->view_pos[j];
@@ -798,8 +822,9 @@ static void track_panel(const HwVertex *v, const PanelSeed *seed) {
     PanelLight panel={0};
     for (int j=0; j<3; ++j) {
         const float *row=s->view_to_world[j];
-        panel.center[j]=row[3]+panel_dot(row,pos);
-        float da=panel_dot(row,e1), db=panel_dot(row,e2);
+        panel.center[j]=reverse<0 ? row[3]+panel_dot(row,pos) : pos[j];
+        float da=reverse<0 ? panel_dot(row,e1) : e1[j];
+        float db=reverse<0 ? panel_dot(row,e2) : e2[j];
         panel.tangent[j]=(da*by-db*ay)/det;
         panel.bitangent[j]=(db*ax-da*bx)/det;
         panel.rgb[j]=col[j]*fminf(1, fmaxf(0,(peak-0.73f)*3.2f));
@@ -810,8 +835,9 @@ static void track_panel(const HwVertex *v, const PanelSeed *seed) {
     float wv=panel_unit(panel.bitangent);
     panel.size=sqrtf(seed->texels*wu*wv);
     if (panel.size<10 || panel.size>380) return;
-    float aspect=wu*sqrtf(fmaxf(0.08f,seed->variance_u)) /
-                 (wv*sqrtf(fmaxf(0.08f,seed->variance_v)));
+    float floor_var=reverse<0 ? 0.08f : 1e-6f;
+    float aspect=wu*sqrtf(fmaxf(floor_var,seed->variance_u)) /
+                 (wv*sqrtf(fmaxf(floor_var,seed->variance_v)));
     float stretch=sqrtf(fminf(5,fmaxf(0.2f,aspect)));
     panel.half_width=panel.size*0.5f*stretch;
     panel.half_height=panel.size*0.5f/stretch;
@@ -819,10 +845,12 @@ static void track_panel(const HwVertex *v, const PanelSeed *seed) {
     panel_cross(dir,panel.tangent,panel.bitangent);
     for (int j=0; j<3; ++j)
         from_eye[j]=panel.center[j]-s->view_to_world[j][3];
-    if (panel_dot(dir,from_eye)>0)
+    if (reverse<0 ? panel_dot(dir,from_eye)>0 : ((det<0)!=reverse))
         for (int j=0; j<3; ++j) panel.bitangent[j]=-panel.bitangent[j];
     panel.weight=1;
-    remember_panel(&panel,peak>=0.85f);
+    if (reverse<0) remember_panel(&panel,peak>=0.85f);
+    else if (peak>=0.85f && H.static_count<SDL_arraysize(H.static_lamps))
+        H.static_lamps[H.static_count++]=panel;
 }
 
 /* Transform the two orthogonal unit axes to aspect-corrected view
@@ -880,6 +908,26 @@ static void collect_room(int page) {
     bool shadows=!g_disable_room_shadows && H.receivers[page].panels.count>0;
     bool trace=g_ray_tracing && (!g_disable_light_bounce || !g_disable_reflections);
     if (!g_contrast_lighting || g_disable_room_relight || !(trace || shadows)) return;
+    memcpy(H.receivers[page].path_view,g_camera.view,sizeof H.receivers[page].path_view);
+    H.receivers[page].section_generation=H.section_generation;
+    if (g_path_tracing && H.section) {
+        H.receivers[page].light_count=s->light_count;
+        for (unsigned i=0;i<s->light_count;i++) {
+            const Stage6GpuLight *l=&s->lights[i];
+            PathLight *dst=&H.receivers[page].source[i];
+            bool beam=(l->flags&STAGE6_LIGHT_SPOT)!=0;
+            for (int j=0;j<3;j++) {
+                const float *row=s->view_to_world[j];
+                dst->pos[j]=row[3]+panel_dot(row,l->pos);
+                dst->axis[j]=panel_dot(row,l->dir);
+                dst->rgb[j]=l->color[j]*l->intensity;
+            }
+            if (beam) panel_unit(dst->axis);
+            dst->pos[3]=l->radius/s->world_to_gte_scale;
+            dst->axis[3]=beam ? l->cos_outer : (l->flags&STAGE6_LIGHT_SEGMENT) ? -1 : 0;
+            dst->rgb[3]=l->cos_inner;
+        }
+    }
     memcpy(view->world,s->view_to_world,sizeof view->world);
     float eye[3];
     for (int j=0;j<3;++j) {
@@ -929,6 +977,74 @@ static void collect_room(int page) {
              (unsigned)((bytes - offsetof(RayTree,face))/sizeof(RayFace)),retained,nodes);
 }
 
+static void section_emitter(const RayFace *face, const PanelSeed *seed, int reverse) {
+    HwVertex v[3]={0};
+    const float *p[]={face->a,face->ab,face->ac};
+    for (int k=0;k<3;k++) {
+        for (int j=0;j<3;j++) v[k].view_pos[j]=face->a[j]+(k ? p[k][j] : 0);
+        v[k].view_pos[3]=1;
+        unsigned c=(unsigned)p[k][3];
+        v[k].r=c&255; v[k].g=(c>>8)&255; v[k].b=c>>16;
+        v[k].u=face->uv[k][0]; v[k].v=face->uv[k][1];
+    }
+    track_panel(v,seed,reverse);
+}
+
+// One immutable upload per MAP, never per draw or camera turn. Use
+// the small room renderer while a level is loading or unavailable.
+static void prepare_section(const Stage6FrameState *s) {
+    bool want=g_path_tracing && g_region==REGION_USA;
+    uint32_t map=want ? mem_r32(0x800a4758u) : 0;
+    uint32_t id=want ? mem_r16(0x800a4612u) : 0;
+    uint32_t atlas=want ? mem_r16(0x800a474cu) : 0;
+    if (H.map==map && H.section_id==id && H.atlas==atlas && H.section_epoch==s->epoch &&
+        (H.section || !want || g_gpu_flip_counter<H.retry_frame)) return;
+    if (H.section) {
+        SDL_ReleaseGPUBuffer(H.dev,H.section);
+        H.section=NULL;
+        memset(H.panels,0,sizeof H.panels);
+    }
+    H.atlas=atlas;
+    H.section_epoch=s->epoch;
+    ++H.section_generation;
+    H.map=map;
+    H.section_id=id;
+    H.static_count=0;
+    H.path_count=H.probe_phase=0;
+    H.retry_frame=g_gpu_flip_counter+60;
+    if (!want) return;
+    uint64_t start=SDL_GetTicksNS();
+    SectionStats *st=&H.section_stats;
+    SectionTree *tree=section_build(g_ram,g_vram,st,section_emitter);
+    if (!tree) {
+        if (g_trace_lighting) LOGI("path","section %x unavailable, using local rays",id);
+        return;
+    }
+    SDL_GPUTransferBufferCreateInfo info={.usage=SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD,.size=(uint32_t)st->bytes};
+    SDL_GPUTransferBuffer *tb=SDL_CreateGPUTransferBuffer(H.dev,&info);
+    void *data=tb ? SDL_MapGPUTransferBuffer(H.dev,tb,false) : NULL;
+    if (data) {
+        memcpy(data,tree,st->bytes);
+        SDL_UnmapGPUTransferBuffer(H.dev,tb);
+        SDL_GPUBufferCreateInfo bi={.usage=SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ,.size=info.size};
+        H.section=SDL_CreateGPUBuffer(H.dev,&bi);
+        if (H.section) {
+            SDL_GPUCopyPass *cp=SDL_BeginGPUCopyPass(H.cmd);
+            SDL_GPUTransferBufferLocation src={tb,0};
+            SDL_GPUBufferRegion dst={H.section,0,info.size};
+            SDL_UploadToGPUBuffer(cp,&src,&dst,false);
+            SDL_EndGPUCopyPass(cp);
+            memset(H.panels,0,sizeof H.panels);
+            LOGI("path","section %04x rooms %u faces %u nodes %u materials %u lamps %u bytes %u setup %.2f ms",
+                 id,st->rooms,st->faces,st->nodes,st->materials,H.static_count,info.size,
+                 (SDL_GetTicksNS()-start)/1e6);
+        }
+    }
+    if (!H.section) LOGI("path","section allocation failed, using local rays");
+    if (tb) SDL_ReleaseGPUTransferBuffer(H.dev,tb);
+    free(tree);
+}
+
 static void collect_panels(int page) {
     PanelUniform *out = &H.receivers[page].panels;
     out->count = 0;
@@ -943,6 +1059,13 @@ static void collect_panels(int page) {
         H.panel_epoch=s->epoch;
     }
     H.panel_frame=g_gpu_flip_counter;
+    prepare_section(s);
+    if (H.section) for (unsigned i=0;i<H.static_count;i++) {
+        const PanelLight *p=H.static_lamps+i;
+        float delta[3];
+        for (int j=0;j<3;j++) delta[j]=p->center[j]-s->view_to_world[j][3];
+        if (panel_dot(delta,delta)<2250*2250) remember_panel(p,true);
+    }
     for (uint32_t i = 0; i < H.ndraws; i++) {
         const DrawCmd *d = H.draws+i;
         if (!d->cached || !shadow_caster(d) || d->sx/384 != page) continue;
@@ -950,7 +1073,7 @@ static void collect_panels(int page) {
         for (uint32_t j = 0; j+2 < d->count; j+=3, v+=3) {
             if ((v->info[0] >> 16) & (2u|4u|1024u|2048u)) continue;
             const PanelSeed *seed = texcache_panel((uint16_t)v->info[0],(uint16_t)v->info[1],v->info[3],d->cached);
-            if (seed && seed->texels) track_panel(v,seed);
+            if (seed && seed->texels) track_panel(v,seed,-1);
         }
     }
     // Rank in world distance, independent of which way the player
@@ -1034,6 +1157,7 @@ static void panel_shadows(int page, uint32_t at, bool reset) {
     bool world=H.receivers[page].view.options[0]>0;
     if (world) {
         if (!H.room_pipe) H.room_pipe=make_shadow_pipeline(SHADOW_ROOM);
+        if (H.section && !H.section_pipe) H.section_pipe=make_shadow_pipeline(SHADOW_SECTION);
         reset=true;
     } else if (!H.panel_pipe) H.panel_pipe=make_shadow_pipeline(SHADOW_PANEL);
     SDL_GPUDepthStencilTargetInfo dt={
@@ -1073,6 +1197,13 @@ static void panel_shadows(int page, uint32_t at, bool reset) {
         memcpy(v.m,matrix,sizeof matrix);
         SDL_PushGPUVertexUniformData(H.cmd,0,&v,world ? sizeof matrix : sizeof v);
         SDL_DrawGPUPrimitives(rp,world ? H.receivers[page].ray_vertices : H.nverts,1,0,0);
+        if (world && H.section && g_path_tracing) {
+            SDL_BindGPUGraphicsPipeline(rp,H.section_pipe);
+            SDL_BindGPUVertexStorageBuffers(rp,0,&H.section,1);
+            SDL_DrawGPUPrimitives(rp,3*H.section_stats.faces,1,0,0);
+            SDL_BindGPUGraphicsPipeline(rp,H.room_pipe);
+            SDL_BindGPUVertexStorageBuffers(rp,0,&H.receivers[page].tree,1);
+        }
     }
     SDL_EndGPURenderPass(rp);
 }
@@ -2548,6 +2679,8 @@ static void hw_vram_reload(void) {
     H.depth_clear = true;
     H.plane_count = 0;
     H.shadow_clear = true;
+    H.map=H.path_count=H.probe_phase=0;
+    H.receivers[0].valid=H.receivers[1].valid=false;
     upload_rect(0, 0, VRAM_W, VRAM_H, false);
     H.dirty = false;
 }
@@ -2857,13 +2990,67 @@ static void init_hd_overlay(void) {
         fatal("HD overlay: %s", SDL_GetError());
 }
 
-/* Update diffuse irradiance at fixed world positions. Only a matching
- * cell can reuse a previous sample. Never reproject the glossy image. */
+static SDL_GPUTexture *light_target(uint32_t w, uint32_t h, SDL_GPUTextureFormat format);
+
+static SDL_GPUTexture *trace_section(int page, const TraceView *v) {
+    const SDL_GPUTextureFormat fmt=SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT;
+    if (!H.path_pipe) H.path_pipe=make_display_pipeline(fmt,&k_path_trace_frag);
+    for (int i=0;i<2;i++)
+        if (!H.history[i]) H.history[i]=light_target(320,180,fmt);
+    unsigned flags=(unsigned)v->options[2]+2*(unsigned)v->options[3];
+    bool reuse=H.path_count && flags==H.path_flags && H.path_frame<=g_gpu_flip_counter &&
+               g_gpu_flip_counter-H.path_frame<=2;
+    PathView p={.cur=*v};
+    unsigned lights=H.receivers[page].light_count;
+    p.cur.reuse[0]=(float)lights;
+    memcpy(p.source,H.receivers[page].source,lights*sizeof(PathLight));
+    memcpy(p.old_view,H.prev_view,sizeof p.old_view);
+    memcpy(p.old_rect,H.prev_rect,sizeof p.old_rect);
+    memcpy(p.old_cam,H.prev_cam,sizeof p.old_cam);
+    if (!reuse) H.path_count=0;
+    p.path[0]=(float)H.section_stats.nodes;
+    p.path[1]=(float)(H.path_count%64);
+    p.path[2]=fminf(0.94f,(float)H.path_count/(1+H.path_count));
+    p.path[3]=g_disable_path_rear ? -131072 : 131072;
+    unsigned next=H.path_count&1;
+    SDL_GPUColorTargetInfo target={.texture=H.history[next],.cycle=true,
+        .load_op=SDL_GPU_LOADOP_DONT_CARE,.store_op=SDL_GPU_STOREOP_STORE};
+    SDL_GPURenderPass *rp=SDL_BeginGPURenderPass(H.cmd,&target,1,NULL);
+    SDL_BindGPUGraphicsPipeline(rp,H.path_pipe);
+    SDL_GPUTextureSamplerBinding tex[]={{H.receivers[page].color,H.nearest},
+        {H.receivers[page].scene,H.linear},{reuse ? H.history[next^1] : H.receivers[page].scene,H.linear}};
+    SDL_BindGPUFragmentSamplers(rp,0,tex,3);
+    // No PGXP mesh is necessary for the immutable section pass. SDL
+    // still expects a valid binding for the skipped local traversal.
+    SDL_GPUBuffer *trees[]={v->options[0]>0 ? H.receivers[page].tree : H.section,H.section};
+    SDL_BindGPUFragmentStorageBuffers(rp,0,trees,2);
+    SDL_PushGPUFragmentUniformData(H.cmd,0,&p,sizeof p);
+    SDL_DrawGPUPrimitives(rp,3,1,0,0);
+    SDL_EndGPURenderPass(rp);
+    memcpy(H.prev_view,H.receivers[page].path_view,sizeof H.prev_view);
+    memcpy(H.prev_rect,v->rect,sizeof H.prev_rect);
+    memcpy(H.prev_cam,v->cam,sizeof H.prev_cam);
+    H.path_frame=g_gpu_flip_counter;
+    H.path_flags=flags;
+    H.path_count++;
+    return H.history[next];
+}
+
 static SDL_GPUTexture *trace_room(int page, const float *params) {
     TraceView *v=&H.receivers[page].view;
-    if (!g_ray_tracing || !g_contrast_lighting || !v->options[0] || g_disable_room_relight) return NULL;
+    if (!g_ray_tracing || !g_contrast_lighting || g_disable_room_relight) return NULL;
+    bool section=g_path_tracing && H.section &&
+                 H.section_generation==H.receivers[page].section_generation;
+    if (!section && !v->options[0]) return NULL;
     bool glossy=!g_disable_reflections && !g_disable_light_specular;
     if (!glossy && g_disable_light_bounce) return NULL;
+    memcpy(v->rect,params,sizeof v->rect);
+    memcpy(v->cam,params+4,sizeof v->cam);
+    v->options[2]=glossy;
+    v->options[3]=!g_disable_light_bounce;
+    if (section) return trace_section(page,v);
+    // The local fallback only reuses irradiance at fixed world positions.
+    H.path_count=0;
     if (!H.trace_pipe) {
         SDL_GPUTextureCreateInfo ci={
             .type=SDL_GPU_TEXTURETYPE_2D, .format=SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT,
@@ -2878,10 +3065,6 @@ static SDL_GPUTexture *trace_room(int page, const float *params) {
         H.trace_pipe=make_display_pipeline(ci.format,&k_room_trace_frag);
     }
     if (!H.probes || !H.probe_history || !H.radiance) return NULL;
-    memcpy(v->rect,params,sizeof v->rect);
-    memcpy(v->cam,params+4,sizeof v->cam);
-    v->options[2]=glossy;
-    v->options[3]=!g_disable_light_bounce;
     // Refresh a quarter of the grid per presentation. Scrolling the
     // volume invalidates just the incoming slices. Restores, scene cuts
     // and interrupted sequences require a complete refresh.
@@ -3437,6 +3620,7 @@ static bool replace_targets(int scale, int requested) {
     H.msaa = multi;
     H.depth = depth;
     H.depth_clear = depth != NULL;
+    H.path_count=0;
     H.receivers[0].valid = H.receivers[1].valid = false;
     H.S = scale;
     H.samples = samples;
@@ -3669,6 +3853,10 @@ void render_shutdown(void) {
     if (H.probes) SDL_ReleaseGPUTexture(H.dev,H.probes);
     if (H.probe_history) SDL_ReleaseGPUTexture(H.dev,H.probe_history);
     if (H.radiance) SDL_ReleaseGPUTexture(H.dev,H.radiance);
+    if (H.section) SDL_ReleaseGPUBuffer(H.dev,H.section);
+    for (int i=0;i<2;i++) if (H.history[i]) SDL_ReleaseGPUTexture(H.dev,H.history[i]);
+    if (H.section_pipe) SDL_ReleaseGPUGraphicsPipeline(H.dev,H.section_pipe);
+    if (H.path_pipe) SDL_ReleaseGPUGraphicsPipeline(H.dev,H.path_pipe);
     if (H.room_pipe) SDL_ReleaseGPUGraphicsPipeline(H.dev,H.room_pipe);
     if (H.trace_pipe) SDL_ReleaseGPUGraphicsPipeline(H.dev,H.trace_pipe);
     if (H.probe_pipe) SDL_ReleaseGPUGraphicsPipeline(H.dev,H.probe_pipe);

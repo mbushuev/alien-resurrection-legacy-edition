@@ -5,6 +5,7 @@ Run in a new directory. No files are written in the save directory.
 """
 import argparse
 import csv
+import re
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -158,6 +159,7 @@ def main():
         parser.add_argument("--"+key, type=Path)
     parser.add_argument("--driver", default="vulkan", choices=["vulkan", "direct3d12"])
     parser.add_argument("--measure", type=Path)
+    parser.add_argument("--path-tracing", action="store_true")
     args = parser.parse_args()
     if args.measure:
         return measure(args.measure)
@@ -169,8 +171,13 @@ def main():
 
     def run(job):
         name, idx, ticks, opts = job
+        if args.path_tracing and "--no-ray-tracing" not in opts:
+            opts = opts+["--path-tracing"]
         capture(args, (name, idx, ticks[-1]+6, ticks, opts+["--trace-controls"]))
         log = (args.out / name / "run.log").read_text(encoding="utf-8", errors="replace")
+        if "--path-tracing" in opts and "--no-contrast-lighting" not in opts:
+            if not re.search(r"\[I path \] section \w+ rooms \d+ faces \d+", log):
+                raise ValueError(f"No section geometry for {name}")
         if f"GPU device: {args.driver}" not in log:
             raise ValueError(f"Wrong GPU backend for {name}")
 

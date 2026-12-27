@@ -1150,9 +1150,14 @@ void draw_settings(ImDrawList *dl) {
     if (toggle("Color grading and contrast", &c->color_grading,
                "Apply the OLED tone curve, shadow tint, grain and vignette without changing room lighting."))
         mark(&c->color_grading);
+    if (toggle("Path tracing", &c->path_tracing,
+               "Trace multiple light bounces across all rooms in the loaded section, including unseen surfaces. Replaces local ray tracing. Higher GPU load."))
+        mark(&c->path_tracing);
+    ImGui::BeginDisabled(c->path_tracing);
     if (toggle("Ray tracing and global illumination", &c->ray_tracing,
                "Trace the room geometry for indirect light and, when enabled, environment reflections. Disable to reduce GPU load."))
         mark(&c->ray_tracing);
+    ImGui::EndDisabled();
     ImGui::EndDisabled();
     if (toggle("Blue lens flares", &c->lens_flares,
                "Horizontal blue streaks from bright lights. Independent of high-contrast lighting."))

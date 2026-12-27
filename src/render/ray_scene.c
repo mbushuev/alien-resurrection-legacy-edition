@@ -4,6 +4,7 @@
 #include "ray_scene.h"
 #include <stdbool.h>
 #include <math.h>
+#include <stdlib.h>
 #include <string.h>
 
 _Static_assert(sizeof(RayNode)==32 && sizeof(RayFace)==336, "ray SSBO layout");
@@ -19,7 +20,7 @@ typedef struct {
 static struct {
     Record cache[SETS][WAYS];
     Record *active[RAY_LIMIT];
-    unsigned count, used;
+    unsigned count;
     uint64_t frame;
     uint32_t epoch;
     float eye[3];
@@ -94,13 +95,20 @@ void ray_scene_add(const RayFace *f) {
 // Depth-first layout. A miss can jump to the end of any subtree in
 // one step. Positive hi.w is the first triangle plus one, negative
 // lo.w gives the number in a leaf. No recursion on the GPU.
-static unsigned split(RayTree *dst, unsigned first, unsigned end, unsigned depth) {
-    unsigned id=R.used++;
+typedef struct {
+    RayNode *node;
+    RayFace *face;
+    Record **active;
+    unsigned used;
+} Builder;
+
+static unsigned split(Builder *dst, unsigned first, unsigned end, unsigned depth) {
+    unsigned id=dst->used++;
     RayNode *node=dst->node+id;
     for (int j=0;j<3;++j) { node->lo[j]=1e8f; node->hi[j]=-1e8f; }
     if (end-first<=3) {
         for (unsigned i=first;i<end;++i) {
-            const RayFace *f=&R.active[i]->face;
+            const RayFace *f=&dst->active[i]->face;
             dst->face[i]=*f;
             for (int j=0;j<3;++j) {
                 float a=f->a[j], b=a+f->ab[j], c=a+f->ac[j];
@@ -115,7 +123,7 @@ static unsigned split(RayTree *dst, unsigned first, unsigned end, unsigned depth
     float lo[3]={1e8f,1e8f,1e8f}, hi[3]={-1e8f,-1e8f,-1e8f};
     for (unsigned i=first;i<end;++i)
         for (int j=0;j<3;++j) {
-            float x=R.active[i]->center[j];
+            float x=dst->active[i]->center[j];
             if (x<lo[j]) lo[j]=x;
             if (x>hi[j]) hi[j]=x;
         }
@@ -124,8 +132,8 @@ static unsigned split(RayTree *dst, unsigned first, unsigned end, unsigned depth
     unsigned mid=first;
     float pivot=0.5f*(lo[axis]+hi[axis]);
     for (unsigned i=first;i<end;++i) {
-        Record *r=R.active[i];
-        if (r->center[axis]<pivot) { R.active[i]=R.active[mid]; R.active[mid++]=r; }
+        Record *r=dst->active[i];
+        if (r->center[axis]<pivot) { dst->active[i]=dst->active[mid]; dst->active[mid++]=r; }
     }
     if (mid==first || mid==end || depth>=22) mid=(first+end)/2;
     unsigned left=split(dst,first,mid,depth+1);
@@ -134,13 +142,35 @@ static unsigned split(RayTree *dst, unsigned first, unsigned end, unsigned depth
         node->lo[j]=fminf(dst->node[left].lo[j],dst->node[right].lo[j]);
         node->hi[j]=fmaxf(dst->node[left].hi[j],dst->node[right].hi[j]);
     }
-    node->lo[3]=(float)R.used;
+    node->lo[3]=(float)dst->used;
     node->hi[3]=0;
     return id;
 }
 
+unsigned ray_scene_index(RayNode *nodes, RayFace *dst, const RayFace *faces, unsigned count) {
+    if (!count || count > SECTION_LIMIT) return 0;
+    Record *records=malloc(count*sizeof *records);
+    Record **active=malloc(count*sizeof *active);
+    if (!records || !active) {
+        free(records);
+        free(active);
+        return 0;
+    }
+    for (unsigned i=0;i<count;++i) {
+        active[i]=records+i;
+        records[i].face=faces[i];
+        for (int j=0;j<3;++j)
+            records[i].center[j]=faces[i].a[j]+(faces[i].ab[j]+faces[i].ac[j])/3;
+    }
+    Builder builder={nodes,dst,active,0};
+    split(&builder,0,count,0);
+    free(records);
+    free(active);
+    return builder.used;
+}
+
 size_t ray_scene_build(RayTree *dst, unsigned *nodes, unsigned *retained) {
-    R.used=0;
+    Builder builder={dst->node,dst->face,R.active,0};
     unsigned count=0;
     for (unsigned i=0; i<SETS; ++i)
         for (unsigned j=0; j<WAYS; ++j) {
@@ -157,8 +187,8 @@ size_t ray_scene_build(RayTree *dst, unsigned *nodes, unsigned *retained) {
             }
             if (d2<1400*1400) R.active[count++]=p;
         }
-    if (count) split(dst,0,count,0);
-    *nodes=R.used;
+    if (count) split(&builder,0,count,0);
+    *nodes=builder.used;
     *retained=count-R.count;
     return count ? offsetof(RayTree,face)+count*sizeof(RayFace) : 0;
 }

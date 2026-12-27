@@ -79,6 +79,7 @@ typedef struct Settings {
     bool reflections;
     bool color_grading;
     bool ray_tracing;
+    bool path_tracing;
     bool lens_flares;        /* blue anamorphic camera streaks */
     bool contrast_lighting;  /* stronger local lighting and material maps */
     bool modern_lighting;    /* per-pixel lighting + 2048x2048 flashlight shadow map */

@@ -23,7 +23,8 @@ bool g_disable_room_masks = false;
 bool g_disable_room_shadows = false;
 bool g_disable_light_bounce = false;
 bool g_disable_light_specular = false;
-bool g_disable_reflections = false, g_color_grading = true, g_ray_tracing = false;
+bool g_disable_path_rear = false;
+bool g_disable_reflections = false, g_color_grading = true, g_ray_tracing = false, g_path_tracing = false;
 
 typedef struct {
     float pos[3], span[3], color[3];

@@ -20,3 +20,11 @@ void ray_scene_reset(void);
 void ray_scene_begin(uint32_t epoch, uint64_t frame, const float eye[3]);
 void ray_scene_add(const RayFace *face);
 size_t ray_scene_build(RayTree *dst, unsigned *nodes, unsigned *retained);
+
+// A separate immutable index for all rooms in one loaded MAP.
+enum { SECTION_LIMIT=32768, SECTION_NODES=SECTION_LIMIT*2 };
+typedef struct {
+    RayNode node[SECTION_NODES];
+    RayFace face[];
+} SectionTree;
+unsigned ray_scene_index(RayNode *nodes, RayFace *dst, const RayFace *faces, unsigned count);

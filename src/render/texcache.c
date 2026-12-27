@@ -263,6 +263,25 @@ static PanelSeed panel_seed(const uint16_t *src, int w, int h, int u, int v) {
     return s;
 }
 
+PanelSeed texcache_proxy(const uint16_t *decoded, int w, int h, int u, int v) {
+    PanelSeed panel = panel_seed(decoded, w, h, u, v);
+    // Area-filter the original texels before magnification. This proxy
+    // remains valid even when VRAM changes or the texture is evicted.
+    for (int j=0;j<8;++j) for (int i=0;i<8;++i) {
+        unsigned r=0,g=0,b=0,n=0,all=0;
+        int x0=i*w/8, x1=(i+1)*w/8, y0=j*h/8, y1=(j+1)*h/8;
+        for (int y=y0; y<y1 || y==y0; ++y) for (int x=x0; x<x1 || x==x0; ++x) {
+            uint16_t p=decoded[y*w+x];
+            ++all;
+            if (!p) continue;
+            r+=p&31; g+=(p>>5)&31; b+=(p>>10)&31; ++n;
+        }
+        if (n) panel.tile[j*8+i]=(r*255/(31*n)) | ((g*255/(31*n))<<8) |
+            ((b*255/(31*n))<<16) | ((n*255/all)<<24);
+    }
+    return panel;
+}
+
 const PanelSeed *texcache_panel(uint16_t page, uint16_t clut, uint32_t rect, SDL_GPUTexture *tex) {
     page &= 0x19fu;
     clut = ((page >> 7) & 3) < 2 ? clut & 0x7fffu : 0;
@@ -362,21 +381,7 @@ SDL_GPUTexture *texcache_surface(const uint16_t *vram, uint16_t page, uint16_t c
         detail = upload_map(decoded, w, h);
         if (detail) bytes += map_bytes;
     }
-    PanelSeed panel = panel_seed(decoded, w, h, u, v);
-    // Area-filter the original texels before magnification. This proxy
-    // remains valid even when VRAM changes or the texture is evicted.
-    for (int j=0;j<8;++j) for (int i=0;i<8;++i) {
-        unsigned r=0,g=0,b=0,n=0,all=0;
-        int x0=i*w/8, x1=(i+1)*w/8, y0=j*h/8, y1=(j+1)*h/8;
-        for (int y=y0; y<y1 || y==y0; ++y) for (int x=x0; x<x1 || x==x0; ++x) {
-            uint16_t p=decoded[y*w+x];
-            ++all;
-            if (!p) continue;
-            r+=p&31; g+=(p>>5)&31; b+=(p>>10)&31; ++n;
-        }
-        if (n) panel.tile[j*8+i]=(r*255/(31*n)) | ((g*255/(31*n))<<8) |
-            ((b*255/(31*n))<<16) | ((n*255/all)<<24);
-    }
+    PanelSeed panel = texcache_proxy(decoded,w,h,u,v);
     for (int scale = 1; scale < cache.scale; scale *= 2) {
         uint16_t *up = scale == 1 ? doubled : decoded;
         magnify(pixels,up,w,h);

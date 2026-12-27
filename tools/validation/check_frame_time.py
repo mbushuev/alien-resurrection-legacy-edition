@@ -4,6 +4,7 @@ import csv
 from math import ceil
 from pathlib import Path
 import statistics
+import struct
 import subprocess
 
 
@@ -18,6 +19,8 @@ def launch(args, options):
            "--hd-textures", "--pgxp-cpu", "--pgxp-cull", "--true-color", "--textures", args.textures]
     if getattr(args, "modern", False):
         cmd.extend(["--modern-controls", "--loc", "ru", "--modern-lighting"])
+    if getattr(args, "path_tracing", False):
+        cmd.append("--path-tracing")
     if getattr(args, "torch", False):
         cmd.append("--force-flashlight")
     if getattr(args, "full_depth", False):
@@ -190,8 +193,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for key in ("exe", "cue", "textures", "out"):
         parser.add_argument(key, type=Path)
-    parser.add_argument("route", choices=("arrow", "sweep", "blood", "1.1", "7.8", "7.9", "8.4"))
+    parser.add_argument("route", choices=("arrow", "sweep", "blood", "pan", "1.1", "7.8", "7.9", "8.4"))
     parser.add_argument("--state", type=Path, help="19799 for ladder, 41536 for blood or 2170 from a matching section")
+    parser.add_argument("--path-tracing", action="store_true")
     parser.add_argument("--full-depth", action="store_true", help="Enable full PGXP depth alongside world depth")
     parser.add_argument("--modern", action="store_true", help="Enable modern controls, HUD, Russian text and lighting")
     parser.add_argument("--torch", action="store_true", help="Force full light with shadows for repeatable rendering load")
@@ -205,7 +209,23 @@ def main():
             setattr(args, key, value.resolve(strict=True))
     if args.window and args.route in ("arrow", "sweep", "blood"):
         parser.error("Use headless capture for visual checks")
-    if args.route == "arrow":
+    if args.route == "pan":
+        if not args.state:
+            parser.error("pan requires a local --state")
+        data = args.state.read_bytes()
+        offset = data.rfind(b"HOST")
+        if offset < 0 or data[offset+12:offset+16] != b"TIME":
+            raise ValueError("Missing state time")
+        start, = struct.unpack_from("<q", data, offset+4)
+        opts = ["--trace-av", "--load-state", f"800:{args.state}", "--frames", str(start+420),
+                "--mouse", f"{start+42}:170:6:0", "--mouse", f"{start+227}:170:-6:0"]
+        if not args.window:
+            opts.append("--pace-test")
+        lines = launch(args, opts)
+        if args.path_tracing and not any(l.startswith("[I path ] section ") and " rooms " in l for l in lines):
+            raise ValueError("Section was not loaded")
+        result = report(lines, start+30, start+420)
+    elif args.route == "arrow":
         result = marking(args)
     elif args.route == "blood":
         result = blood(args)
