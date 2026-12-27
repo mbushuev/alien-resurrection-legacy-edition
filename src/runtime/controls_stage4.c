@@ -34,7 +34,7 @@
 
 bool g_modern_controls = false;
 bool g_modern_hud = false;
-int g_crosshair = 1;
+int g_crosshair = DEFAULT_HD_CROSSHAIR;
 /* Native line packets enter the ordering table two display flips before
  * scan-out. Index by flip so duplicate presents reuse the same point. */
 static struct { uint64_t flip; int x, y; } aim[3];

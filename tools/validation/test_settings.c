@@ -21,6 +21,7 @@ int main(int argc, char **argv) {
     fclose(f);
     Settings s, t;
     settings_defaults(&s);
+    assert(s.crosshair == 4);
     assert(settings_profile(&s) == PRESET_VANILLA && !s.extras);
     assert(settings_load(&s,argv[1]) && s.automap && s.enemy_damage_pct == 33);
     settings_gate_extras(&s);
@@ -40,7 +41,7 @@ int main(int argc, char **argv) {
     s.quick_save = true;
     assert(settings_profile(&s) == PRESET_LEGACY && s.pgxp_cpu && !s.extras);
     assert(s.legacy_60 && !s.legacy_balance && s.pgxp_world);
-    assert(s.modern_lighting && s.contrast_lighting && s.lens_flares && s.crosshair == 1);
+    assert(s.modern_lighting && s.contrast_lighting && s.lens_flares && s.crosshair == 4);
     s.contrast_lighting = false;
     assert(settings_profile(&s) == PRESET_CUSTOM);
     s.contrast_lighting = true;
@@ -90,6 +91,7 @@ int main(int argc, char **argv) {
     assert(settings_profile(&t) == PRESET_VANILLA && !t.pgxp && !t.extras && !t.automap);
     assert(t.key[ACT_RELOAD][0] == BIND_WHEEL_UP && t.video.msaa == 0);
     assert(t.audio_mode == 0);
+    assert(t.crosshair == 3); /* Keep explicit choices across presets. */
     assert(!t.legacy_60 && !t.legacy_balance);
     assert(!t.mouse_look && !t.quick_save && !t.widescreen && !t.modern_hud);
     assert(!t.video.texture_cache && !t.video.mipmaps && !strcmp(t.loc_lang,"ru"));

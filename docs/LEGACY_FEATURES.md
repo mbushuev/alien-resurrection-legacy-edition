@@ -32,8 +32,9 @@ Each weapon card and the selected weapon in the centre show **magazine / reserve
 A red count warns of an empty magazine. A percentage shows charge and
 `INF` denotes an unlimited supply. With the HD HUD enabled, use **F2 →
 Reborn → Crosshair** to select a small aperture, a dot, a broken ring,
-a fine cross, the original PS1 sight or no sight. The game still aims
-and moves the reticle.
+a fine cross with a white centre dot, the original PS1 sight or no sight.
+The fine cross is the default for new HD profiles. Existing selections are
+preserved. The game still aims and moves the reticle.
 
 On the US disc, modern controls with CPU PGXP smooth the standing camera
 over changes in floor slope. The player's collision position and the
@@ -103,7 +104,7 @@ them off from a configuration file, set `lens_flares = false` under
 - `--profile legacy` preserves the old Stage 3 benchmark preset.
 - `--profile modern` selects the current Reborn preview.
 - `--loc ru --prompt-style pc` selects Russian HD text and keyboard prompts.
-- `--crosshair 0..5` selects PS1, aperture (default), dot, broken ring, fine cross or hidden.
+- `--crosshair 0..5` selects PS1, aperture, dot, broken ring, fine cross (default, 4) or hidden.
 - `--no-modern-lighting` restores original lighting.
 - `--no-lens-flares` hides blue streaks. `--lens-flares` enables them.
 - `--no-contrast-lighting` keeps modern shadows with the softer light preset.

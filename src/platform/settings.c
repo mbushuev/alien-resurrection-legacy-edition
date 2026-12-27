@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "../runtime/controls_stage4.h"
 #include "../runtime/psx.h"
 
 const ActionInfo g_actions[ACT_COUNT] = {
@@ -153,7 +154,7 @@ void settings_defaults(Settings *s) {
     s->stick_curve = 1;
     s->hd_text = false;
     snprintf(s->loc_lang, sizeof s->loc_lang, "en");
-    s->crosshair = 1;
+    s->crosshair = DEFAULT_HD_CROSSHAIR;
     s->prompt_style = 0;
     s->modern_controls = false;
     s->audio_mode = 0;

@@ -86,6 +86,7 @@ typedef struct Stage4HudState {
 } Stage4HudState;
 
 extern bool g_modern_controls;
+enum { DEFAULT_HD_CROSSHAIR = 4 }; /* Fine cross with a white centre dot */
 extern int g_crosshair;
 void stage4_aim(int x, int y);
 extern bool g_modern_hud;    /* true = suppress old PS1 HUD & draw unified FATHER HD HUD */
