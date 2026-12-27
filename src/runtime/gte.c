@@ -186,7 +186,7 @@ static void observe_eye(const uint32_t *ctrl) {
     eye.valid = true;
 }
 
-void camera_observe(const uint32_t ctrl[32], bool weapon) {
+static void capture_basis(const uint32_t ctrl[32], bool weapon) {
     float (*view)[4] = weapon ? g_camera.weapon_view : g_camera.view;
     for (int i = 0; i < 9; i++)
         view[i / 3][i % 3] = (float)(int16_t)(ctrl[i / 2] >> ((i & 1) * 16)) / 4096.0f;
@@ -197,6 +197,14 @@ void camera_observe(const uint32_t ctrl[32], bool weapon) {
         g_camera.weapon_valid = true;
     } else {
         g_camera.h = (uint16_t)ctrl[26];
+        g_camera.pivot[0] = (int32_t)ctrl[24] / 65536.0f;
+        g_camera.pivot[1] = (int32_t)ctrl[25] / 65536.0f;
+    }
+}
+
+void camera_observe(const uint32_t ctrl[32], bool weapon) {
+    capture_basis(ctrl, weapon);
+    if (!weapon) {
         gun.phase = 0;
         observe_eye(ctrl);
         g_camera.view_valid = true;
@@ -403,9 +411,11 @@ static void rtp(CPU *c, int v, int sf, int lm, int last) {
             else if (g_camera.view_valid) {
                 /* The camera setup can leave the preceding frame's matrix
                  * loaded until the next room draw, especially during turns. */
-                for (int i = 0; i < 3; ++i) pos[i] += g_camera.step[i];
-                if (memcmp(eye.ctrl, C, sizeof eye.ctrl))
+                if (memcmp(eye.ctrl, C, sizeof eye.ctrl)) {
                     observe_eye(C);
+                    if (eye.valid && g_camera.await_world)
+                        capture_basis(C, false);
+                }
                 if (eye.valid) {
                     for (int i = 0; i < 3; i++)
                         pos[i] += eye.residual[i];

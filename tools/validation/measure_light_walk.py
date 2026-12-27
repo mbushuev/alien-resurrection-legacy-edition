@@ -45,6 +45,8 @@ def seams(folder):
 
 
 def ladder(before, after, out):
+    off = rows(after / "railoff", "light")[-234:]
+    assert len(off) == 234 and all(int(row[1]) == 0 for row in off), "lamp was still on"
     for name, folder in (("before", before), ("after", after)):
         with (out / f"{name}-chroma.csv").open("x", newline="") as stream:
             result = turn_metrics(folder / "rails", csv.writer(stream))
@@ -77,6 +79,7 @@ def walk(before, after, out):
     np.savetxt(out / "view.csv", smooth, fmt="%.3f", delimiter=",")
     # Independent image check. Track corners in the central environment,
     # leaving out the HUD, weapon and the crosshair. Exclude lost tracks.
+    peaks = []
     for folder in (old, new):
         trace = []
         for start in (274, 302, 345):
@@ -97,9 +100,15 @@ def walk(before, after, out):
                     med = np.median(np.linalg.norm(delta, axis=1))
                     trace.append((k, len(delta), med, np.median(delta[:, 1])))
                 prev = frame
-        print(folder, "peak median travel (px)", np.array(trace)[:, 2].reshape(3, 15).max(1).round(2))
+        travel = np.array(trace)[:, 2].reshape(3, 15).max(1)
+        # The third window includes a large sliding door. Its horizontal
+        # motion is independent of the vertical eye jolt at the threshold.
+        vertical = np.abs(np.diff(np.array(trace)[-15:, 3])).max()
+        print(folder, "peak median travel (px)", travel.round(2), "door vertical step", round(vertical, 2))
+        peaks.append(np.r_[travel[:2], vertical])
         np.savetxt(out / ("flow-old.csv" if folder == old else "flow-new.csv"), trace,
                    fmt="%.4f", header="offset,tracks,travel,vertical", delimiter=",")
+    assert np.all(peaks[1] < peaks[0] * 0.7), peaks
 
 
 def sight(folder, out):

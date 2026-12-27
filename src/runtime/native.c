@@ -738,12 +738,12 @@ static int fov_h_offset(void) {
 void ALIEN_8001EEC0__orig(CPU *c);
 /* The standing camera follows the ground plane's normal. At a seam its
  * horizontal offset can change by 30 world units in a single tick even
- * with steady movement. Filter that offset, not the player's path or aim.
+ * with steady movement. Filter only the offset in the horizontal plane.
  * Vertical steps use a shorter absolute filter to catch one-tick pits.
  * Apply only to the PGXP render copy, never to the simulation or gun. */
-static void settle_eye(bool reset) {
+void camera_settle_eye(bool reset) {
     static uint32_t previous, actor, room, last_move;
-    static float base[3], first[3], second[3];
+    static float base[3], first[3], second[3], last_y;
     uint32_t p = mem_r32(PLAYER_OBJ_PTR) & 0x1fffffu;
     uint32_t cam = mem_r32(0xa49fc) & 0x1fffffu;
     uint32_t tick = mem_r32(0xa86a8);
@@ -772,7 +772,9 @@ static void settle_eye(bool reset) {
     reset |= tick - last_move >= 40;
     for (int j = 0; j < 3; ++j) {
         base[j] = origin[j];
-        float a = j == 1 ? 0.48f : 0.22f;
+        /* A short vertical impulse at a lip would otherwise move the
+         * eye before we know whether the next tread continues upward. */
+        float a = j == 1 ? (fabsf(target[1] - last_y) > 8 ? 0.24f : 0.43f) : 0.22f;
         if (reset) first[j] = second[j] = target[j];
         else for (unsigned n = 0; n < dt; ++n) {
             first[j] += a * (target[j] - first[j]);
@@ -780,6 +782,7 @@ static void settle_eye(bool reset) {
         }
         delta[j] = target[j] - second[j];
     }
+    last_y = target[1];
     previous = tick;
     actor = p;
     room = area;
@@ -799,9 +802,13 @@ void ALIEN_8001EEC0(CPU *c) {
         mem_w16(CAMERA_H_OFFSET, (uint16_t)(int16_t)fov_h_offset());
     ALIEN_8001EEC0__orig(c);
     if (g_pgxp) {
-        bool reset = !g_camera.view_valid;
+        /* Setup can still expose the previous view. Wait for a world
+         * projection that agrees with the current Q12 eye before applying
+         * the correction to the draw list and its lighting. */
+        g_camera.reset_filter = !g_camera.view_valid || g_camera.await_world;
+        g_camera.await_world = g_modern_controls && g_pgxp_cpu && g_region == REGION_USA;
+        for (int j = 0; j < 3; j++) g_camera.step[j] = 0;
         camera_observe(c->gte.ctrl, false);
-        settle_eye(reset);
     }
 }
 

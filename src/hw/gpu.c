@@ -281,6 +281,15 @@ static void draw_polygon(const uint32_t *w) {
             if (pgxp_lookup(g_fifo_addr[i], w[i], &p) ||
                 (g_ot_slot >= WS_OVERLAY_SLOTS && pgxp_cached(w[i], &p))) {
                 float ox = (float)S.off_x, oy = (float)S.off_y, sx, sy;
+                /* Test the guest's projected coordinates before applying
+                 * the host camera. Subdivided faces share the same shift. */
+                if (!p.weapon && p.view_pos[3] && g_camera.view_valid && g_pgxp_cpu) {
+                    const float *step = g_camera.step;
+                    p.x += step[0] * g_camera.h * g_ws_k + step[2] * g_camera.pivot[0];
+                    p.y += step[1] * g_camera.h + step[2] * g_camera.pivot[1];
+                    p.w += step[2];
+                    for (int j = 0; j < 3; j++) p.view_pos[j] += step[j];
+                }
                 weapon |= p.weapon;
                 memcpy(v[k].view_pos, p.view_pos, sizeof p.view_pos);
                 v[k].tracked = true;
@@ -697,6 +706,13 @@ void gpu_write_gp1(uint32_t v) {
         int nx = (int)(v & 0x3FE), ny = (int)((v >> 10) & 0x1FF);
         if (nx != D.disp_x || ny != D.disp_y) {
             g_gpu_flip_counter++;
+            /* The game finishes the eye update after the initial camera
+             * setup. Sample it at the page flip, just before submitting
+             * that ordering table. No correction on repeated presents. */
+            if (g_camera.await_world && g_camera.view_valid) {
+                g_camera.await_world = false;
+                camera_settle_eye(g_camera.reset_filter);
+            }
             hd_text_on_flip();
         }
         D.disp_x = nx;

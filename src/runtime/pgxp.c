@@ -33,6 +33,8 @@ void pgxp_reset(void) {
     memset(pool, 0, sizeof pool);
     serial = 0;
     g_camera.drawing_weapon = g_camera.view_valid = g_camera.weapon_valid = false;
+    g_camera.await_world = false;
+    memset(g_camera.step, 0, sizeof g_camera.step);
 }
 
 static PgxpWord tag(PgxpVtx v) {

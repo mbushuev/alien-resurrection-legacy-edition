@@ -22,11 +22,13 @@ typedef struct CameraState {
     float aspect;
     uint16_t h, weapon_h;
     float view[3][4], weapon_view[3][4];
-    float step[3]; /* render-only correction in view space */
+    float step[3], pivot[2]; /* render-only correction in view space */
     bool view_valid, weapon_valid, drawing_weapon;
+    bool await_world, reset_filter;
 } CameraState;
 extern CameraState g_camera;
 void camera_observe(const uint32_t ctrl[32], bool weapon);
+void camera_settle_eye(bool reset);
 
 /* Mouse look not yet applied, in game angle units (4096 = a full turn):
  * x > 0 turns right, y > 0 looks down. The frontend adds to them each

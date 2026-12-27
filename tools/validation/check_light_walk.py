@@ -57,7 +57,7 @@ CASES = {
     "pan": (4, 116, [15,25,39,51,74,90,110], AIM + ["--trace-hud-layout"]),
     "rails": (0, 250, SEAMS, TURN + TORCH),
     "depth": (0, 250, SEAMS, TURN + TORCH + ["--no-flashlight-shadows"]),
-    "railoff": (0, 250, SEAMS, TURN + ["--press", "+1:flashlight:4"]),
+    "railoff": (0, 390, [k+140 for k in SEAMS], ["--press", "+18:flashlight:5", "--mouse", "+156:265:12:0"]),
     "walk": (4, 440, [12, 72, 132, 192, 252, 312, 372, 431], WALK),
     "aim": (4, 116, [15, 25, 39, 51, 74, 90, 110], AIM),
     "ring": (4, 90, [54], ["--press", "+20:weapon_wheel:60"]),
