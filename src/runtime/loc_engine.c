@@ -462,7 +462,7 @@ bool loc_load_memory(LocEngine *eng, const char *json_utf8, size_t json_len) {
             }
         } else if (strcmp(key, "banks") == 0) {
             ok = parse_banks_object(eng, &jc);
-        } else if (strcmp(key, "legacy_ui") == 0) {
+        } else if (strcmp(key, "legacy_ui") == 0 || strcmp(key, "host_ui") == 0) {
             ok = parse_legacy_ui_object(eng, &jc);
         } else {
             ok = j_skip_value(&jc);

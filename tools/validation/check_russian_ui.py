@@ -28,7 +28,7 @@ def main():
     formats = re.compile(r"%(?:%|\.?\d*[dfs])")
     for key, value in zip(keys, pairs[1::2]):
         assert formats.findall(key) == formats.findall(value), (key, value)
-        assert re.search("[А-Яа-яЁё]", value) or key in {"PLAYSTATION", "Return"}, key
+        assert re.search("[А-Яа-яЁё]", value) or key in {"PLAYSTATION", "Return", "PS1", "Alien Resurrection: Reborn", "REBORN", "Reborn", "VANILLA", "Vanilla"}, key
     pages = source[source.index("void draw_settings("):source.index("bool capture_event(")]
     required = set(strings(pages))
     # Configuration IDs, toolkit identifiers, technical names and units.

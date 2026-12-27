@@ -233,4 +233,5 @@ else()
   set(PORT_TEXTURES_DIR $<TARGET_FILE_DIR:AlienResurrectionReborn>/textures)
 endif()
 add_custom_command(TARGET AlienResurrectionReborn POST_BUILD
-  COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_SOURCE_DIR}/assets/textures ${PORT_TEXTURES_DIR})
+  COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_SOURCE_DIR}/assets/textures ${PORT_TEXTURES_DIR}
+  COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_SOURCE_DIR}/assets/localization/host_ui ${PORT_TEXTURES_DIR}/../localization/host_ui)

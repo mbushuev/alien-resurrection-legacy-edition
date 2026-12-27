@@ -42,6 +42,7 @@ strip.exe $exe
 if ($LASTEXITCODE) { throw 'Could not strip the executable' }
 Copy-Item -LiteralPath (Join-Path $sdk 'bin/SDL3.dll') -Destination $package
 Copy-Item -LiteralPath (Join-Path $root 'assets/textures') -Destination $package -Recurse
+Copy-Item -LiteralPath (Join-Path $root 'assets/localization') -Destination $package -Recurse
 if ($LegacyAssets) {
     & python -B (Join-Path $root 'tools/install_legacy_assets.py') $LegacyAssets $package
     if ($LASTEXITCODE) { throw 'Legacy asset installation failed' }

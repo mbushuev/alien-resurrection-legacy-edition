@@ -1,5 +1,6 @@
 """Install only the optional presentation assets into a private ARLE package."""
 import argparse
+import json
 from pathlib import Path
 import shutil
 
@@ -34,7 +35,13 @@ def main():
     for name in files:
         dest = args.package / name
         dest.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(args.source / name, dest)
+        if name.startswith("localization/locales/"):
+            data = json.loads((args.source / name).read_text(encoding="utf-8-sig"))
+            ui = Path(__file__).resolve().parents[1] / "assets/localization/host_ui" / dest.name
+            data["host_ui"] = json.loads(ui.read_text(encoding="utf-8"))["host_ui"]
+            dest.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        else:
+            shutil.copyfile(args.source / name, dest)
     print(f"Installed {len(files)} local presentation files in {args.package}")
 
 

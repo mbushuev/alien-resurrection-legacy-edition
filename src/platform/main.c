@@ -153,8 +153,7 @@ void platform_state_done(bool save, bool ok, const char *message) {
                  message ? message : "error");
     LOGI("state", "frame %ld: %s", g_frame, text);
     if (g_win && g_gpu_ok) {
-        if (!strcmp(g_cfg.loc_lang, "ru"))
-            toast_state_ru(text, sizeof text, slot, save, ok, message);
+        toast_state(text, sizeof text, g_cfg.loc_lang, slot, save, ok, message);
         toast_show(g_win, render_gpu_device(), render_window_format(), text, !ok);
     }
 }
@@ -197,7 +196,7 @@ void platform_state_loaded(void) {
  * "WAITn" and "SHOT" (window image with overlay, see --overlay-shot). One
  * token is processed every few ticks: a tick is a vblank while the game
  * runs and a frame while the overlay is open. */
-enum { TOK_KEY, TOK_PAD, TOK_WAIT, TOK_SHOT };
+enum { TOK_KEY, TOK_PAD, TOK_WAIT, TOK_SHOT, TOK_VIDEO };
 static struct {
     long start;
     struct { int kind, code, arg; } tok[128];
@@ -788,12 +787,36 @@ static void apply_camera(const Settings *c) {
 
 static void load_texture_packs(void);
 
-/* Depth and render targets are created together at startup. Other
- * precision switches can be applied while the overlay is open. */
+static void update_pacing(bool vsync) {
+    const SDL_DisplayMode *dm = g_win && vsync ? SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(g_win)) : NULL;
+    float hz = dm ? dm->refresh_rate : 0;
+    g_vsync_paced = hz > 58.5f && hz < 61.5f;
+    g_frame_ns = g_vsync_paced ? (uint64_t)(1e9 / hz) : (uint64_t)FRAME_NS;
+    g_next_frame_ns = 0;
+}
+
+static void commit_video(void) {
+    if (opt.software) return;
+    if (!render_reconfigure(g_cfg.internal_scale, &g_cfg.video)) {
+        LOGW("overlay", "Cannot allocate the requested video settings, restoring working values");
+        g_applied.internal_scale = g_saved.internal_scale = g_cfg.internal_scale = g_overlay_info.running_scale;
+        g_applied.video = g_saved.video = g_cfg.video = g_overlay_info.running_video;
+        render_live_video(&g_cfg.video, g_cfg.vsync);
+        settings_save(&g_saved, settings_path());
+    }
+    opt.render_scale = g_overlay_info.running_scale = g_cfg.internal_scale;
+    g_overlay_info.running_video = g_cfg.video;
+    g_overlay_info.running_world = g_cfg.pgxp_world;
+    g_overlay_info.running_depth = g_cfg.pgxp_depth;
+    g_overlay_info.running_vsync = g_cfg.vsync;
+}
+
 static void apply_precision(const Settings *s) {
     if (g_pgxp_cpu != s->pgxp_cpu || g_pgxp_cache != s->pgxp_cache)
         pgxp_reset();
     g_pgxp_cpu = s->pgxp_cpu;
+    g_pgxp_depth = s->pgxp_depth;
+    g_pgxp_world = g_pgxp_cpu && s->pgxp_world;
     g_pgxp_cache = s->pgxp_cache;
     g_pgxp_cull = s->pgxp_cull;
     g_pgxp_tolerance = s->pgxp_tolerance;
@@ -853,6 +876,15 @@ static void apply_live(void) {
     settings_gate_extras(&active);
     Settings *c = &active, *a = &g_applied;
     apply_precision(c);
+    if (!render_live_video(&c->video, c->vsync)) {
+        LOGW("overlay", "VSync change failed: %s", SDL_GetError());
+        c->vsync = g_cfg.vsync = g_saved.vsync = a->vsync;
+        settings_save(&g_saved, settings_path());
+    }
+    if (c->vsync != a->vsync) {
+        opt.no_vsync = !c->vsync;
+        update_pacing(c->vsync);
+    }
     apply_extras(c);
     if (c->hd_text != a->hd_text || strcmp(c->loc_lang, a->loc_lang) != 0 ||
         c->prompt_style != a->prompt_style || c->modern_controls != a->modern_controls ||
@@ -974,6 +1006,8 @@ static void script_parse(const char *v) {
         if (!strncmp(tok, "WAIT", 4)) {
             t->kind = TOK_WAIT;
             t->arg = tok[4] ? atoi(tok + 4) : 1;
+        } else if (!strcmp(tok, "VIDEO")) {
+            t->kind = TOK_VIDEO;
         } else if (!strcmp(tok, "SHOT")) {
             t->kind = TOK_SHOT;
         } else if (!strncmp(tok, "pad:", 4)) {
@@ -1084,6 +1118,20 @@ static void script_tick(void) {
         break;
     case TOK_WAIT:
         next = k + 1 >= t->arg;
+        break;
+    case TOK_VIDEO:
+        /* Isolated F2 regression fixture. No changes to the saved config. */
+        if (opt.window_test) {
+            bool high = g_cfg.internal_scale < 3;
+            g_cfg.internal_scale = high ? 3 : 1;
+            g_cfg.video = (VideoOptions){.msaa = high ? 4 : 0, .texture_filter = high ? TEX_MMPX2 : TEX_POINT,
+                .texture_cache = high, .mipmaps = high, .anisotropy = high ? 4 : 0,
+                .true_color = high, .dithering = !high, .scaler = high ? SCALE_CUBIC : SCALE_NEAREST,
+                .fmv_scaler = high ? SCALE_LINEAR : SCALE_NEAREST, .downsample = high ? DOWN_BOX : DOWN_OFF};
+            g_cfg.pgxp_world = g_cfg.pgxp_depth = high;
+            g_cfg.vsync = !g_cfg.vsync;
+        }
+        next = true;
         break;
     case TOK_SHOT:
         /* a few frames after the previous input, so the UI has settled */
@@ -1213,6 +1261,7 @@ static void run_overlay(void) {
     overlay_close();
     render_set_overlay(NULL);
     render_hold_display_aspect(false);
+    if (result != OVERLAY_QUIT) commit_video();
     if (result == OVERLAY_QUIT) {
         LOGI("overlay", "quit to desktop");
         exit(0);

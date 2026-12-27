@@ -513,6 +513,16 @@ static bool dirty_overlaps(int x1, int y1, int x2, int y2) {
 
 /* Keep the optional pipelines and D32 shadow target out of Vanilla.
  * F2 can opt in while a game is already running. */
+static void init_lighting_pipelines(void) {
+    SDL_GPUShader *s6vs = make_shader(&k_lighting_perpixel_vert, SDL_GPU_SHADERSTAGE_VERTEX, 0, 1);
+    SDL_GPUShader *s6fs = make_shader_ex(&k_lighting_perpixel_frag, SDL_GPU_SHADERSTAGE_FRAGMENT, 6, 1, 1);
+    for (int z = 0; z <= (H.depth != NULL); z++)
+        for (int m = -1; m < 4; m++)
+            H.s6_pipe[z][m + 1] = make_stage6_pipeline(s6vs, s6fs, blend_state(m), z != 0, m == -1);
+    SDL_ReleaseGPUShader(H.dev, s6vs);
+    SDL_ReleaseGPUShader(H.dev, s6fs);
+}
+
 static void init_lighting(void) {
     SDL_GPUTextureCreateInfo sdi = {
         .type = SDL_GPU_TEXTURETYPE_2D,
@@ -537,13 +547,7 @@ static void init_lighting(void) {
         .usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, .size = lbytes};
     H.light_tb = SDL_CreateGPUTransferBuffer(H.dev, &lti);
     if (!H.light_ssbo || !H.light_tb || !H.shadow_depth || !H.room_depth) fatal("lighting resources: %s", SDL_GetError());
-    SDL_GPUShader *s6vs = make_shader(&k_lighting_perpixel_vert, SDL_GPU_SHADERSTAGE_VERTEX, 0, 1);
-    SDL_GPUShader *s6fs = make_shader_ex(&k_lighting_perpixel_frag, SDL_GPU_SHADERSTAGE_FRAGMENT, 6, 1, 1);
-    for (int z = 0; z <= (H.depth != NULL); z++)
-        for (int m = -1; m < 4; m++)
-            H.s6_pipe[z][m + 1] = make_stage6_pipeline(s6vs, s6fs, blend_state(m), z != 0, m == -1);
-    SDL_ReleaseGPUShader(H.dev, s6vs);
-    SDL_ReleaseGPUShader(H.dev, s6fs);
+    init_lighting_pipelines();
     H.shadow_pipe = make_shadow_pipeline(false);
     if (H.surface_map) H.flux_pipe = make_shadow_pipeline(true);
     H.shadow_clear = true;
@@ -2369,6 +2373,193 @@ void render_hold_display_aspect(bool hold) {
     H.hold_aspect = hold;
 }
 
+static void init_texture_cache(void) {
+    SDL_GPUSamplerCreateInfo sn = {
+        .min_filter = SDL_GPU_FILTER_NEAREST, .mag_filter = SDL_GPU_FILTER_NEAREST,
+        .mipmap_mode = SDL_GPU_SAMPLERMIPMAPMODE_NEAREST,
+        .address_mode_u = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE,
+        .address_mode_v = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE,
+        .address_mode_w = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE};
+    sn.min_filter = sn.mag_filter = SDL_GPU_FILTER_LINEAR;
+    sn.mipmap_mode = SDL_GPU_SAMPLERMIPMAPMODE_LINEAR;
+    sn.max_lod = 16.0f;
+    const VideoOptions *v = &H.cfg.video;
+    H.texture_sampler = H.nearest;
+    if (!H.cfg.software && (v->texture_cache || v->texture_filter || v->anisotropy || v->mipmaps)) {
+        if (v->texture_filter == TEX_POINT && !v->anisotropy)
+            sn.min_filter = sn.mag_filter = SDL_GPU_FILTER_NEAREST;
+        if (v->anisotropy) {
+            sn.enable_anisotropy = true;
+            sn.max_anisotropy = (float)v->anisotropy;
+        }
+        H.texture_sampler = SDL_CreateGPUSampler(H.dev, &sn);
+        if (!H.texture_sampler) {
+            LOGW("render", "Texture sampler unavailable, using trilinear: %s", SDL_GetError());
+            H.texture_sampler = H.image_sampler;
+        }
+        int scale = v->texture_filter == TEX_MMPX4 ? 4 : v->texture_filter == TEX_MMPX2 ? 2 : 1;
+        init_cache_rgba();
+        texcache_init(scale, cache_upload, cache_release);
+        LOGI("render", "Texture cache filter=%d MMPX=%dx mip=%d anisotropy=%d",
+            v->texture_filter, scale, v->mipmaps || v->anisotropy, v->anisotropy);
+    }
+
+}
+
+static void init_draw_pipelines(void) {
+    SDL_GPUShader *vs = make_shader(&k_draw_vert, SDL_GPU_SHADERSTAGE_VERTEX, 0, 1);
+    SDL_GPUShader *fs = make_shader(&k_draw_frag, SDL_GPU_SHADERSTAGE_FRAGMENT, 2, 1);
+    for (int z = 0; z <= (H.depth != NULL); z++)
+        for (int m = -1; m < 4; m++)
+            H.draw_pipe[z][m + 1] = make_draw_pipeline(vs, fs, blend_state(m), z != 0, m == -1);
+    SDL_ReleaseGPUShader(H.dev, fs);
+    fs = make_shader(&k_hd_frag, SDL_GPU_SHADERSTAGE_FRAGMENT, 1, 0);
+    H.image_pipe = make_draw_pipeline(vs, fs, image_blend_state(), false, false);
+    SDL_ReleaseGPUShader(H.dev, vs);
+    SDL_ReleaseGPUShader(H.dev, fs);
+    H.blit_pipe = make_blit_pipeline();
+}
+
+static bool replace_targets(int scale, int requested) {
+    SDL_GPUSampleCount samples = SDL_GPU_SAMPLECOUNT_1;
+    SDL_GPUTextureCreateInfo ci = {
+        .type = SDL_GPU_TEXTURETYPE_2D, .format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM,
+        .usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER,
+        .width = VRAM_W * scale, .height = VRAM_H * scale,
+        .layer_count_or_depth = 1, .num_levels = 1
+    };
+    SDL_GPUTexture *color = SDL_CreateGPUTexture(H.dev, &ci);
+    SDL_GPUTexture *read = SDL_CreateGPUTexture(H.dev, &ci);
+    SDL_GPUTexture *depth = NULL, *multi = NULL;
+    if (!color || !read) goto fail;
+    if (!H.cfg.software) {
+        for (int power = 3; power >= 1; power--) {
+            SDL_GPUSampleCount n = (SDL_GPUSampleCount)power;
+            if ((1 << power) <= requested &&
+                SDL_GPUTextureSupportsSampleCount(H.dev, ci.format, n) &&
+                SDL_GPUTextureSupportsSampleCount(H.dev, SDL_GPU_TEXTUREFORMAT_D32_FLOAT, n)) {
+                samples = n;
+                break;
+            }
+        }
+        ci.sample_count = samples;
+        if (samples != SDL_GPU_SAMPLECOUNT_1) {
+            ci.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
+            multi = SDL_CreateGPUTexture(H.dev, &ci);
+            if (!multi) goto fail;
+        }
+        ci.format = SDL_GPU_TEXTUREFORMAT_D32_FLOAT;
+        ci.usage = SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET;
+        depth = SDL_CreateGPUTexture(H.dev, &ci);
+        if (!depth) goto fail;
+    }
+    if (H.tmp) SDL_ReleaseGPUTexture(H.dev, H.tmp);
+    H.tmp = NULL;
+    H.tmp_w = H.tmp_h = 0;
+    if (H.vram) SDL_ReleaseGPUTexture(H.dev, H.vram);
+    if (H.vram_read) SDL_ReleaseGPUTexture(H.dev, H.vram_read);
+    if (H.msaa) SDL_ReleaseGPUTexture(H.dev, H.msaa);
+    if (H.depth) SDL_ReleaseGPUTexture(H.dev, H.depth);
+    H.vram = color;
+    H.vram_read = read;
+    H.msaa = multi;
+    H.depth = depth;
+    H.depth_clear = depth != NULL;
+    H.S = scale;
+    H.samples = samples;
+    LOGI("render", "MSAA %dx requested %dx", 1 << H.samples, requested > 0 ? requested : 1);
+    return true;
+fail:
+    LOGW("render", "Target allocation failed at %dx: %s", scale, SDL_GetError());
+    if (multi) SDL_ReleaseGPUTexture(H.dev, multi);
+    if (color) SDL_ReleaseGPUTexture(H.dev, color);
+    if (read) SDL_ReleaseGPUTexture(H.dev, read);
+    return false;
+}
+
+static bool set_present_mode(bool vsync) {
+    if (!H.win || H.cfg.headless) return true;
+    SDL_GPUPresentMode pm = SDL_GPU_PRESENTMODE_VSYNC;
+    if (!vsync) {
+        if (SDL_WindowSupportsGPUPresentMode(H.dev, H.win, SDL_GPU_PRESENTMODE_MAILBOX))
+            pm = SDL_GPU_PRESENTMODE_MAILBOX;
+        else if (SDL_WindowSupportsGPUPresentMode(H.dev, H.win, SDL_GPU_PRESENTMODE_IMMEDIATE))
+            pm = SDL_GPU_PRESENTMODE_IMMEDIATE;
+    }
+    if (!SDL_SetGPUSwapchainParameters(H.dev, H.win, SDL_GPU_SWAPCHAINCOMPOSITION_SDR, pm))
+        return false;
+    LOGI("render", "present mode: %s", pm == SDL_GPU_PRESENTMODE_VSYNC ? "vsync" :
+         pm == SDL_GPU_PRESENTMODE_MAILBOX ? "mailbox" : "immediate");
+    return true;
+}
+
+bool render_live_video(const VideoOptions *v, bool vsync) {
+    if (!H.dev) return false;
+    H.cfg.video.scaler = v->scaler;
+    H.cfg.video.fmv_scaler = v->fmv_scaler;
+    H.cfg.video.downsample = v->downsample;
+    H.cfg.video.true_color = v->true_color;
+    H.cfg.video.dithering = v->dithering;
+    if (H.cfg.vsync != vsync) {
+        if (!set_present_mode(vsync)) return false;
+        H.cfg.vsync = vsync;
+    }
+    return true;
+}
+
+static void drop_pipelines(void) {
+    for (int z = 0; z < 2; z++)
+        for (int m = 0; m < 5; m++) {
+            if (H.draw_pipe[z][m]) SDL_ReleaseGPUGraphicsPipeline(H.dev, H.draw_pipe[z][m]);
+            if (H.s6_pipe[z][m]) SDL_ReleaseGPUGraphicsPipeline(H.dev, H.s6_pipe[z][m]);
+            H.draw_pipe[z][m] = H.s6_pipe[z][m] = NULL;
+        }
+    SDL_ReleaseGPUGraphicsPipeline(H.dev, H.image_pipe);
+    SDL_ReleaseGPUGraphicsPipeline(H.dev, H.blit_pipe);
+}
+
+/* No device or window rebuild. Keep the ImGui, font, shadow and HD image
+ * resources alive. Allocate the replacement attachments before retiring
+ * the old ones, so allocation failure can resume the same game. */
+bool render_reconfigure(int scale, const VideoOptions *v) {
+    if (!H.dev || H.cfg.software || scale < 1 || scale > 8) return false;
+    VideoOptions old = H.cfg.video;
+    bool targets = H.S != scale || old.msaa != v->msaa;
+    bool cache = old.texture_filter != v->texture_filter || old.texture_cache != v->texture_cache ||
+                 old.mipmaps != v->mipmaps || old.anisotropy != v->anisotropy;
+    if (!targets && !cache) return true;
+    Uint64 begin = SDL_GetTicksNS();
+    flush_draws();
+    if (H.cmd) { SDL_SubmitGPUCommandBuffer(H.cmd); H.cmd = NULL; }
+    if (!SDL_WaitForGPUIdle(H.dev)) return false;
+    free(scene);
+    scene = NULL;
+    if (targets) {
+        SDL_GPUSampleCount old_count = H.samples;
+        /* Include GPU-only draws, mask bits and both display pages. */
+        hw_vram_sync(0, 0, VRAM_W, VRAM_H);
+        if (!replace_targets(scale, v->msaa)) return false;
+        if (old_count != H.samples) {
+            drop_pipelines();
+            init_draw_pipelines();
+            if (H.light_ssbo) init_lighting_pipelines();
+        }
+        hw_vram_reload();
+        SDL_SubmitGPUCommandBuffer(H.cmd);
+        H.cmd = NULL;
+    }
+    H.cfg.video = *v;
+    H.cfg.scale = scale;
+    texcache_shutdown();
+    if (H.texture_sampler && H.texture_sampler != H.nearest && H.texture_sampler != H.image_sampler)
+        SDL_ReleaseGPUSampler(H.dev, H.texture_sampler);
+    init_texture_cache();
+    LOGI("render", "live %dx MSAA %dx filter %d mip %d AF %d in %.2f ms",
+         H.S, 1 << H.samples, v->texture_filter, v->mipmaps, v->anisotropy,
+         (SDL_GetTicksNS() - begin) * 1e-6);
+    return true;
+}
+
 bool render_init(SDL_Window *win, const RenderConfig *cfg) {
     memset(&H, 0, sizeof H);
     H.cfg = *cfg;
@@ -2394,60 +2585,16 @@ bool render_init(SDL_Window *win, const RenderConfig *cfg) {
             LOGE("render", "claim window: %s", SDL_GetError());
             return false;
         }
-        /* VSYNC avoids tearing; without it prefer mailbox, then immediate */
-        SDL_GPUPresentMode pm = SDL_GPU_PRESENTMODE_VSYNC;
-        if (!cfg->vsync) {
-            if (SDL_WindowSupportsGPUPresentMode(H.dev, win, SDL_GPU_PRESENTMODE_MAILBOX))
-                pm = SDL_GPU_PRESENTMODE_MAILBOX;
-            else if (SDL_WindowSupportsGPUPresentMode(H.dev, win, SDL_GPU_PRESENTMODE_IMMEDIATE))
-                pm = SDL_GPU_PRESENTMODE_IMMEDIATE;
-        }
-        SDL_SetGPUSwapchainParameters(H.dev, win, SDL_GPU_SWAPCHAINCOMPOSITION_SDR, pm);
+        if (!set_present_mode(cfg->vsync)) return false;
         /* Two frames in flight: the swapchain wait then blocks once per
          * display refresh (pacing emulation under vsync) while leaving a
          * full refresh interval for the next frame. With one frame in
          * flight the wait returns only after presentation and frames slip
          * to every other refresh. */
         SDL_SetGPUAllowedFramesInFlight(H.dev, 2);
-        LOGI("render", "present mode: %s%s",
-             pm == SDL_GPU_PRESENTMODE_VSYNC ? "vsync" :
-             pm == SDL_GPU_PRESENTMODE_MAILBOX ? "mailbox" : "immediate",
-             cfg->vsync_paced ? " (paced by display refresh)" : "");
     }
     int W = 1024 * H.S, Ht = 512 * H.S;
-    int requested = cfg->software ? 1 : cfg->video.msaa;
-    for (int power = 3; power >= 1; power--) {
-        SDL_GPUSampleCount count = (SDL_GPUSampleCount)power;
-        if ((1 << power) <= requested &&
-            SDL_GPUTextureSupportsSampleCount(H.dev, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, count) &&
-            (!(g_pgxp && (g_pgxp_depth || g_pgxp_world)) ||
-             SDL_GPUTextureSupportsSampleCount(H.dev, SDL_GPU_TEXTUREFORMAT_D32_FLOAT, count))) {
-            SDL_GPUTextureCreateInfo multi = {.type = SDL_GPU_TEXTURETYPE_2D,
-                .format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM,
-                .usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET, .width = (Uint32)W,
-                .height = (Uint32)Ht, .layer_count_or_depth = 1, .num_levels = 1,
-                .sample_count = count};
-            H.msaa = SDL_CreateGPUTexture(H.dev, &multi);
-            if (H.msaa) {
-                H.samples = count;
-                break;
-            }
-        }
-    }
-    LOGI("render", "MSAA %dx requested %dx", 1 << H.samples, requested > 0 ? requested : 1);
-    if (g_pgxp && (g_pgxp_depth || g_pgxp_world)) {
-        SDL_GPUTextureCreateInfo dt = {.type = SDL_GPU_TEXTURETYPE_2D,
-            .format = SDL_GPU_TEXTUREFORMAT_D32_FLOAT,
-            .usage = SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET, .width = (Uint32)W,
-            .height = (Uint32)Ht, .layer_count_or_depth = 1, .num_levels = 1,
-            .sample_count = H.samples};
-        H.depth = SDL_CreateGPUTexture(H.dev, &dt);
-        if (!H.depth)
-            LOGW("render", "Depth unavailable, using ordering table: %s", SDL_GetError());
-        H.depth_clear = H.depth != NULL;
-    }
-    H.vram = make_texture(W, Ht, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER);
-    H.vram_read = make_texture(W, Ht, SDL_GPU_TEXTUREUSAGE_SAMPLER | SDL_GPU_TEXTUREUSAGE_COLOR_TARGET);
+    if (!replace_targets(H.S, cfg->video.msaa)) return false;
     H.upload = make_texture(1024, 512, SDL_GPU_TEXTUREUSAGE_SAMPLER);
 
     SDL_GPUBufferCreateInfo bci = {.usage = SDL_GPU_BUFFERUSAGE_VERTEX, .size = VTB_SIZE};
@@ -2472,40 +2619,10 @@ bool render_init(SDL_Window *win, const RenderConfig *cfg) {
     sn.mipmap_mode = SDL_GPU_SAMPLERMIPMAPMODE_LINEAR;
     sn.max_lod = 16.0f;
     H.image_sampler = SDL_CreateGPUSampler(H.dev, &sn);
-    const VideoOptions *v = &H.cfg.video;
-    H.texture_sampler = H.nearest;
-    if (!cfg->software && (v->texture_cache || v->texture_filter || v->anisotropy || v->mipmaps)) {
-        if (v->texture_filter == TEX_POINT && !v->anisotropy)
-            sn.min_filter = sn.mag_filter = SDL_GPU_FILTER_NEAREST;
-        if (v->anisotropy) {
-            sn.enable_anisotropy = true;
-            sn.max_anisotropy = (float)v->anisotropy;
-        }
-        H.texture_sampler = SDL_CreateGPUSampler(H.dev, &sn);
-        if (!H.texture_sampler) {
-            LOGW("render", "Texture sampler unavailable, using trilinear: %s", SDL_GetError());
-            H.texture_sampler = H.image_sampler;
-        }
-        int scale = v->texture_filter == TEX_MMPX4 ? 4 : v->texture_filter == TEX_MMPX2 ? 2 : 1;
-        init_cache_rgba();
-        texcache_init(scale, cache_upload, cache_release);
-        LOGI("render", "Texture cache filter=%d MMPX=%dx mip=%d anisotropy=%d",
-            v->texture_filter, scale, v->mipmaps || v->anisotropy, v->anisotropy);
-    }
-
-    SDL_GPUShader *vs = make_shader(&k_draw_vert, SDL_GPU_SHADERSTAGE_VERTEX, 0, 1);
-    SDL_GPUShader *fs = make_shader(&k_draw_frag, SDL_GPU_SHADERSTAGE_FRAGMENT, 2, 1);
-    for (int z = 0; z <= (H.depth != NULL); z++)
-        for (int m = -1; m < 4; m++)
-            H.draw_pipe[z][m + 1] = make_draw_pipeline(vs, fs, blend_state(m), z != 0, m == -1);
-    SDL_ReleaseGPUShader(H.dev, fs);
-    fs = make_shader(&k_hd_frag, SDL_GPU_SHADERSTAGE_FRAGMENT, 1, 0);
-    H.image_pipe = make_draw_pipeline(vs, fs, image_blend_state(), false, false);
-    SDL_ReleaseGPUShader(H.dev, vs);
-    SDL_ReleaseGPUShader(H.dev, fs);
+    init_texture_cache();
+    init_draw_pipelines();
     if (!cfg->software && g_modern_lighting)
         init_lighting();
-    H.blit_pipe = make_blit_pipeline();
     H.disp_off_pipe = make_display_pipeline(SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, false);
     if (win && !cfg->headless)
         H.disp_pipe = make_display_pipeline(SDL_GetGPUSwapchainTextureFormat(H.dev, win), false);

@@ -28,6 +28,7 @@
 #include "../render/render.h"
 #include "discinfo.h"
 #include "launcher_ru.h"
+#include "../runtime/loc_engine.h"
 
 extern "C" int png_write_rgb(const char *path, const uint8_t *rgb, int w, int h);
 extern "C" void disc_close(void);
@@ -195,15 +196,57 @@ void load_art() {
 }
 
 /* Only translate display strings. ImGui IDs and saved values stay stable. */
-static bool russian() { return L.cfg && !strcmp(L.cfg->loc_lang, "ru"); }
+/* Reload at a frame boundary. ImGui and the file dialog may still
+ * reference the strings for the current frame when a language changes. */
+struct HostLanguage {
+    LocEngine *loc = nullptr;
+    std::string lang;
+    ~HostLanguage() { loc_destroy(loc); }
+    void update(const char *code) {
+        if (!code || lang == code || L.pick_open) return;
+        lang = code;
+        loc_destroy(loc);
+        loc = nullptr;
+        const char *base = SDL_GetBasePath();
+        if (!base || lang.size() != 2 || lang.find_first_not_of("abcdefghijklmnopqrstuvwxyz") != std::string::npos) return;
+        for (auto sub : {"localization/locales/", "localization/host_ui/"}) {
+            std::string path = std::string(base) + sub + lang + ".json";
+            size_t bytes = 0;
+            char *data = (char *)SDL_LoadFile(path.c_str(), &bytes);
+            if (!data) continue;
+            LocEngine *next = loc_create();
+            bool ok = next && loc_load_memory(next, data, bytes) &&
+                      loc_ui_count(next) >= 300;
+            SDL_free(data);
+            if (ok) { loc = next; break; }
+            loc_destroy(next);
+        }
+    }
+};
+static HostLanguage host;
 static const char *tr(const char *text) {
-    return text && russian() ? launcher_ru(text) : text;
+    if (!text) return nullptr;
+    if (host.loc) {
+        const char *value = loc_ui(host.loc, text);
+        // Translation files are editable. A string used as a format may
+        // change its prose, but never its argument list or width.
+        const char *a = text, *b = value;
+        for (;;) {
+            a = strchr(a, '%'); b = strchr(b, '%');
+            if (!a || !b) return a == b ? value : text;
+            size_t n = strspn(a+1, "0123456789.") + 1;
+            if (strncmp(a, b, n+1)) return text;
+            if (!a[n]) return value;
+            a += n+1; b += n+1;
+        }
+    }
+    return host.lang == "ru" ? launcher_ru(text) : text;
 }
 
-static const char *state_error_ru(const char *reason) {
-    if (!reason) return "Ошибка";
-    if (!strncmp(reason, "made with version ", 18)) return "Другая версия игры";
-    return launcher_ru(reason);
+static const char *state_error(const char *reason) {
+    if (!reason) return tr("Error");
+    if (!strncmp(reason, "made with version ", 18)) return tr("Different game version");
+    return tr(reason);
 }
 
 /* ---- disc ---- */
@@ -231,20 +274,15 @@ void SDLCALL on_pick(void *, const char *const *files, int) {
 void open_disc_dialog() {
     if (L.pick_open)
         return;
-    static const SDL_DialogFileFilter filters[] = {
-        {"PlayStation disc image (.cue, .bin)", "cue;bin"},
-        {"All files", "*"},
-    };
-    static const SDL_DialogFileFilter ru_filters[] = {
-        {launcher_ru("PlayStation disc image (.cue, .bin)"), "cue;bin"},
-        {launcher_ru("All files"), "*"},
-    };
+    static SDL_DialogFileFilter filters[2];
+    filters[0] = {tr("PlayStation disc image (.cue, .bin)"), "cue;bin"};
+    filters[1] = {tr("All files"), "*"};
     std::string dir;
     const char *slash = path_last_sep(L.cfg->disc);
     if (slash)
         dir.assign(L.cfg->disc, (size_t)(slash - L.cfg->disc));
     L.pick_open = true;
-    SDL_ShowOpenFileDialog(on_pick, nullptr, L.win, russian() ? ru_filters : filters, 2,
+    SDL_ShowOpenFileDialog(on_pick, nullptr, L.win, filters, 2,
                            dir.empty() ? nullptr : dir.c_str(), false);
 }
 
@@ -474,9 +512,7 @@ int menu(ImDrawList *dl, const char *const *items, int n, int *sel, float y0,
 }
 
 /* The launcher runs before the game loads its localization banks. */
-static const char *ui_text(const char *en, const char *ru) {
-    return russian() ? ru : en;
-}
+
 
 static void label(ImDrawList *dl, float x, float y, float size, ImU32 color, const char *s,
                   float wrap = 0) {
@@ -497,10 +533,10 @@ static bool hot_rect(ImDrawList *dl, ImRect r, bool selected, const char *text, 
 void draw_modes(ImDrawList *dl) {
     const float u = L.U, x = (L.S.x - 960*u)/2, y = (L.S.y - 530*u)/2;
     const int current = settings_profile(L.cfg);
-    header(dl, ui_text("CHOOSE HOW TO PLAY", "ВЫБЕРИТЕ РЕЖИМ"), L.S.x/2, y);
-    const char *tip = L.first_run ? ui_text("Choose a starting point. You can switch later in Play mode.", "Режим можно изменить в главном меню лаунчера.")
-        : current == PRESET_CUSTOM ? ui_text("Custom settings are active. Back keeps them. Choosing a mode replaces them.", "Сейчас действуют ваши настройки. Выбор режима заменит их. «Назад» оставит всё как есть.")
-        : ui_text("Changing mode keeps your disc, language, bindings and saves.", "При смене режима сохранятся диск, язык, назначение клавиш и сохранения.");
+    header(dl, tr("CHOOSE HOW TO PLAY"), L.S.x/2, y);
+    const char *tip = L.first_run ? tr("Choose a starting point. You can switch later in Play mode.")
+        : current == PRESET_CUSTOM ? tr("Custom settings are active. Back keeps them. Choosing a mode replaces them.")
+        : tr("Changing mode keeps your disc, language, bindings and saves.");
     label(dl, x, y+64*u, 20, C_HOT, tip);
     if (L.first_run && nav_back()) { L.result = 0; return; }
     if (key_left() || key_right() || nav_down() || nav_up()) L.mode_sel ^= 1;
@@ -517,21 +553,21 @@ void draw_modes(ImDrawList *dl) {
         dl->AddRectFilled(card.Min, card.Max, IM_COL32(6,15,12,249), 5*u);
         dl->AddRect(card.Min, card.Max, active ? C_ACCENT : C_FAINT, 5*u, 0, active ? 2*u : u);
         float tx = left+24*u;
-        label(dl, tx, y+135*u, 16, i ? C_TEXT : C_ACCENT, i ? ui_text("ORIGINAL PRESENTATION", "КАК НА PLAYSTATION") : ui_text("RECOMMENDED FOR PC", "РЕКОМЕНДУЕМ ДЛЯ ПК"));
+        label(dl, tx, y+135*u, 16, i ? C_TEXT : C_ACCENT, i ? tr("ORIGINAL PRESENTATION") : tr("RECOMMENDED FOR PC"));
         dl->AddText(L.f_title, 32*u, {tx,y+170*u}, C_HOT, i ? "VANILLA" : "REBORN");
         dl->AddLine({tx,y+222*u}, {left+444*u,y+222*u}, C_FAINT);
-        const char *legacy[] = {ui_text("16:9   /   2x   /   Stabilized geometry", "16:9   /   2×   /   Стабилизация геометрии"), ui_text("60 FPS target in USA gameplay", "Цель — 60 кадров/с в версии США"),
-                                ui_text("Mouse look and modern controls", "Обзор мышью и управление для ПК"), ui_text("Dynamic lighting and optional HD HUD", "Динамический свет и HD-интерфейс с пакетом")};
-        const char *vanilla[] = {ui_text("4:3   /   1x resolution", "4:3   /   исходное разрешение"), ui_text("Original timing and geometry", "Оригинальный темп и геометрия"),
-                                 ui_text("Original control scheme", "Классическое управление"), ui_text("Classic HUD, textures and lighting", "Классический интерфейс, текстуры и свет")};
+        const char *legacy[] = {tr("16:9   /   2x   /   Stabilized geometry"), tr("60 FPS target in USA gameplay"),
+                                tr("Mouse look and modern controls"), tr("Dynamic lighting and optional HD HUD")};
+        const char *vanilla[] = {tr("4:3   /   1x resolution"), tr("Original timing and geometry"),
+                                 tr("Original control scheme"), tr("Classic HUD, textures and lighting")};
         for (int j = 0; j < 4; ++j)
             label(dl, tx, y+(244+36*j)*u, 20, active ? C_HOT : C_TEXT, i ? vanilla[j] : legacy[j]);
     }
-    label(dl, x, y+435*u, 19, C_TEXT, ui_text("Both modes start with original damage and ammo settings. Change them in Settings.", "Исходный урон и количество патронов сохранены. Изменить их можно в настройках."));
-    if (!L.first_run && (nav_back() || hot_rect(dl, {{x,y+482*u},{x+170*u,y+527*u}}, false, ui_text("BACK", "НАЗАД"))))
+    label(dl, x, y+435*u, 19, C_TEXT, tr("Both modes start with original damage and ammo settings. Change them in Settings."));
+    if (!L.first_run && (nav_back() || hot_rect(dl, {{x,y+482*u},{x+170*u,y+527*u}}, false, tr("BACK"))))
         open_page(PAGE_MAIN);
     if (hot_rect(dl, {{x+605*u,y+482*u},{x+960*u,y+527*u}}, true,
-                 L.mode_sel ? ui_text("CHOOSE VANILLA", "ВЫБРАТЬ VANILLA") : ui_text("CHOOSE REBORN", "ВЫБРАТЬ REBORN"))) chosen = L.mode_sel;
+                 L.mode_sel ? tr("CHOOSE VANILLA") : tr("CHOOSE REBORN"))) chosen = L.mode_sel;
     if (chosen >= 0) {
         int mode = chosen ? PRESET_VANILLA : PRESET_LEGACY;
         settings_preset(L.cfg, mode);
@@ -546,10 +582,10 @@ void draw_modes(ImDrawList *dl) {
 void draw_main(ImDrawList *dl) {
     enum { M_START, M_DISC, M_MODE, M_SETTINGS, M_CONTROLS, M_ABOUT, M_QUIT, M_COUNT };
     const int preset = settings_profile(L.cfg);
-    const char *mode = preset == PRESET_LEGACY ? ui_text("PLAY MODE   /   REBORN", "РЕЖИМ   /   REBORN") :
-                       preset == PRESET_VANILLA ? ui_text("PLAY MODE   /   VANILLA", "РЕЖИМ   /   VANILLA") : ui_text("PLAY MODE   /   CUSTOM", "РЕЖИМ   /   СВОЙ");
-    const char *const items[M_COUNT] = {ui_text("START GAME", "НАЧАТЬ ИГРУ"), ui_text("SELECT DISC IMAGE", "ВЫБРАТЬ ОБРАЗ ДИСКА"), mode, ui_text("SETTINGS", "НАСТРОЙКИ"),
-                                               ui_text("CONTROLS", "УПРАВЛЕНИЕ"), ui_text("ABOUT", "О ПРОЕКТЕ"), ui_text("QUIT", "ВЫХОД")};
+    const char *mode = preset == PRESET_LEGACY ? tr("PLAY MODE   /   REBORN") :
+                       preset == PRESET_VANILLA ? tr("PLAY MODE   /   VANILLA") : tr("PLAY MODE   /   CUSTOM");
+    const char *const items[M_COUNT] = {tr("START GAME"), tr("SELECT DISC IMAGE"), mode, tr("SETTINGS"),
+                                               tr("CONTROLS"), tr("ABOUT"), tr("QUIT")};
     const bool ok = L.disc == DISC_OK;
     const float size = 25;
     float step = size * L.U * 1.38f;
@@ -574,22 +610,18 @@ void draw_main(ImDrawList *dl) {
         break;
     case M_SETTINGS: open_page(PAGE_SETTINGS); break;
     case M_CONTROLS: open_page(PAGE_CONTROLS); break;
-    case M_ABOUT:
-        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_INFORMATION, ui_text("About " ARLE_TITLE, "О проекте"),
-            ui_text(ARLE_TITLE "\n" ARLE_BUILD "  /  Independent fan edition\n"
-            "Original vision. Modern hardware.\n\n"
-            "Original PlayStation game by Argonaut Games (2000).\n"
-            "Recompilation and runtime by Diego de Dios and the AlienReRecomp contributors.\n"
-            "Reborn adds modern graphics alongside a separate Vanilla reference.\n\n"
-            "Unofficial fan project with no affiliation or endorsement.\n"
-            "Game content and trademarks belong to their respective owners.",
-            ARLE_TITLE "\n" ARLE_BUILD "  /  Независимый фанатский проект\n\n"
-            "Оригинальную игру для PlayStation выпустила Argonaut Games в 2000 году.\n"
-            "Рекомпилятор и среду выполнения разработали Диего де Диос и участники AlienReRecomp.\n"
-            "Reborn добавляет современные возможности и сохраняет исходный режим Vanilla.\n\n"
-            "Проект не связан с правообладателями и не получил их официального одобрения.\n"
-            "Права на игру и товарные знаки принадлежат их владельцам."), L.win);
+    case M_ABOUT: {
+        std::string body = std::string(ARLE_TITLE "\n" ARLE_BUILD "  /  ") + tr("Independent fan edition");
+        for (auto line : {"Original vision. Modern hardware.",
+             "Original PlayStation game by Argonaut Games (2000).",
+             "Recompilation and runtime by Diego de Dios and the AlienReRecomp contributors.",
+             "Reborn adds modern graphics, lighting, controls and localization alongside a separate Vanilla reference.",
+             "Unofficial fan project with no affiliation or endorsement.",
+             "Game content and trademarks belong to their respective owners."})
+            body += std::string("\n\n") + tr(line);
+        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_INFORMATION, tr("About " ARLE_TITLE), body.c_str(), L.win);
         break;
+    }
     case M_QUIT: L.result = 0; break;
     default: break;
     }
@@ -602,8 +634,8 @@ void draw_main(ImDrawList *dl) {
     const char *status = L.disc == DISC_NONE
         ? "No disc image selected - choose your Alien Resurrection .cue file (USA or Europe)."
         : L.disc_msg;
-    if (russian() && !strncmp(status, "Unsupported disc", 16))
-        status = "Выберите Alien Resurrection для США (SLUS-00633) или Европы (SLES-02913).";
+    if (!strncmp(status, "Unsupported disc", 16))
+        status = "Unsupported disc. Choose Alien Resurrection (USA SLUS-00633 or Europe SLES-02913).";
     SDL_strlcpy(line, tr(status), sizeof line);
     dl->AddText(L.f_body, fs, ImVec2(mx + 18 * L.U, fy), ok ? C_TEXT : dc, line);
     if (ok) {
@@ -660,7 +692,7 @@ static void open_slots(bool load) {
 void draw_slots(ImDrawList *dl) {
     const float u = L.U, x = (L.S.x - 960*u)/2, y = (L.S.y - 606*u)/2;
     const bool load = L.loading;
-    header(dl, load ? ui_text("LOAD GAME", "ЗАГРУЗИТЬ ИГРУ") : ui_text("SAVE GAME", "СОХРАНИТЬ ИГРУ"), L.S.x/2, y);
+    header(dl, load ? tr("LOAD GAME") : tr("SAVE GAME"), L.S.x/2, y);
     ImRect body({x-20*u,y+64*u},{x+980*u,y+605*u});
     dl->AddRectFilled(body.Min, body.Max, IM_COL32(4,10,8,248), 6*u);
     dl->AddRect(body.Min, body.Max, C_FAINT, 6*u);
@@ -682,11 +714,11 @@ void draw_slots(ImDrawList *dl) {
         dl->AddRectFilled(row.Min, row.Max, active ? IM_COL32(21,62,38,255) : IM_COL32(13,23,19,255), 3*u);
         if (active) dl->AddRect(row.Min, row.Max, C_ACCENT, 3*u);
         char name[40];
-        SDL_strlcpy(name, ui_text("QUICKSAVE", "БЫСТРОЕ"), sizeof name);
-        if (i) snprintf(name, sizeof name, ui_text("SLOT  %02d", "СЛОТ  %02d"), i);
+        SDL_strlcpy(name, tr("QUICKSAVE"), sizeof name);
+        if (i) snprintf(name, sizeof name, tr("SLOT  %02d"), i);
         label(dl, x+14*u, top+10*u, 18, active ? C_ACCENT : C_HOT, name);
         label(dl, x+166*u, top+10*u, 17, !s.occupied ? C_DIM : s.valid ? C_TEXT : C_WARN,
-              !s.occupied ? ui_text("Empty", "Пусто") : !s.valid ? ui_text("Unavailable", "Недоступно") : s.date);
+              !s.occupied ? tr("Empty") : !s.valid ? tr("Unavailable") : s.date);
     }
     if (L.preview_slot != L.slot) {
         release_preview();
@@ -700,7 +732,7 @@ void draw_slots(ImDrawList *dl) {
     const bool has_backup = load && L.slots.back().occupied;
     if (has_backup && !L.confirm) {
         if (hot_rect(dl, {{px,y+476*u},{px+522*u,y+518*u}}, false,
-              L.previous ? ui_text("<   SHOW CURRENT   >", "<   ТЕКУЩАЯ ЗАПИСЬ   >") : ui_text("<   SHOW BACKUP   >", "<   РЕЗЕРВНАЯ КОПИЯ   >")) || key_left() || key_right()) {
+              L.previous ? tr("<   SHOW CURRENT   >") : tr("<   SHOW BACKUP   >")) || key_left() || key_right()) {
             L.previous = !L.previous;
             L.refresh_preview = true;
         }
@@ -716,36 +748,35 @@ void draw_slots(ImDrawList *dl) {
     if (L.preview)
         dl->AddImage(ImTextureRef((ImTextureID)(intptr_t)L.preview), frame.Min, frame.Max);
     else {
-        const char *status = !s.occupied ? ui_text("EMPTY SLOT", "ПУСТОЙ СЛОТ") : ui_text("NO PREVIEW", "НЕТ СНИМКА");
+        const char *status = !s.occupied ? tr("EMPTY SLOT") : tr("NO PREVIEW");
         text_spaced(dl, L.f_label, 19*u, frame.GetCenter().x, y+222*u, C_DIM, status, 2*u);
     }
     dl->AddRect(frame.Min, frame.Max, C_FAINT);
     char detail[112];
-    SDL_strlcpy(detail, russian() ? state_error_ru(s.detail) : s.detail, sizeof detail);
+    SDL_strlcpy(detail, state_error(s.detail), sizeof detail);
     if (s.valid) {
-        if (s.level > 0) snprintf(detail, sizeof detail, ui_text("Level %02u   /   Section %02u",
-            "Уровень %02u   /   Секция %02u"), s.level, s.section);
-        else SDL_strlcpy(detail, ui_text("Saved game", "Сохранённая игра"), sizeof detail);
+        if (s.level > 0) snprintf(detail, sizeof detail, tr("Level %02u   /   Section %02u"), s.level, s.section);
+        else SDL_strlcpy(detail, tr("Saved game"), sizeof detail);
     }
     label(dl, px, y+394*u, 21, s.occupied && !s.valid ? C_WARN : C_HOT,
-          !s.occupied ? (load ? ui_text("No saved game", "Нет сохранения") : ui_text("Create a new save", "Создать сохранение")) : detail, 520*u);
+          !s.occupied ? (load ? tr("No saved game") : tr("Create a new save")) : detail, 520*u);
     if (s.occupied) {
-        label(dl, px, y+435*u, 18, L.previous ? C_WARN : C_TEXT, L.previous ? ui_text("BACKUP", "КОПИЯ") : ui_text("CURRENT", "ТЕКУЩАЯ"));
+        label(dl, px, y+435*u, 18, L.previous ? C_WARN : C_TEXT, L.previous ? tr("BACKUP") : tr("CURRENT"));
         label(dl, px+145*u, y+435*u, 18, C_TEXT, s.date);
     }
     dl->AddLine({x,y+534*u}, {x+960*u,y+534*u}, C_FAINT);
-    if (nav_back() || hot_rect(dl, {{x,y+548*u},{x+141*u,y+590*u}}, false, L.confirm ? ui_text("CANCEL", "ОТМЕНА") : ui_text("BACK", "НАЗАД"))) {
+    if (nav_back() || hot_rect(dl, {{x,y+548*u},{x+141*u,y+590*u}}, false, L.confirm ? tr("CANCEL") : tr("BACK"))) {
         if (L.confirm) L.confirm = false;
         else open_page(PAGE_MAIN);
         return;
     }
     const bool enabled = load ? s.valid : !s.occupied || s.valid;
-    const char *action = load ? L.previous ? ui_text("LOAD BACKUP", "ЗАГРУЗИТЬ КОПИЮ") : ui_text("LOAD", "ЗАГРУЗИТЬ") : s.occupied ? ui_text("OVERWRITE", "ЗАМЕНИТЬ") : ui_text("SAVE", "СОХРАНИТЬ");
-    const char *tip = L.confirm ? load ? ui_text("Load and discard unsaved progress?", "Загрузить? Несохранённый прогресс будет потерян.") : ui_text("Replace this save? A backup will be kept.", "Заменить запись? Предыдущая останется в копии.")
-                     : load ? ui_text("Select a slot to load.", "Выберите сохранение.") : ui_text("Memory card saves are separate.", "Карта памяти хранится отдельно.");
+    const char *action = load ? L.previous ? tr("LOAD BACKUP") : tr("LOAD") : s.occupied ? tr("OVERWRITE") : tr("SAVE");
+    const char *tip = L.confirm ? load ? tr("Load and discard unsaved progress?") : tr("Replace this save? A backup will be kept.")
+                     : load ? tr("Select a slot to load.") : tr("Memory card saves are separate.");
     label(dl, x+167*u, y+560*u, 18, L.confirm ? C_WARN : C_TEXT, tip);
     bool clicked = hot_rect(dl, {{x+724*u,y+548*u},{x+960*u,y+590*u}}, enabled,
-                            L.confirm ? ui_text("CONFIRM", "ПОДТВЕРДИТЬ") : action, enabled);
+                            L.confirm ? tr("CONFIRM") : action, enabled);
     if (enabled && (activate || clicked)) {
         if (!L.confirm && (load || s.occupied)) L.confirm = true;
         else L.overlay_result = load ? OVERLAY_QUICK_LOAD : OVERLAY_QUICK_SAVE;
@@ -754,12 +785,12 @@ void draw_slots(ImDrawList *dl) {
 
 void draw_pause(ImDrawList *dl) {
     enum { P_RESUME, P_SAVE, P_LOAD, P_SETTINGS, P_CONTROLS, P_QUIT, P_COUNT };
-    const char *const names[P_COUNT] = {ui_text("RESUME", "ПРОДОЛЖИТЬ"), ui_text("SAVE GAME", "СОХРАНИТЬ ИГРУ"), ui_text("LOAD GAME", "ЗАГРУЗИТЬ ИГРУ"),
-                                               ui_text("SETTINGS", "НАСТРОЙКИ"), ui_text("CONTROLS", "УПРАВЛЕНИЕ"), ui_text("QUIT TO DESKTOP", "ВЫЙТИ ИЗ ИГРЫ")};
+    const char *const names[P_COUNT] = {tr("RESUME"), tr("SAVE GAME"), tr("LOAD GAME"),
+                                               tr("SETTINGS"), tr("CONTROLS"), tr("QUIT TO DESKTOP")};
     float step = 34 * L.U * 1.38f;
     float y0 = L.S.y * 0.5f - step * P_COUNT * 0.5f + 30 * L.U;
     menu_panel(dl, y0 - 128 * L.U, y0 + step * P_COUNT + 14 * L.U, 560 * L.U);
-    header(dl, ui_text("REBORN  /  PAUSED", "REBORN  /  ПАУЗА"), L.S.x * 0.5f, y0 - 92 * L.U);
+    header(dl, tr("REBORN  /  PAUSED"), L.S.x * 0.5f, y0 - 92 * L.U);
     int activate = menu(dl, names, P_COUNT, &L.menu_sel, y0, nullptr);
     if (nav_back()) activate = P_RESUME;
     switch (activate) {
@@ -777,17 +808,17 @@ void draw_pause(ImDrawList *dl) {
 
     float fs = 17 * L.U, fy = L.S.y - fs - 18 * L.U, mx = 28 * L.U;
     dl->AddText(L.f_body, fs, ImVec2(mx, fy), C_DIM,
-                ui_text("F2 or Select + Start on a controller: resume", "F2 или Select + Start на геймпаде для возврата в игру"));
+                tr("F2 or Select + Start on a controller: resume"));
     const char *ver = "REBORN  " ARLE_BUILD;
     float vw = text_size(L.f_body, fs, ver).x;
     dl->AddText(L.f_body, fs, ImVec2(L.S.x - mx - vw, fy), C_DIM, ver);
 }
 
 void draw_quit(ImDrawList *dl) {
-    const char *const items[2] = {ui_text("CANCEL", "ОТМЕНА"), ui_text("QUIT TO DESKTOP", "ВЫЙТИ ИЗ ИГРЫ")};
+    const char *const items[2] = {tr("CANCEL"), tr("QUIT TO DESKTOP")};
     float y = L.S.y * 0.5f - 120 * L.U;
     menu_panel(dl, y - 36 * L.U, y + 120 * L.U + 34 * L.U * 1.38f * 2 + 14 * L.U, 640 * L.U);
-    header(dl, ui_text("QUIT TO DESKTOP?", "ВЫЙТИ ИЗ ИГРЫ?"), L.S.x * 0.5f, y);
+    header(dl, tr("QUIT TO DESKTOP?"), L.S.x * 0.5f, y);
     const char *m = tr("Progress since your last save will be lost.");
     float fs = 20 * L.U;
     float mw = text_size(L.f_body, fs, m).x;
@@ -936,7 +967,7 @@ bool slider(const char *label, float *v, float lo, float hi, float step, const c
     float x0 = value_x(r), gap = 3 * L.U;
     // Leave room for "Original (53 degrees)" at 4:3 and for larger UI fonts.
     float reserve = text_size(L.f_label, 19 * L.U,
-                              ui_text("Original (100 )", "Исходный (100°)")).x + 36 * L.U;
+                              tr("Original (100%)")).x + 36 * L.U;
     float bw = fmaxf(90 * L.U, fminf(280 * L.U, r.r.Max.x - x0 - reserve));
     float seg_w = bw / segs - gap;
     float h = r.r.GetHeight() * 0.42f, y = r.r.Min.y + (r.r.GetHeight() - h) * 0.5f;
@@ -1050,7 +1081,7 @@ void draw_settings(ImDrawList *dl) {
             L.dirty = true;
         }
     }
-    section("REBORN");
+    section("REBORN FEATURES");
     ImGui::BeginDisabled(hw_only);
     hw_only_tag();
     if (toggle("HD text & localization", &c->hd_text,
@@ -1058,7 +1089,7 @@ void draw_settings(ImDrawList *dl) {
                "text. Off shows the original PS1 bitmap font."))
         mark(&c->hd_text);
     {
-        static const char *const langs[] = {"English", "Русский (RU)", "German (DE)",
+        static const char *const langs[] = {"English", "Russian (RU)", "German (DE)",
                                             "French (FR)", "Spanish (ES)", "Italian (IT)"};
         static const char *const lcodes[] = {"en", "ru", "de", "fr", "es", "it"};
         int li = 0;
@@ -1067,7 +1098,7 @@ void draw_settings(ImDrawList *dl) {
                 li = i;
         ImGui::EndDisabled(); /* host language works without any HD features */
         if (choice("Text language", &li, langs, 6,
-                   "Language for HD menus, objectives, HUD labels, and in-game subtitles. "
+                   "Language for menus, F2 settings, objectives, HUD labels, and in-game subtitles. "
                    "Applies immediately.")) {
             snprintf(c->loc_lang, sizeof c->loc_lang, "%s", lcodes[li]);
             mark(&c->loc_lang);
@@ -1163,11 +1194,8 @@ void draw_settings(ImDrawList *dl) {
     static const char *const scales[] = {"1x (240p)", "2x (480p)", "3x (720p)", "4x (960p)",
                                          "5x (1200p)", "6x (1440p)", "7x (1680p)", "8x (1920p)"};
     int si = c->internal_scale - 1;
-    restart_tag(c->internal_scale != L.info.running_scale);
     if (choice("Internal resolution", &si, scales, 8,
-               ig ? "Resolution the 3D scenes are rendered at. Higher is sharper and needs more "
-                    "GPU memory. Takes effect the next time the game starts."
-                  : "Resolution the 3D scenes are rendered at. Higher is sharper and needs more GPU "
+               "Resolution the 3D scenes are rendered at. Higher is sharper and needs more GPU "
                     "memory; 4x suits most displays.")) {
         c->internal_scale = si + 1;
         mark(&c->internal_scale);
@@ -1186,7 +1214,6 @@ void draw_settings(ImDrawList *dl) {
     ImGui::BeginDisabled(!c->pgxp_cpu);
     if (toggle("Vertex cache", &c->pgxp_cache, "Reuse only unambiguous screen projections from this frame."))
         mark(&c->pgxp_cache);
-    restart_tag(c->pgxp_world != L.info.running_world);
     if (toggle("World occlusion", &c->pgxp_world,
                "Depth test verified world surfaces, including transparent ones. Requires CPU tracking."))
         mark(&c->pgxp_world);
@@ -1194,44 +1221,36 @@ void draw_settings(ImDrawList *dl) {
                "Reject divergent coordinates. Zero disables the check."))
         mark(&c->pgxp_tolerance);
     ImGui::EndDisabled();
-    restart_tag(c->pgxp_depth != L.info.running_depth);
     if (toggle("Extended depth", &c->pgxp_depth, "Include estimated geometry and tracked sprites. Overrides World occlusion. Experimental."))
         mark(&c->pgxp_depth);
     ImGui::EndDisabled();
 
     VideoOptions *v = &c->video;
-    const VideoOptions &run = L.info.running_video;
-    auto samples = [](const char *name, int *field, int active, bool aniso, const char *help) {
+    auto samples = [](const char *name, int *field, bool aniso, const char *help) {
         static const char *const names[] = {"Off","2x","4x","8x","16x"};
         static const int values[] = {0,2,4,8,16};
         int index = 0;
         for (int i = 1; i < 5; i++)
             if (*field == values[i]) index = i;
-        restart_tag(*field != active);
         if (choice(name, &index, names, aniso ? 5 : 4, help)) {
             *field = values[index];
             mark(field);
         }
     };
     section("3D TEXTURES");
-    restart_tag(v->texture_cache != run.texture_cache);
     if (toggle("Cache nearest textures", &v->texture_cache, "Filters and mipmaps also enable the decoded cache."))
         mark(&v->texture_cache);
     static const char *const filters[] = {"Nearest","Bilinear","MMPX 2x","MMPX 4x","JINC2"};
-    restart_tag(v->texture_filter != run.texture_filter);
     if (choice("Texture filter", &v->texture_filter, filters, 5,
                "Only 3D surfaces. MMPX magnifies once per cached region. JINC2 is experimental."))
         mark(&v->texture_filter);
-    restart_tag(v->mipmaps != run.mipmaps);
     if (toggle("Mipmaps", &v->mipmaps, "Use lower resolution copies of distant textures."))
         mark(&v->mipmaps);
-    samples("Anisotropy", &v->anisotropy, run.anisotropy, true, "Filter surfaces at steep angles. Includes mipmaps.");
+    samples("Anisotropy", &v->anisotropy, true, "Filter surfaces at steep angles. Includes mipmaps.");
     section("COLOUR AND ANTIALIASING");
-    samples("MSAA", &v->msaa, run.msaa, false, "Smooth polygon edges. High settings require more GPU memory.");
-    restart_tag(v->true_color != run.true_color);
+    samples("MSAA", &v->msaa, false, "Smooth polygon edges. High settings require more GPU memory.");
     if (toggle("True colour", &v->true_color, "Keep eight bits per output channel for primitive shading."))
         mark(&v->true_color);
-    restart_tag(v->dithering != run.dithering);
     ImGui::BeginDisabled(v->true_color);
     if (toggle("PS1 dithering", &v->dithering, "Use the console dither matrix on eligible 15-bit draws."))
         mark(&v->dithering);
@@ -1245,10 +1264,8 @@ void draw_settings(ImDrawList *dl) {
     section("OUTPUT");
     static const char *const kernels[] = {"Nearest","Bilinear","Bicubic","Lanczos"};
     static const char *const down[] = {"Off","Box","Adaptive Lanczos"};
-    restart_tag(v->downsample != run.downsample);
     if (choice("Downsampling", &v->downsample, down, 3, "Reduce a higher internal resolution to the window size."))
         mark(&v->downsample);
-    restart_tag(v->scaler != run.scaler);
     int display = c->smooth && !v->scaler ? SCALE_LINEAR : v->scaler;
     if (choice("Display filter", &display, kernels, 4, "Scale the finished frame to the window.")) {
         v->scaler = display;
@@ -1256,14 +1273,10 @@ void draw_settings(ImDrawList *dl) {
         mark(&c->smooth);
         mark(&v->scaler);
     }
-    restart_tag(v->fmv_scaler != run.fmv_scaler);
     if (choice("Movie filter", &v->fmv_scaler, kernels, 4, "Filter 24-bit FMV after unpacking the pixels."))
         mark(&v->fmv_scaler);
-    restart_tag(c->vsync != L.info.running_vsync);
     if (toggle("VSync", &c->vsync,
-               ig ? "Synchronise with the display to avoid tearing. Takes effect the next time "
-                    "the game starts."
-                  : "Synchronise with the display to avoid tearing."))
+               "Synchronise with the display to avoid tearing."))
         mark(&c->vsync);
 #ifdef _WIN32
     {
@@ -1314,7 +1327,7 @@ void draw_settings(ImDrawList *dl) {
                     "effect the next time the game starts."
                   : "Start at the title menu, skipping the logos and the opening movie."))
         mark(&c->skip_intro);
-    section("EXTRAS / REBORN OPTIONS");
+    section("EXTRAS / EXPERIMENTAL");
     if (toggle("Enable experimental modifiers", &c->extras,
                "Outside the Reborn preset. These upstream options can affect balance and stability."))
         mark(&c->extras);
@@ -1747,6 +1760,7 @@ void load_fonts() {
                                            "/System/Library/Fonts/HelveticaNeue.ttc", nullptr};
     const char *const *title = mac_title, *const *label = mac_label, *const *body = mac_body;
     const char *p;
+    static const ImWchar ranges[] = {0x20,0xff, 0x100,0x24f, 0x400,0x52f, 0x2000,0x206f, 0};
     ImFont *def = io.Fonts->AddFontDefault();
 #ifdef _WIN32
     /* Bahnschrift (Windows 10+) is a DIN typeface like the macOS fonts */
@@ -1791,9 +1805,9 @@ void load_fonts() {
     label = lx_title;
     body = lx_body;
 #endif
-    L.f_title = (p = find_font(title)) ? io.Fonts->AddFontFromFileTTF(p, 20.0f) : def;
-    L.f_label = (p = find_font(label)) ? io.Fonts->AddFontFromFileTTF(p, 20.0f) : def;
-    L.f_body = (p = find_font(body)) ? io.Fonts->AddFontFromFileTTF(p, 20.0f) : def;
+    L.f_title = (p = find_font(title)) ? io.Fonts->AddFontFromFileTTF(p, 20.0f, nullptr, ranges) : def;
+    L.f_label = (p = find_font(label)) ? io.Fonts->AddFontFromFileTTF(p, 20.0f, nullptr, ranges) : def;
+    L.f_body = (p = find_font(body)) ? io.Fonts->AddFontFromFileTTF(p, 20.0f, nullptr, ranges) : def;
     if (!L.f_title) L.f_title = def;
     if (!L.f_label) L.f_label = def;
     if (!L.f_body) L.f_body = def;
@@ -1835,6 +1849,7 @@ void imgui_setup(SDL_Window *win, SDL_GPUDevice *dev, SDL_GPUTextureFormat fmt) 
 }
 
 void frame() {
+    host.update(L.cfg->loc_lang);
     ImGuiIO &io = ImGui::GetIO();
     L.S = io.DisplaySize;
     L.U = fmaxf(0.5f, fminf(L.S.y / 720.0f, L.S.x / 1100.0f));
@@ -2190,18 +2205,17 @@ static struct {
     Uint64 shown, until;
 } T;
 
-extern "C" void toast_state_ru(char *text, size_t cap, int slot, bool save, bool ok, const char *reason) {
+extern "C" void toast_state(char *text, size_t cap, const char *lang, int slot, bool save, bool ok, const char *reason) {
+    host.update(lang);
+    const char *action = ok ? (save ? tr("Game saved") : tr("Game loaded")) : state_error(reason);
     if (slot > 0) {
-        if (ok) snprintf(text, cap, save ? "Игра сохранена в слот %02d" : "Игра загружена из слота %02d", slot);
-        else snprintf(text, cap, "Слот %02d — %s", slot, state_error_ru(reason));
-    } else if (ok) {
-        SDL_strlcpy(text, save ? "Быстрое сохранение выполнено" : "Быстрое сохранение загружено", cap);
+        char label[80];
+        snprintf(label, sizeof label, tr("SLOT  %02d"), slot);
+        snprintf(text, cap, "%s — %s", label, action);
     } else {
-        snprintf(text, cap, "%s — %s", save ? "Не удалось сохранить игру" : "Не удалось загрузить игру",
-                 state_error_ru(reason));
+        snprintf(text, cap, "%s — %s", tr("QUICKSAVE"), action);
     }
 }
-
 extern "C" void toast_prepare(SDL_Window *win, SDL_GPUDevice *dev, SDL_GPUTextureFormat fmt) {
     if (L.imgui_ready || !win || !dev || fmt == SDL_GPU_TEXTUREFORMAT_INVALID)
         return;
