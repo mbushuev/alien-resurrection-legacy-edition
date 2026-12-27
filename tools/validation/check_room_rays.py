@@ -93,6 +93,23 @@ def tilt(root):
         yield row
 
 
+def ramp(root):
+    # A shallow change of floor slope spans the corridor at about 90
+    # pixels below the fixture. The slope itself should not light up.
+    # Compare against a line between two shoulders on the same floor.
+    for k in PITCH[PITCH.index(183):]:
+        a = rgb(root / f"pitch8/{k}.png")
+        d = (a - rgb(root / f"plain8/{k}.png"))[:, :, 0]
+        rows = np.where(a[57:604, 614:691, 0].mean(axis=-1) > 175)[0] + 57
+        y = int(rows.max())
+        row = [k]
+        for x0, x1 in ((405, 470), (500, 780), (870, 965)):
+            values = d[y+66:y+129, x0:x1].mean(axis=1)
+            line = np.linspace(values[:5].mean(), values[-5:].mean(), len(values))
+            row.append(float((values-line)[10:-10].max()))
+        yield row
+
+
 def switches(root):
     for i in (3, 4):
         a, off, fast, bare, grade = (rgb(root / f"{name}{i}/27.png")
@@ -113,6 +130,8 @@ def measure(root):
     reg = np.array(list(registered(root)))
     profile = np.array(list(tilt(root)))
     optics = list(switches(root))
+    strip = np.array(list(ramp(root)))
+    save("ramp", "tick left center right", strip)
     save("registered", "tick inliers x y strength", reg)
     save("pitch", "tick y reflection refl_sd refl_max shadow shadow_sd shadow_max", profile)
     save("switches", "slot mode mean_abs pixels_gt3 max", optics)
@@ -122,6 +141,9 @@ def measure(root):
     shadow = profile[profile[:, 0] >= 142, 5]
     print("Registered range", drift, "shadow", shadow.min(), shadow.max(),
           "row residual", profile[:, 3].mean())
+    print("Ramp excess in red codes", strip[:, 1:].max(axis=0))
+    if strip[:, 1:].max() > 4:
+        raise ValueError("Horizontal ridge in the floor reflection below the grille")
     if np.any(drift > [4, 2, 1.5]):
         raise ValueError("Lamp image moved across the deck or changed abruptly")
     if shadow.min() < 3 or shadow.min() < shadow.max()*0.7:
@@ -133,7 +155,7 @@ def measure(root):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for key in ("exe", "cue", "states", "out"):
-        parser.add_argument(key, type=Path)
+        parser.add_argument("--"+key, type=Path)
     parser.add_argument("--driver", default="vulkan", choices=["vulkan", "direct3d12"])
     parser.add_argument("--measure", type=Path)
     args = parser.parse_args()

@@ -195,9 +195,16 @@ void main() {
         // Keep the projection footprint stationary. The glossy part
         // tracks the closest point of the luminous rectangle to the
         // reflection direction, broadened by the receiver roughness.
+        // The broad footprint belongs to the emitter. Projecting it
+        // down each receiver normal makes a shallow ramp look like a
+        // second lamp along the entire seam. Keep the mirror term below
+        // on the true normal, including its material Fresnel response.
+        // Blend back to the receiver plane for cross-lighting. A
+        // wall fixture must not project its footprint along a floor.
+        float aligned = smoothstep(0.82,0.96,-dot(D,n));
         vec3 tangent = delta - n*facing;
-        float reach = extent*1.16 + 0.26*facing;
-        float radial = dot(tangent,tangent)/(reach*reach);
+        float reach = extent*1.16 + 0.26*mix(facing,local.z,aligned);
+        float radial = mix(dot(tangent,tangent),dot(local.xy,local.xy),aligned)/(reach*reach);
         // Project the specular ray onto the actual rectangular light.
         // On a miss, solve for the closest point of the projected
         // rectangle instead of rounding both ends to the same radius.
@@ -224,9 +231,12 @@ void main() {
         // Include the broad reflection under long fluorescent tubes.
         // On end-on views their narrow image alone loses most of the
         // energy to the housing. Keep the skirt local to the footprint.
-        float lobe = (0.36 + 0.42*strip*strip)*pool + 0.88*spec;
+        float footprint_lobe = (0.36 + (0.42 + 0.15*aligned)*strip*strip)*pool;
+        float lobe = footprint_lobe + 0.88*spec;
+        float falloff = 1.0-mix(nv,clamp(abs(dot(incoming,D)),0.0,1.0),aligned);
+        float energy = footprint_lobe * (0.16 + 0.84*falloff*falloff) + 0.88*spec*fresnel;
         // Suppress long low-intensity tails on rough panels.
-        float glossy = u.specular * lobe * smoothstep(0.0,0.075,lobe) * fresnel * coat *
+        float glossy = u.specular * energy * smoothstep(0.0,0.075,lobe) * coat *
                        (extent/(extent+0.055*dist)) * smoothstep(0.0,extent*0.65,facing) * sqrt(emit);
         // Concentrate the extra energy at the image of the lamp.
         // Leave the rough, weak skirt alone to keep unlit decking matte.
