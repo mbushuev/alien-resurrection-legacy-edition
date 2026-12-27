@@ -129,6 +129,8 @@ static struct {
     uint64_t shadow_frame;
     SDL_GPUGraphicsPipeline *disp_pipe, *disp_off_pipe, *glow_pipe;
     SDL_GPUTexture *glow[4], *optics, *streaks;
+    SDL_GPUTexture *reflection, *filtered;
+    SDL_GPUGraphicsPipeline *reflection_pipe, *filter_pipe;
     SDL_GPUGraphicsPipeline *receiver_pipe, *coverage_pipe, *optics_pipe;
     struct {
         SDL_GPUTexture *color, *depth, *coverage, *scene;
@@ -385,8 +387,9 @@ static SDL_GPUGraphicsPipeline *make_blit_pipeline(void) {
 
 static SDL_GPUGraphicsPipeline *make_display_pipeline(SDL_GPUTextureFormat fmt, const ShaderBlob *fragment) {
     SDL_GPUShader *vs = make_shader(&k_disp_vert, SDL_GPU_SHADERSTAGE_VERTEX, 0, 0);
-    SDL_GPUShader *fs = make_shader(fragment, SDL_GPU_SHADERSTAGE_FRAGMENT,
-                                    fragment == &k_glow_frag ? 3 : 5, 1);
+    int samplers = fragment == &k_disp_frag ? 6 : fragment == &k_reflection_filter_frag ? 1 : 3;
+    int uniforms = fragment == &k_reflection_filter_frag ? 0 : 1;
+    SDL_GPUShader *fs = make_shader(fragment, SDL_GPU_SHADERSTAGE_FRAGMENT, samplers, uniforms);
     SDL_GPUColorTargetDescription ctd = {.format = fmt};
     SDL_GPUGraphicsPipelineCreateInfo ci = {
         .vertex_shader = vs,
@@ -573,8 +576,10 @@ static void init_lighting(void) {
     init_lighting_pipelines();
     H.shadow_pipe = make_shadow_pipeline(SHADOW_DEPTH);
     if (H.surface_map) H.flux_pipe = make_shadow_pipeline(SHADOW_FLUX);
-    sdi.width = 384;
-    sdi.height = 240;
+    // Retain PSX page coordinates in the uniforms, rasterize two
+    // samples per axis for the projected ray and its target surface.
+    sdi.width = 2 * 384;
+    sdi.height = 2 * 240;
     bool have_receivers = SDL_GPUTextureSupportsFormat(H.dev, SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT,
         SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER);
     for (int i = 0; i < 2 && have_receivers; ++i) {
@@ -691,7 +696,7 @@ static void receiver_pass(uint32_t at, bool clear, bool coverage) {
             }
             SDL_GPUTexture *tex = d->cached ? d->cached : H.vram_read;
             if (tex != current) {
-                SDL_GPUTextureSamplerBinding stb = {tex, H.nearest};
+                SDL_GPUTextureSamplerBinding stb = {tex, d->cached ? H.image_sampler : H.nearest};
                 SDL_BindGPUFragmentSamplers(rp, 0, &stb, 1);
                 current = tex;
             }
@@ -2200,7 +2205,8 @@ static void init_hd_overlay(void) {
 
 /* Run on the resolved game image before drawing HD overlays. No history,
  * so rotating past a light cannot smear it over doors or the next frame. */
-static bool prepare_glow(const DisplayInfo *d, SDL_GPUTexture **coverage) {
+static bool prepare_glow(const DisplayInfo *d, SDL_GPUTexture **coverage,
+                         SDL_GPUTexture **reflection) {
     if (!g_modern_lighting || (!g_contrast_lighting && !g_lens_flares) || !d->enabled || d->rgb24 || movie_inset() ||
         hd_screen_is_active() || !stage4_is_gameplay_live())
         return false;
@@ -2255,16 +2261,47 @@ static bool prepare_glow(const DisplayInfo *d, SDL_GPUTexture **coverage) {
     SDL_BindGPUGraphicsPipeline(rp, H.optics_pipe);
     SDL_GPUTextureSamplerBinding ts[] = {
         {g_lens_flares ? H.streaks : H.glow[0], H.linear},
-        {H.glow[1], H.linear}, {H.glow[2], H.linear}, {H.glow[3], H.linear},
+        {H.glow[2], H.linear},
         {surface ? H.receivers[page].color : H.glow[0], H.nearest}};
-    SDL_BindGPUFragmentSamplers(rp, 0, ts, 5);
+    SDL_BindGPUFragmentSamplers(rp, 0, ts, 3);
     float params[12] = {(float)(d->x % 384), (float)d->y, (float)d->w, (float)d->h,
                         0, 0, 0, 0, surface && g_contrast_lighting ? H.receivers[page].inv_fade : 0, (float)g_lens_flares,
-                        (float)!g_disable_light_specular, (float)!g_disable_light_bounce};
+                        0, (float)!g_disable_light_bounce};
     if (surface) memcpy(params + 4, H.receivers[page].cam, 4 * sizeof(float));
     SDL_PushGPUFragmentUniformData(H.cmd, 0, params, sizeof params);
     SDL_DrawGPUPrimitives(rp, 3, 1, 0, 0);
     SDL_EndGPURenderPass(rp);
+    if (surface && g_contrast_lighting && !g_disable_light_specular && !g_disable_reflections) {
+        if (!H.reflection_pipe) {
+            SDL_GPUTextureCreateInfo ci = {
+                .type = SDL_GPU_TEXTURETYPE_2D, .format = SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT,
+                .usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER,
+                .width = 768, .height = 432, .layer_count_or_depth = 1, .num_levels = 1};
+            H.reflection = SDL_CreateGPUTexture(H.dev, &ci);
+            if (!H.reflection) fatal("reflection buffer: %s", SDL_GetError());
+            H.filtered = make_texture(ci.width, ci.height, ci.usage);
+            H.reflection_pipe = make_display_pipeline(ci.format, &k_reflection_frag);
+            H.filter_pipe = make_display_pipeline(SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, &k_reflection_filter_frag);
+        }
+        ct.texture = H.reflection;
+        rp = SDL_BeginGPURenderPass(H.cmd, &ct, 1, NULL);
+        SDL_BindGPUGraphicsPipeline(rp, H.reflection_pipe);
+        SDL_GPUTextureSamplerBinding rays[] = {
+            {H.receivers[page].color, H.nearest}, {H.glow[0], H.linear}, {H.glow[1], H.linear}};
+        SDL_BindGPUFragmentSamplers(rp, 0, rays, 3);
+        SDL_PushGPUFragmentUniformData(H.cmd, 0, params, sizeof params);
+        SDL_DrawGPUPrimitives(rp, 3, 1, 0, 0);
+        SDL_EndGPURenderPass(rp);
+
+        ct.texture = H.filtered;
+        rp = SDL_BeginGPURenderPass(H.cmd, &ct, 1, NULL);
+        SDL_BindGPUGraphicsPipeline(rp, H.filter_pipe);
+        SDL_GPUTextureSamplerBinding src = {H.reflection, H.nearest};
+        SDL_BindGPUFragmentSamplers(rp, 0, &src, 1);
+        SDL_DrawGPUPrimitives(rp, 3, 1, 0, 0);
+        SDL_EndGPURenderPass(rp);
+        *reflection = H.filtered;
+    }
     return true;
 }
 
@@ -2298,8 +2335,8 @@ static void display_pass(SDL_GPUTexture *target, SDL_GPUGraphicsPipeline *pipe,
             hd_ready = true;
         }
     }
-    SDL_GPUTexture *coverage = NULL;
-    bool glow = prepare_glow(&d, &coverage);
+    SDL_GPUTexture *coverage = NULL, *reflection = NULL;
+    bool glow = prepare_glow(&d, &coverage, &reflection);
     SDL_GPUColorTargetInfo ct = {.texture = target,
                                  .clear_color = {0, 0, 0, 1},
                                  .load_op = SDL_GPU_LOADOP_CLEAR,
@@ -2314,8 +2351,9 @@ static void display_pass(SDL_GPUTexture *target, SDL_GPUGraphicsPipeline *pipe,
             {glow ? H.glow[1] : H.vram, H.linear},
             {glow ? H.glow[3] : H.vram, H.linear},
             {glow ? H.optics : H.vram, H.linear},
-            {coverage ? coverage : H.vram, H.linear}};
-        SDL_BindGPUFragmentSamplers(rp, 0, ts, 5);
+            {coverage ? coverage : H.vram, H.linear},
+            {reflection ? reflection : H.vram, H.linear}};
+        SDL_BindGPUFragmentSamplers(rp, 0, ts, 6);
         RenderLayer source = d.rgb24 ? LAYER_FMV : LAYER_UI_2D;
         if (source == LAYER_FMV) H.layers[source]++;
         int mode = source == LAYER_FMV ? H.cfg.video.fmv_scaler : H.cfg.video.scaler;
@@ -2327,10 +2365,10 @@ static void display_pass(SDL_GPUTexture *target, SDL_GPUGraphicsPipeline *pipe,
         float gain = glow && g_contrast_lighting ? 1.0f : 0.0f;
         if (glow && scene->light_count && (scene->lights[0].flags & STAGE6_LIGHT_SPOT))
             gain /= 1.0f + 2.0f * scene->lights[0].intensity;
-        struct { float rect[4]; float scale; uint32_t rgb24, filter, down; float size[4]; } u = {
+        struct { float rect[4]; float scale; uint32_t rgb24, filter, down; float size[3]; uint32_t fx; } u = {
             {(float)d.x, (float)d.y, (float)d.w, (float)d.h},
             (float)H.S, d.rgb24 ? 1u : 0u, (unsigned)mode, (unsigned)H.cfg.video.downsample,
-            {dw, dh, gain, coverage ? 2.0f : glow ? 1.0f : 0.0f}};
+            {dw, dh, gain}, (glow ? 1u : 0u) | (coverage ? 2u : 0u) | (reflection ? 4u : 0u)};
         SDL_PushGPUFragmentUniformData(H.cmd, 0, &u, sizeof u);
         SDL_DrawGPUPrimitives(rp, 3, 1, 0, 0);
         if (movie_inset() && g_ws_enabled && !movie_external()) {
@@ -2863,6 +2901,10 @@ void render_shutdown(void) {
     }
     if (H.coverage_pipe) SDL_ReleaseGPUGraphicsPipeline(H.dev, H.coverage_pipe);
     if (H.receiver_pipe) SDL_ReleaseGPUGraphicsPipeline(H.dev, H.receiver_pipe);
+    if (H.reflection_pipe) SDL_ReleaseGPUGraphicsPipeline(H.dev, H.reflection_pipe);
+    if (H.filter_pipe) SDL_ReleaseGPUGraphicsPipeline(H.dev, H.filter_pipe);
+    if (H.reflection) SDL_ReleaseGPUTexture(H.dev, H.reflection);
+    if (H.filtered) SDL_ReleaseGPUTexture(H.dev, H.filtered);
     if (H.optics_pipe) SDL_ReleaseGPUGraphicsPipeline(H.dev, H.optics_pipe);
     if (H.streaks) SDL_ReleaseGPUTexture(H.dev, H.streaks);
     if (H.optics) SDL_ReleaseGPUTexture(H.dev, H.optics);

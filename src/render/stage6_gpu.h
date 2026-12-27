@@ -28,6 +28,7 @@ extern bool g_disable_room_masks;
 extern bool g_disable_room_shadows;
 extern bool g_disable_light_bounce;
 extern bool g_disable_light_specular;
+extern bool g_disable_reflections;
 bool stage6_is_lamp(uint32_t p);
 
 typedef struct Stage6FrameState {

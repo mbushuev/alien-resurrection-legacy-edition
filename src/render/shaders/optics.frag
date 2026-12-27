@@ -3,14 +3,12 @@
 layout(location = 0) in vec2 v_uv;
 layout(location = 0) out vec4 o_col;
 layout(set = 2, binding = 0) uniform sampler2D streaks;
-layout(set = 2, binding = 1) uniform sampler2D near_light;
-layout(set = 2, binding = 2) uniform sampler2D mid_light;
-layout(set = 2, binding = 3) uniform sampler2D far_light;
-layout(set = 2, binding = 4) uniform sampler2D surface;
+layout(set = 2, binding = 1) uniform sampler2D mid_light;
+layout(set = 2, binding = 2) uniform sampler2D surface;
 layout(set = 3, binding = 0, std140) uniform Lens {
     vec4 rect;
     vec4 cam;
-    vec4 enable; // inverse room fade distance (zero disables geometry), lens, specular, bounce
+    vec4 enable; // inverse room fade distance (zero disables geometry), lens, reserved, bounce
 } u;
 
 float edge(vec2 p) {
@@ -20,14 +18,6 @@ float edge(vec2 p) {
 
 vec4 receiver(vec2 p) {
     return textureLod(surface, (u.rect.xy + u.rect.zw * p) / vec2(384.0, 240.0), 0.0);
-}
-
-// A rough lobe samples a cone instead of reproducing the source as a
-// sharp mirror image. Use only visible scene radiance, never another
-// page or light from the previous frame.
-vec3 cone(vec2 p, float spread) {
-    return mix(textureLod(near_light, p, 0.0).rgb,
-               textureLod(far_light, p, 0.0).rgb, spread) * edge(p);
 }
 
 // Gather neighbours in view space, not raw screen depth. Facing nearby
@@ -54,7 +44,7 @@ vec3 contact(vec3 eye, vec3 n, float z, vec2 focal) {
     return fill * (0.19 * u.enable.w) - vec3(min(0.16, obscured * 0.033));
 }
 
-vec3 reflection() {
+vec3 indirect() {
     vec4 s = receiver(v_uv);
     float finish = length(s.xyz);
     if (s.w <= 0.0 || finish < 0.1) return vec3(0);
@@ -64,61 +54,12 @@ vec3 reflection() {
     vec3 eye = vec3((v_uv - center) / focal, 1.0);
     if (dot(n,eye) > 0.0) n = -n;
     // At grazing angles a pixel may span several floor panels. Fade
-    // before contact taps and ray intersections become under-sampled.
+    // before contact taps become under-sampled.
     float range = s.w * length(eye) * u.enable.x;
     float nv = abs(dot(normalize(eye), n));
     float valid = (1.0 - smoothstep(0.60, 1.95, range)) * smoothstep(0.045, 0.19, nv);
     if (valid <= 0.0) return vec3(0);
-    vec3 ambient = contact(eye,n,s.w,focal) * valid;
-    if (u.enable.z < 0.5 || finish <= 0.255) return ambient;
-    vec3 r = reflect(eye, n);
-    // Project the ray in reciprocal depth. Linear screen steps correspond
-    // to perspective-correct differences in 1/z, including tilted decks.
-    vec2 delta = (r.xy - eye.xy * r.z) * focal;
-    float speed = length(delta);
-    if (speed < 0.025 || r.z < -0.5) return ambient;
-    float weight = valid * smoothstep(0.25, 0.95, finish) * (1.0 - smoothstep(0.65, 0.98, nv));
-    vec3 light = vec3(0);
-    // A small diffuse lobe keeps nearby flame reflections on rough decks.
-    // Normalize by the complete kernel, so a partially hidden footprint
-    // fades away instead of amplifying the remaining taps.
-    vec3 soft = vec3(0);
-    for (int i = 1; i <= 5; ++i) {
-        vec2 p = v_uv + (0.070 * float(i)) * delta/speed;
-        float zratio = receiver(p).w / s.w;
-        if (zratio < 0.55 || edge(p) <= 0.0) break;
-        float w = (6.0 - float(i)) / 15.0;
-        soft += textureLod(far_light, p, 0.0).rgb * (w * edge(p) * smoothstep(0.55,0.93,zratio));
-    }
-    float previous = 0.0;
-    for (int i = 1; i <= 16; ++i) {
-        float t = (0.008 + 0.008 * float(i) + 0.00155 * float(i*i)) / speed;
-        vec2 uv = v_uv + t * delta;
-        float inv = 1.0 - t * r.z;
-        if (inv < 0.12 || edge(uv) <= 0.0) break;
-        float z = receiver(uv).w;
-        if (z > 0.0 && z * inv <= s.w) {
-            // Refine the first intersection. Reject foreground silhouettes
-            // and the back of a wall rather than stretching them across a floor.
-            float a = previous, b = t;
-            for (int j = 0; j < 3; j++) {
-                float m = (a+b)*0.5;
-                float depth = receiver(v_uv + m*delta).w;
-                if (depth > 0.0 && depth * (1.0 - m*r.z) <= s.w) b = m;
-                else a = m;
-            }
-            vec2 hit = v_uv + b*delta;
-            float error = abs(receiver(hit).w * (1.0 - b*r.z) / s.w - 1.0);
-            float confidence = (1.0 - smoothstep(0.035,0.22,error))
-                             * smoothstep(0.015,0.08,b*speed);
-            light = cone(hit, clamp(0.48 + b*speed,0.48,0.94)) * confidence;
-            break;
-        }
-        previous = t;
-    }
-    float fresnel = 0.34 + 0.66 * (1.0 - nv) * (1.0 - nv);
-    vec3 reflected = (0.56 * light + 0.28 * soft) * weight * fresnel;
-    return ambient + reflected / (1.0 + 1.9 * reflected);
+    return contact(eye,n,s.w,focal) * valid;
 }
 
 // Compact cores drive a narrow horizontal diffraction streak. Remove
@@ -138,6 +79,6 @@ float flare() {
 }
 
 void main() {
-    o_col = vec4(vec3(64.0/255.0) + (u.enable.x > 0.0 ? reflection() : vec3(0)),
+    o_col = vec4(vec3(64.0/255.0) + (u.enable.x > 0.0 ? indirect() : vec3(0)),
                  u.enable.y > 0.0 ? flare() : 0.0);
 }

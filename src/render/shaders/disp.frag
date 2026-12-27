@@ -7,10 +7,11 @@ layout(set = 2, binding = 1) uniform sampler2D glow_near;
 layout(set = 2, binding = 2) uniform sampler2D glow_wide;
 layout(set = 2, binding = 3) uniform sampler2D optics;
 layout(set = 2, binding = 4) uniform sampler2D weapon_mask;
+layout(set = 2, binding = 5) uniform sampler2D reflections;
 layout(set = 3, binding = 0) uniform DUni {
     vec4 rect;
     float scale; uint rgb24; uint filter_id; uint downsample;
-    vec2 output_size; float glow; float has_optics;
+    vec2 output_size; float glow; uint fx; // glow, weapon coverage, reflections
 } u;
 #include "common.glsl"
 
@@ -87,7 +88,7 @@ void resolve_scene() {
 
 void main() {
     resolve_scene();
-    if (u.has_optics > 0.0) {
+    if ((u.fx & 1u) != 0u) {
         vec4 lens = texture(optics, v_uv);
         vec3 halo = 0.39 * texture(glow_near, v_uv).rgb + 0.81 * texture(glow_wide, v_uv).rgb;
         // Keep the original hue of high-chroma safety paint and beacons.
@@ -95,18 +96,28 @@ void main() {
         float peak = max(c.r, max(c.g, c.b));
         float sat = peak - min(c.r, min(c.g, c.b));
         float mask = 1.0 - 0.97 * smoothstep(0.10, 0.40, sat);
-        // Keep the receiver's high-frequency detail through the low-res
-        // reflection, including edges of deck gratings and recessed seams.
+        // Keep the receiver's high-frequency detail through the contact
+        // lighting, including edges of deck gratings and recessed seams.
         float relief = mix(0.13, 1.0, smoothstep(0.015, 0.26, peak));
         vec3 indirect = lens.rgb - 64.0/255.0;
         vec3 light = halo * u.glow + indirect * relief;
         // The coverage belongs to the displayed PSX page, including any
         // active-area crop. Mask the composite after filtering.
-        if (u.has_optics > 1.5) {
+        float visible = 1.0;
+        if ((u.fx & 2u) != 0u) {
             vec2 page = vec2(mod(u.rect.x, 384.0), u.rect.y) + v_uv * u.rect.zw;
-            mask *= 1.0 - texture(weapon_mask, page / vec2(384.0, 240.0)).r;
+            visible = 1.0 - texture(weapon_mask, page / vec2(384.0, 240.0)).r;
         }
         vec3 streak = vec3(0.38, 0.63, 0.86) * lens.a;
-        o_col.rgb += ((1.0 - peak) * light + (1.0 - c) * streak) * mask;
+        // Reflected radiance already includes the material response.
+        // Leave headroom without tinting it with the receiver's pigment.
+        vec3 reflection = (u.fx & 4u) != 0u ? texture(reflections, v_uv).rgb : vec3(0);
+        o_col.rgb += visible * ((1.0 - peak) * light + (1.0 - c) * streak) * mask;
+        // A soft shoulder preserves the spacing between bright and dark
+        // slats. Multiplying by (1 - peak) directly inverted their pattern
+        // in the reflection, which looked like a second set of bands.
+        float room = max(0.0, 1.0 - max(o_col.r, max(o_col.g, o_col.b)));
+        float energy = max(reflection.r, max(reflection.g, reflection.b));
+        o_col.rgb += visible * reflection * (0.90 * room / (room + max(0.35,energy)));
     }
 }

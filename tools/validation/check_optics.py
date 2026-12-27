@@ -24,6 +24,8 @@ CASES.update({
     "guestoff": (1, ["--no-modern-lighting", "--no-lens-flares"]),
     "depth": (0, ["--no-flashlight-shadows"]),
     "matte": (3, ["--no-light-specular"]),
+    "plain3": (3, ["--no-reflections"]),
+    "plain4": (4, ["--no-reflections"]),
     "pan": (4, AIM),
     "panoff": (4, AIM + ["--no-lens-flares"]),
 })
@@ -81,10 +83,23 @@ def measure(root):
         d = compare("s3", "matte")
         h, w = d.shape[:2]
         deck = d[h*55//100:h*71//100, w//5:w*4//5]
-        if (deck.mean(axis=2) > 12).sum() < 500:
-            raise ValueError("missing flame highlight on deck")
-        if deck.mean() > 9 or np.percentile(deck.mean(axis=2), 95) > 19:
-            raise ValueError("reflection washes out the distant deck")
+        # --no-light-specular removes direct specular too. Keep this
+        # historical comparison, then isolate the reflected light.
+        if not (12 < deck.mean() < 28 and 30 < np.percentile(deck.mean(axis=2), 95) < 70):
+            raise ValueError("deck highlight missing or overexposed")
+        fire = compare("s3", "plain3")
+        hot = fire[380:440, 540:730].mean(axis=(1, 2))
+        if hot.mean() < 15 or np.max(np.abs(np.diff(hot, n=2))) > 10:
+            raise ValueError("weak or discontinuous reflection below the flame")
+        if fire[490:580, 540:730].mean() > 2:
+            raise ValueError("secondary copy of flame across the near grating")
+        amber = compare("s4", "plain4")
+        red, green, blue = amber[520:560, 530:755].mean(axis=(0, 1))
+        if not (red > 2.5 and red > green > blue and green > 1.8 * blue):
+            raise ValueError("lost amber reflection or reflected a cool streak")
+        for reflected in (fire, amber):
+            if reflected.min() < 0 or reflected[585:630, 925:975].any():
+                raise ValueError("SSR darkened the scene or leaked onto the gun")
         # A patch of shadowed wall just above the barrels. Sampling the
         # finished gun as scene light roughly doubles this patch's mean.
         if frame("s4", 27)[540:565, 935:975].mean() > 20:

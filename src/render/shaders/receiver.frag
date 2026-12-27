@@ -15,10 +15,20 @@ void main() {
     uint flags = v_info.x >> 16;
     vec3 shade = (flags & 2u) != 0u ? vec3(1.0) : v_color * (255.0 / 128.0);
     o_scene = vec4((flags & 1u) != 0u ? base * shade : v_color, 1.0);
+    // Estimate a panel finish from a wider footprint than the alpha
+    // test. Single dark texels in a metal grating must not switch a
+    // crossing ray on/off when the camera moves by a subpixel.
+    if ((flags & 128u) != 0u) {
+        vec4 bounds = vec4((v_info.wwww >> uvec4(0u, 8u, 16u, 24u)) & 255u);
+        vec2 uv = (v_uv - bounds.xy) / (bounds.zw - bounds.xy + 1.0);
+        vec4 material = textureLod(source_tex, uv, 2.0);
+        base = mix(base, material.rgb / max(material.a, 0.001), 0.80);
+    }
     float high = max(base.r, max(base.g, base.b));
     float low = min(base.r, min(base.g, base.b));
-    float metal = smoothstep(0.035, 0.42, low) * (1.0 - smoothstep(0.08, 0.32, high-low));
-    if ((flags & (2u | 1024u | 2048u)) != 0u) metal = 0.0;
+    float neutral = 1.0 - smoothstep(0.08, 0.32, high-low);
+    float metal = mix(0.065, 1.0, smoothstep(0.0, 0.42, low)) * neutral;
+    if ((flags & 3u) != 1u) metal = 0.0;
     // Thin overlapping painted strips cannot resolve a reliable
     // normal at this scale. Keep their depth for occlusion only.
     bool marking = (flags & (1024u | 2048u)) != 0u;
