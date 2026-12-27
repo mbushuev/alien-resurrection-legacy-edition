@@ -112,7 +112,7 @@ static void locate_voices(unsigned frame, uint32_t sends) {
         if (!link || (actor && actor==player) || sound_ptr(owner+12) != node ||
             (flags&0x401)!=1 ||
             !(mem_r32(owner+0x34)|mem_r32(owner+0x38)|mem_r32(owner+0x3c))) {
-            if (v->owner) propagation_target(filter,0,0,0,0);
+            if (v->owner) propagation_target(filter,0,0,0,0,0);
             v->owner = 0;
             continue;
         }
@@ -124,8 +124,10 @@ static void locate_voices(unsigned frame, uint32_t sends) {
                             (SoundPath){.listener=-1,.source=-1};
         }
         float steer=path->redirected ? (path->bend ? .90f : .65f*path->door) : 0;
+        float range2=0;
         for (int j=0;j<3;j++) {
             delta[j]=source[j]-listener[j];
+            range2+=delta[j]*delta[j];
             if (steer) delta[j]+=steer*(path->via[j]-source[j]);
         }
         for (int j=0;j<3;j++) {
@@ -134,7 +136,7 @@ static void locate_voices(unsigned frame, uint32_t sends) {
         }
         if (probe) {
             float length=sqrtf(local[0]*local[0]+local[1]*local[1]+local[2]*local[2]);
-            propagation_target(filter,path->door,path->bend,local[0]/fmaxf(1,length),steer);
+            propagation_target(filter,path->door,path->bend,local[0]/fmaxf(1,length),steer,sqrtf(range2));
             if (trace_spatial) {
                 LOGI("path","%u %u %x %x %u %x %d %d %.3f %.3f %.0f %.0f %.0f %.0f %.0f %.0f",
                      frame,i,V[i].start,actor,actor_type(actor),flags,path->listener,path->source,
@@ -386,8 +388,10 @@ static int32_t voice_tick(int i, int32_t prev_out, float *smooth) {
     if (!v->decoded)
         decode_block(v);
     int32_t sample;
+    float gaussian;
     if ((S.non >> i) & 1) {
         sample = (int16_t)S.noise_level;
+        gaussian = (float)sample;
     } else {
         int pos = (int)(v->counter >> 12);
         int g = (v->counter >> 4) & 0xFF;
@@ -397,18 +401,15 @@ static int32_t voice_tick(int i, int32_t prev_out, float *smooth) {
         s += voice_sample_at(v, pos - 1) * g_gauss[g][2];
         s += voice_sample_at(v, pos) * g_gauss[g][3];
         sample = s >> 15;
+        /* Reuse the game's Gaussian-like kernel, retaining fractional
+         * bits through the envelope and host mixer. */
+        gaussian = s * (1.f/32768.f);
     }
     adsr_step(v);
     int32_t out = (sample * v->adsr_level) >> 15;
     v->last_out = (int16_t)out;
     /* Modulation, envelopes, decoding, IRQ and RAM keep the native path. */
-    if (mix_mode) {
-        int p = (int)(v->counter >> 12);
-        float x = ((S.non >> i)&1) ? (float)sample :
-            cubic_sample(voice_sample_at(v,p-3),voice_sample_at(v,p-2),
-                         voice_sample_at(v,p-1),voice_sample_at(v,p),(v->counter&4095)/4096.f);
-        *smooth = x*(v->adsr_level/32768.f);
-    }
+    if (mix_mode) *smooth = gaussian*(v->adsr_level/32768.f);
 
     /* advance */
     uint32_t step = v->pitch;
@@ -564,7 +565,7 @@ static void update_room(void) {
         if (valid && fx.mapped) sound_path_walls(spans);
     }
     if (!valid && r->configured) return;
-    room_configure(r,spans,right);
+    room_configure(r,spans,right,RV(vWALL),RV(vIIR),RV(vAPF1));
     if (trace_spatial && valid)
         LOGI("walls","%lld %.1f %.1f %.1f %.1f %.1f %.1f %.3f %.3f %.3f",
              (long long)(S.last_time/PSX_NTSC_FRAME_CYCLES),
@@ -667,7 +668,7 @@ void spu_generate(int16_t *out, int frames) {
                     RoomReturn wet=room_tick(&fx.room,send_l,send_r);
                     float gl=room_gain((int16_t)S.rev_l),gr=room_gain((int16_t)S.rev_r);
                     float el=wet.first_l*gl,er=wet.first_r*gr;
-                    float ll=wet.tail_l*gl*.64f,lr=wet.tail_r*gr*.64f;
+                    float ll=wet.tail_l*gl,lr=wet.tail_r*gr;
                     if (trace_spatial) trace_levels(left,right,el,er,ll,lr);
                     left+=el+ll;
                     right+=er+lr;

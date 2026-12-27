@@ -73,10 +73,11 @@ static double test_room(float scale) {
     Room room={0};
     float spans[6]={60,177,97,159,225,370}, right[3]={1,0,0};
     for (int i=0;i<6;i++) spans[i]*=scale;
-    room_configure(&room,spans,right);
+    room_configure(&room,spans,right,-22912,28512,22144);
     double el=0,er=0,lr=0,decay=0,end=0;
     int first_l=-1, first_r=-1;
-    for (int i=0;i<44100*4;i++) {
+    double bins[600]={0};
+    for (int i=0;i<44100*6;i++) {
         RoomReturn w=room_tick(&room,i==0,i==0);
         if (w.first_l && first_l<0) first_l=i;
         if (w.first_r && first_r<0) first_r=i;
@@ -84,14 +85,23 @@ static double test_room(float scale) {
         CHECK(i>=953 || (l==0 && r==0));
         el+=l*l; er+=r*r; lr+=l*r;
         if (i>=22050) decay+=l*l+r*r;
-        if (i>=44100*3) end+=l*l+r*r;
+        bins[i/441]+=l*l+r*r;
+        if (i>=44100*5) end+=l*l+r*r;
     }
     printf("Room x%.0f first L/R %d/%d, late correlation %.3f, after 500 ms %.2f dB\n",
            scale,first_l,first_r,lr/sqrt(el*er),10*log10(decay/(el+er)));
     CHECK(first_l==(int)(4.02f*60*scale)+11 && first_r==first_l+25);
     CHECK(el>.01 && er>.01 && end<(el+er)*1e-8 && fabs(lr/sqrt(el*er))<.8);
+    /* Backward integration. Estimate broadband decay from -5 to -25 dB. */
+    for (int k=598;k>=0;k--) bins[k]+=bins[k+1];
+    int a=0,b=0;
+    while (a<599 && bins[a]>.316228*bins[0]) a++;
+    while (b<599 && bins[b]>.00316228*bins[0]) b++;
+    printf("T20 extrapolated %.2f s, nominal LF RT60 %.2f s\n",
+           .03*(b-a),-6.907755*room_length[0]/(44100*log(room.to.feedback[0])));
+    CHECK(a>0 && b>a && b<599);
     right[0]=-1;
-    room_configure(&room,spans,right);
+    room_configure(&room,spans,right,-22912,28512,22144);
     CHECK(room.fade==ROOM_BLEND && room.to.delay[0][1]==room.from.delay[0][0]);
     float early=0;
     for (int i=0;i<ROOM_BLEND;i++) {
@@ -105,7 +115,7 @@ static double test_room(float scale) {
 /* Compare transfer at the same two frequencies. No WAV or disc required. */
 static double transmission(float door, float bend, float hz) {
     Propagation s={0};
-    propagation_target(&s,door,bend,0,0);
+    propagation_target(&s,door,bend,0,0,0);
     double in=0,out=0;
     for (int i=0;i<8820;i++) {
         float l=1,r=1,send;
@@ -127,11 +137,11 @@ static void test_paths(void) {
     CHECK(bass>-10 && bass<-5 && high<bass-10);
     CHECK(partial>high && partial<-2 && corner>high && corner<-2);
     Propagation s={0};
-    propagation_target(&s,0,0,0,0);
+    propagation_target(&s,0,0,0,0,0);
     float l,r,send,prev=0;
     for (int i=0;i<10000;i++) {
-        if (i==200) propagation_target(&s,1,0,-1,1);
-        if (i==4800) propagation_target(&s,0,0,0,0);
+        if (i==200) propagation_target(&s,1,0,-1,1,0);
+        if (i==4800) propagation_target(&s,0,0,0,0,0);
         l=r=1;
         float x=propagate(&s,1,&l,&r,&send);
         if (i>0) CHECK(fabsf(x-prev)<.003f);
@@ -139,6 +149,21 @@ static void test_paths(void) {
         prev=x;
     }
     CHECK(l==1 && r==1 && prev==1);
+}
+
+static void test_distance(void) {
+    Propagation s={0};
+    propagation_target(&s,0,0,0,0,1024);
+    double wet=0,dry=0;
+    for (int i=0;i<4410;i++) {
+        float l=1,r=1,send;
+        float x=sinf(6000.f*6.283185307f*i/44100);
+        float direct=propagate(&s,x,&l,&r,&send);
+        wet+=send*send;
+        dry+=direct*direct;
+    }
+    printf("Distant 6 kHz send/direct %.2f dB\n",10*log10(wet/dry));
+    CHECK(wet>dry*2 && wet<dry*10);
 }
 
 int main(void) {
@@ -153,6 +178,7 @@ int main(void) {
     CHECK(room_gain(0)==0 && room_gain(-6144)==-room_gain(6144));
     test_ears();
     test_paths();
+    test_distance();
     double small=test_room(1),large=test_room(3);
     CHECK(large>small*2);
     puts("SPU interpolation, limiting, ear filters and room decay OK");

@@ -95,8 +95,11 @@ static inline void spatial_mix(SpatialVoice *v, float sample, float *l, float *r
     if (!v->owner && v->level<.0001f) { v->level=0; return; }
     v->level+=.012f*((v->owner ? 1.f : 0.f)-v->level);
     v->delay+=.004f*(v->target_delay-v->delay);
-    float a=filter_ear(&v->ear[0],delayed(v,2+fmaxf(0,v->delay)));
-    float b=filter_ear(&v->ear[1],delayed(v,2+fmaxf(0,-v->delay)));
+    /* Soften pinna colour without bypassing the ear delays. */
+    float dl=delayed(v,2+fmaxf(0,v->delay));
+    float dr=delayed(v,2+fmaxf(0,-v->delay));
+    float a=.90f*filter_ear(&v->ear[0],dl)+.10f*dl;
+    float b=.90f*filter_ear(&v->ear[1],dr)+.10f*dr;
     *l+=v->level*(a-*l);
     *r+=v->level*(b-*r);
 }
@@ -108,13 +111,15 @@ enum { N_WALLS=6, ROOM_HISTORY=8192, ROOM_BLEND=2048, TAIL_LINES=8 };
 typedef struct {
     unsigned delay[N_WALLS][2];
     float gain[N_WALLS][2];
-    float feedback[TAIL_LINES], absorption;
+    float feedback[TAIL_LINES], absorption, diffusion;
 } ReflectionSet;
 typedef struct {
     ReflectionSet from, to;
     unsigned fade, cursor, last_probe;
     bool configured;
     float history[2][ROOM_HISTORY], low[2], hp[2];
+    float diffuse[2][2][2304];
+    unsigned diffuser_pos[2][2];
     float taps[TAIL_LINES][3067], damp[TAIL_LINES];
     int pos[TAIL_LINES];
 } Room;
@@ -123,7 +128,10 @@ typedef struct {
 } RoomReturn;
 static const unsigned room_length[TAIL_LINES]={953,1151,1429,1667,1973,2281,2663,3067};
 
-static inline void room_configure(Room *room, const float spans[6], const float right[3]) {
+/* The PS1 wall coefficient can invert polarity. Its magnitude describes
+ * retention, not the sign of a feedback loop in a different topology. */
+static inline void room_configure(Room *room, const float spans[6], const float right[3],
+                                  int16_t wall, int16_t iir, int16_t apf) {
     if (room->fade) return;
     ReflectionSet *r=&room->to;
     room->from=room->to;
@@ -137,17 +145,19 @@ static inline void room_configure(Room *room, const float spans[6], const float 
         unsigned base=(unsigned)(4.02f*d)+17*j+11;
         r->delay[j][0]=base+(unsigned)fmaxf(0,pan*25);
         r->delay[j][1]=base+(unsigned)fmaxf(0,-pan*25);
-        float gain=.249f/(1.f+d/322.f);
+        float gain=.214f/(1.f+d/322.f);
         if (j==2 || j==3) gain*=.78f;
         r->gain[j][0]=gain*sqrtf(1.f-.86f*pan);
         r->gain[j][1]=gain*sqrtf(1.f+.86f*pan);
         mean+=d;
     }
     float space=fminf(1.f,mean/(6.f*550.f));
-    float rt60=.74f+.98f*space;
+    float retention=fabsf(wall/32768.f);
+    float rt60=1.56f+.62f*retention+1.30f*space;
     for (int i=0;i<TAIL_LINES;i++)
         r->feedback[i]=expf(-6.907755f*room_length[i]/(44100.f*rt60));
-    r->absorption=.69f-.18f*space;
+    r->absorption=.38f+.14f*fabsf(iir/32768.f)-.065f*space;
+    r->diffusion=.40f+.34f*fabsf(apf/32768.f);
     if (room->configured) room->fade=ROOM_BLEND;
     else room->from=room->to;
     room->configured=true;
@@ -161,21 +171,39 @@ static inline void first_returns(const Room *room, const ReflectionSet *r, float
     }
 }
 
+/* Two lossless allpasses per side spread the six geometric returns.
+ * Fixed unequal lengths avoid pitch shifts when a door moves. */
+static inline float diffuse_early(Room *room, int ear, float x, float gain) {
+    static const unsigned lengths[2][2]={{887,1699},{1009,1879}};
+    float direct=x;
+    for (int j=0;j<2;j++) {
+        unsigned *pos=&room->diffuser_pos[ear][j];
+        float *tap=&room->diffuse[ear][j][*pos];
+        float y=*tap-gain*x;
+        *tap=x+gain*y;
+        if (fabsf(*tap)<1e-18f) *tap=0;
+        if (++*pos==lengths[ear][j]) *pos=0;
+        x=y;
+    }
+    return .60f*direct+.58f*x;
+}
+
 static inline RoomReturn room_tick(Room *room, float in_l, float in_r) {
     RoomReturn out={0};
     float mix=(float)room->fade/ROOM_BLEND;
     const ReflectionSet *a=&room->from, *b=&room->to;
     /* Roll off rumble before feeding the steel corridor. Preserve direct
      * transients, and never feed binaural ear coloration back into the room. */
-    room->hp[0]+=.012f*(in_l-room->hp[0]);
-    room->hp[1]+=.012f*(in_r-room->hp[1]);
+    room->hp[0]+=.0032f*(in_l-room->hp[0]);
+    room->hp[1]+=.0032f*(in_r-room->hp[1]);
     in_l-=room->hp[0]; in_r-=room->hp[1];
-    room->low[0]+=.71f*(in_l-room->low[0]);
-    room->low[1]+=.71f*(in_r-room->low[1]);
+    /* A gentle 22 Hz DC block followed by a ~4 kHz low pass. */
+    room->low[0]+=.425f*(in_l-room->low[0]);
+    room->low[1]+=.425f*(in_r-room->low[1]);
     /* Crossfeed keeps opposite-polarity and off-centre sends audible. */
     unsigned head=room->cursor&(ROOM_HISTORY-1);
-    room->history[0][head]=.70f*room->low[0]+.30f*room->low[1];
-    room->history[1][head]=.30f*room->low[0]+.70f*room->low[1];
+    room->history[0][head]=.88f*room->low[0]+.12f*room->low[1];
+    room->history[1][head]=.12f*room->low[0]+.88f*room->low[1];
     first_returns(room,b,&out.first_l,&out.first_r);
     if (room->fade) {
         float l=0,r=0;
@@ -185,6 +213,9 @@ static inline RoomReturn room_tick(Room *room, float in_l, float in_r) {
         --room->fade;
     }
     ++room->cursor;
+    float diffusion=b->diffusion+mix*(a->diffusion-b->diffusion);
+    out.first_l=diffuse_early(room,0,out.first_l,diffusion);
+    out.first_r=diffuse_early(room,1,out.first_r,diffusion);
 
     /* Eight unequal paths with a normalized Hadamard matrix. Per-line
      * gains yield the same decay time despite different loop lengths. */
@@ -202,9 +233,12 @@ static inline RoomReturn room_tick(Room *room, float in_l, float in_r) {
                 float v=x[j],w=x[j+width];
                 x[j]=v+w; x[j+width]=v-w;
             }
+    /* Each row after the butterflies contains all eight delayed
+     * signals. Pick two orthogonal rows for a diffuse stereo return. */
     out.tail_l=x[3]*.35355339f;
     out.tail_r=x[6]*.35355339f;
-    float l=.48f*in_l+.29f*out.first_l, r=.48f*in_r+.29f*out.first_r;
+    float l=.23f*room->low[0]+.21f*out.first_l;
+    float r=.23f*room->low[1]+.21f*out.first_r;
     float send[TAIL_LINES]={l,r,-r,l,-l,r,l,-r};
     for (int i=0;i<TAIL_LINES;i++) {
         float gain=b->feedback[i]+mix*(a->feedback[i]-b->feedback[i]);
@@ -226,18 +260,19 @@ static inline float room_gain(int16_t vol) {
  * from the brighter sound diffracting around a corner. Smooth all mix
  * controls, including pan, across successive geometry samples. */
 typedef struct {
-    float door, bend, pan_l, pan_r, redirect;
+    float door, bend, pan_l, pan_r, redirect, distance;
 } Transmission;
 
 typedef struct {
     Transmission now, target;
-    float low, mid;
+    float low, mid, air;
     bool started;
 } Propagation;
 
-static inline void propagation_target(Propagation *s, float door, float bend, float pan, float steer) {
+static inline void propagation_target(Propagation *s, float door, float bend, float pan, float steer, float range) {
     pan=fminf(1,fmaxf(-1,pan));
-    s->target=(Transmission){door,bend,sqrtf(1-.90f*pan),sqrtf(1+.90f*pan),steer};
+    s->target=(Transmission){door,bend,sqrtf(1-.90f*pan),sqrtf(1+.90f*pan),steer,
+        fminf(1.f,fmaxf(0.f,(range-64.f)/960.f))};
     if (!s->started) {
         s->now=s->target;
         s->started=true;
@@ -250,6 +285,8 @@ static inline float propagate(Propagation *s, float x, float *l, float *r, float
     p->door+=rate*(s->target.door-p->door);
     p->bend+=rate*(s->target.bend-p->bend);
     p->redirect+=rate*(s->target.redirect-p->redirect);
+    p->distance+=rate*(s->target.distance-p->distance);
+    if (!s->target.distance && p->distance<.0001f) p->distance=0;
     p->pan_l+=rate*(s->target.pan_l-p->pan_l);
     p->pan_r+=rate*(s->target.pan_r-p->pan_r);
     if (!s->target.door && p->door<.0001f) p->door=0;
@@ -261,20 +298,26 @@ static inline float propagate(Propagation *s, float x, float *l, float *r, float
         *r+=p->redirect*(copysignf(amp*p->pan_r,*r)-*r);
     }
     /* At 44.1 kHz these poles are near 740 Hz and 2.8 kHz. Keep the
-     * filters warm on clear paths. A direct sightline is bit-transparent. */
+     * filters warm on clear paths. Close unobstructed sounds pass unchanged. */
     s->low+=.10f*(x-s->low);
     s->mid+=.33f*(x-s->mid);
     if (fabsf(s->low)<1e-18f) s->low=0;
     if (fabsf(s->mid)<1e-18f) s->mid=0;
-    if (!p->door && !p->bend) { *send=x; return x; }
+    /* The guest already attenuates gain with distance. Apply only
+     * additional air absorption and a relative rise in diffuse energy. */
+    s->air+=.42f*(x-s->air);
+    if (fabsf(s->air)<1e-18f) s->air=0;
+    float air=x+.68f*p->distance*(s->air-x);
+    float room=1.f+.29f*p->distance;
+    if (!p->door && !p->bend) { *send=x*room; return air; }
     float low=s->low, mid=s->mid-low, high=x-s->mid;
     float direct=1-.56f*p->door;
     float corner=1-.54f*p->bend;
     float y=low+mid*(1-.82f*p->door)*(1-.56f*p->bend)
                +high*(1-.96f*p->door)*(1-p->bend);
     /* Preserve some diffuse energy without a bright unfiltered leak. */
-    *send=y*(1-.43f*p->door)*(1-.30f*p->bend);
-    return y*direct*corner;
+    *send=y*room*(1-.25f*p->door)*(1-.18f*p->bend);
+    return (y+(air-x)*(1-.96f*p->door)*(1-p->bend))*direct*corner;
 }
 
 static inline int16_t finish_sample(float x) {
