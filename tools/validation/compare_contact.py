@@ -35,13 +35,31 @@ def events(path, section):
     if section == 9:
         # Measure the second warrior before contact. Record the actual
         # nearest observation so that a multi-tick step stays visible.
-        path6 = [r for r in records(lines, "actor") if r[0] in tick and r[1:3] == (6, 21)]
+        actors = [r for r in records(lines, "actor") if r[0] in tick]
+        path6 = [r for r in actors if r[1:3] == (6, 21)]
         if not path6:
             raise ValueError(f"No second warrior in {path}")
         for when in (975, 1032, 1050, 1085, 1118):
             row = min(path6, key=lambda r: abs(tick[r[0]]-when))
             for axis, pos in zip(("x", "z"), (row[4], row[6])):
                 result.append((tick[row[0]], 6, axis, round(pos / 4096, 2)))
+        # A repeated swipe can restart without any action-byte change.
+        for prev, row in zip(path6, path6[1:]):
+            if 1170 <= tick[row[0]] <= 1300 and row[15] == 352 and prev[15] != 352:
+                result.append((tick[row[0]], 6, "pose", row[15]))
+
+        # The placed runner in this room is independent of the hatch
+        # on 8.4. Measure the first rise from its 78-unit floor.
+        runner = [r for r in actors if r[1:3] == (8, 19) and 950 <= tick[r[0]] <= 1300]
+        if runner:
+            turn = min(runner, key=lambda r: abs(tick[r[0]]-999))
+            result.append((tick[turn[0]], 8, "yaw", turn[20]))
+            for prev, row in zip(runner, runner[1:]):
+                if prev[5] <= 79*4096 < row[5]:
+                    result.append((tick[row[0]], 8, "rise_y", round(row[5] / 4096, 2)))
+                    break
+            else:
+                result.append((tick[runner[-1][0]], 8, "no_rise", 0))
     losses = [(b[5], "player", "loss", a[9]-b[9]) for a, b in zip(game, game[1:])
               if b[5] >= 1000 and a[9] > b[9]]
     if not result or not losses:
