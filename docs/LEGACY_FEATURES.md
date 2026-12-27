@@ -52,9 +52,10 @@ is synthesized locally, with no external sample or music.
 
 The 2048² lamp shadow uses opaque and cutout geometry submitted to the
 renderer. Alpha-blended particles, HUD sprites and the weapon do not
-cast world shadows. The lamp is the only shadow-map source. Other lights
-retain the game's vertex illumination with per-pixel detail and highlights.
-The shader estimates material response from color and luminance. It cannot
+cast world shadows. The lamp is the only shadow-map source. Native point and line lights retain the game's vertex illumination.
+The USA renderer reads the game's visibility masks for local highlights.
+The shader uses a matte base, untinted reflections and reduced bump at
+texture edges. It cannot
 recover missing geometry or provide light transport through glass.
 
 ## Command line
@@ -68,4 +69,5 @@ recover missing geometry or provide light transport through glass.
 - `--force-flashlight` tests rendering at full brightness and bypasses the
   battery and switch for the beam. Leave it off during normal play.
 
-See the [Windows measurements and reproducible checks](research/2026-12-27-lighting.md).
+See the [initial integration checks](research/2026-12-27-lighting.md)
+and [native lighting measurements](research/2026-12-27-relight.md).

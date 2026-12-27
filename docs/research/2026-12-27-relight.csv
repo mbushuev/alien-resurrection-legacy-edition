@@ -1,0 +1,3 @@
+label,count,flips,fps,work_median_us,work_p95_us,work_peak_us,over_budget,interval_p95_us,interval_peak_us,gaps_over_25ms,passes,draws,min_audio_frames,dropped_samples,short_queue_intervals,peak_frame,peak_guest_us,peak_events_us,peak_cpu_us,peak_present_us
+relight78,940,939,59.826,5468,7201,10478,0,17113,18232,0,1916,855311,2311,0,0,2833,4789,13,0,287
+relight79,940,939,59.828,4231,6384,11812,0,17157,17992,0,2004,314870,2242,0,0,2670,6070,19,15625,424
