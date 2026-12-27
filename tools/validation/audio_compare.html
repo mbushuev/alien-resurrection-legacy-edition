@@ -40,7 +40,8 @@ label{cursor:pointer}
 <label><input type="checkbox" id="loop" checked> Повторять</label></div>
 <audio id="sound" controls loop preload="auto"></audio>
 <div id="versions"></div>
-<small>На кнопках указано отношение отражённого звука к прямому. Чем ближе значение к нулю, тем сильнее слышно помещение.</small>
+<small>На кнопках указано отношение отражённого звука к прямому. Измерения ниже показывают, насколько громко звучит разница между каналами относительно их суммы во всей записи.</small>
+<small id="bands"></small>
 </section>
 <footer><span id="level" aria-live="polite"></span><a id="open" href="#">Открыть WAV</a><a href="audio.csv">Все замеры</a></footer>
 </main>
@@ -60,6 +61,8 @@ function select(key, reset) {
   const file = prefix + key + '.wav';
   byId('open').href = file;
   byId('level').textContent = 'Громкость RMS ' + db(data[prefix+key][1]) + ' дБFS';
+  const [, ,mid,high] = data[prefix+key];
+  byId('bands').textContent = 'Стерео · 2–6 кГц  ' + db(mid) + ' дБ     /     6–16 кГц  ' + db(high) + ' дБ';
   for (const [k,label] of entries) {
     const button = byId(k);
     button.setAttribute('aria-pressed',String(k === key));

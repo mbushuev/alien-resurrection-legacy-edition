@@ -9,10 +9,12 @@ Open **Settings → Audio** in the launcher or **F2 → Settings → Audio**. Th
 | Mode | Output |
 | --- | --- |
 | Classic PS1 | Original voice interpolation, fixed-point mix and PS1 effect return |
-| Enhanced | Four-tap Gaussian interpolation, floating-point 24-voice mix, directional reflections, a diffuse stereo tail and soft limiting |
+| Enhanced | Four-tap Gaussian interpolation, floating-point 24-voice mix, the game’s room program with directional reflections and soft limiting |
 | 3D Binaural (HRTF) | Enhanced plus directional cues for headphones, based on the camera and current game emitters |
 
-Both Reborn modes sample the static collision geometry around the listener. Six early returns follow the distances to the walls, floor and ceiling. Their positions change as you turn. Two allpass filters spread the first reflections on each side. The longer, darker return uses an eight-line feedback network at 44.1 kHz. The game's wall, IIR and first allpass coefficients shape decay, damping and diffusion. The game controls volume, activity and effect sends. At greater distances the direct signal loses some high frequencies and the relative room contribution grows. Room sends use the signal after obstruction and before the headphone filters.
+Both Reborn modes run the original 32-register reverb program on a separate floating-point delay buffer. Its delays, cross-channel reflections, comb filters and allpasses follow the game's live settings. A four-point cubic filter converts the 22.05 kHz return to 44.1 kHz. A small correction restores high-frequency stereo difference in the reflections. It cancels when summed to mono.
+
+Six directional returns follow the distances to the walls, floor and ceiling. Two allpass filters spread them on each side. A quieter eight-line network extends the decay. These additions follow camera movement and room size. The game controls activity, volume and effect sends. At greater distances the direct signal loses some high frequencies and the relative room contribution grows. Both room effects receive the game sends after obstruction and before headphone filtering.
 
 Both modes track sliding door travel and routes between connected rooms. Behind a closed panel, high frequencies fall off more than low frequencies. When a wall interrupts a direct path, the sound can arrive from a connecting passage or around a nearby corner. The static hull and live door openings approximate the environment. Other moving props and individual surface materials are outside this model.
 
@@ -20,7 +22,7 @@ The same processing covers every verified world emitter, including enemies, weap
 
 For 3D Binaural, select stereo headphones and disable additional virtual surround processing. The renderer interpolates ear filters and delays from 368 [MIT KEMAR measurements](https://sound.media.mit.edu/resources/KEMAR.html) by Bill Gardner and Keith Martin. Copyright 1994 MIT Media Laboratory. Elevation is clamped below −40°. Perceived height and front/back separation vary with the listener. Player-owned footsteps and channels without a verified world position keep their game stereo balance.
 
-Effects are processed at the 44.1 kHz SPU clock. Game state, speech interrupts and voice lifetime remain on the PS1 path. Changing modes or loading a state clears host filter tails.
+Effects are processed at the 44.1 kHz SPU clock. Game state, speech interrupts and voice lifetime remain on the PS1 path. Changing modes or loading a state seeds the main room effect from the emulated delay memory and resets the added filters.
 
 The configuration key is `audio_mode` under `[legacy]`. Values 0, 1 and 2 follow the table order. For diagnostic runs use `--profile reborn --audio-mode 2 --trace-spatial`.
 

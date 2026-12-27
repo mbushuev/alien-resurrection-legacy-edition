@@ -23,38 +23,51 @@ def rows(folder, key):
         return [s[len(tag):].split() for s in stream if s.startswith(tag)]
 
 
-def measure(folder, end, clip):
+def measure(folder, end, clip, start=2300, last=3010):
     av = rows(folder, "av")
     clock = {int(r[0]): int(r[2]) for r in av}
     audio = folder/"audio.wav"
     with wave.open(str(audio)) as w:
-        if w.getparams()[:4] != (2, 2, 44100, clock[3010]) or any(int(r[4]) for r in av):
+        if w.getparams()[:4] != (2, 2, 44100, clock[last]) or any(int(r[4]) for r in av):
             raise ValueError(f"{folder} audio clock, format or dropped samples")
         data = np.frombuffer(w.readframes(w.getnframes()), dtype="<i2").reshape(-1, 2)
     if clip:
         with wave.open(str(clip), "wb") as w:
             w.setparams((2, 2, 44100, 0, "NONE", "not compressed"))
-            w.writeframes(data[clock[2299]:clock[end-1]].tobytes())
-    pcm = data[clock[2299]:clock[end-1]].astype(float)
+            w.writeframes(data[clock[start-1]:clock[end-1]].tobytes())
+    pcm = data[clock[start-1]:clock[end-1]].astype(float)
     # Summed energy in both channels, 4096-sample Hann windows, 50% overlap.
     n = 4096
     windows = np.lib.stride_tricks.sliding_window_view(pcm, n, axis=0)[::n//2]
-    spec = (abs(np.fft.rfft(windows*np.hanning(n), axis=2))**2).mean((0, 1))
+    spectrum = np.fft.rfft(windows*np.hanning(n), axis=2)
+    spec = (abs(spectrum)**2).mean((0, 1))
     hz = np.fft.rfftfreq(n, 1/44100)
 
     def band(lo, hi):
         return 10*math.log10(spec[(hz >= lo) & (hz < hi)].sum()/spec.sum())
 
+    def side_mid(lo, hi):
+        # Integrate stereo difference/sum power over the whole scene.
+        # Full mix here, including binaural direction cues in mode 2.
+        keep = (hz >= lo) & (hz < hi)
+        left, right = spectrum[:, 0, keep], spectrum[:, 1, keep]
+        side = (abs(left - right)**2).sum()
+        mid = (abs(left + right)**2).sum()
+        if not (side > 0 and mid > 0):
+            raise ValueError(f"{folder} degenerate stereo spectrum")
+        return round(10*math.log10(side/mid), 3)
+
     # Pre-master mix, 100 ms RMS measurements. Do not equate late energy
     # with total room return, as the first and late fields can correlate.
     levels = np.array([list(map(float, r[-4:])) for r in rows(folder, "space")
-                       if 2300 <= int(r[0]) < end])
+                       if start <= int(r[0]) < end])
     dry, early, late, wet = (levels*levels).sum(0)
     metrics = [10*math.log10(wet/dry), 10*math.log10(late/dry),
                20*math.log10(np.sqrt(np.mean(pcm**2))/32768),
                band(25, 250), band(4000, 16000), np.corrcoef(pcm.T)[0, 1]]
     return [*(round(x, 3) for x in metrics), int(abs(data.astype(int)).max()),
-            len(pcm), hashlib.sha256(audio.read_bytes()).hexdigest()]
+            len(pcm), side_mid(2000, 6000), side_mid(6000, 16000),
+            hashlib.sha256(audio.read_bytes()).hexdigest()]
 
 
 def compare(before, after, out):
@@ -63,7 +76,8 @@ def compare(before, after, out):
     with (out/"audio.csv").open("x", newline="") as stream:
         writer = csv.writer(stream)
         writer.writerow(["scene", "version", "mode", "wet_dry_db", "late_dry_db", "rms_dbfs",
-                         "low_share_db", "high_share_db", "lr_corr", "peak", "frames", "wav_sha256"])
+                         "low_share_db", "high_share_db", "lr_corr", "peak", "frames",
+                         "side_mid_2_6_khz_db", "side_mid_6_16_khz_db", "wav_sha256"])
         for scene, (_, end) in SCENES.items():
             classic = None
             for mode in range(3):
@@ -77,14 +91,19 @@ def compare(before, after, out):
                     line = measure(folder, end, out/name if mode or label == "old" else None)
                     writer.writerow([scene, label, mode, *line])
                     if mode or label == "old":
-                        metrics[Path(name).stem] = [line[0], line[2]]
+                        metrics[Path(name).stem] = [line[0], line[2], *line[8:10]]
                     if not mode:
                         if classic and line[-1] != classic:
                             raise ValueError(f"{scene} Classic WAV changed")
                         classic = line[-1]
                     elif line[6] >= 32767:
                         raise ValueError(f"{name} clipping")
-                    print(scene, label, mode, *line[:5])
+                    print(scene, label, mode, *line[:5], "side/mid", *line[8:10])
+                    if label == "new":
+                        if mode == 0:
+                            reference = line[8:10]
+                        elif any(x < ref - 0.5 for x, ref in zip(line[8:10], reference)):
+                            raise ValueError(f"{name} lost stereo width vs Classic {reference}")
     template = Path(__file__).with_name("audio_compare.html").read_text(encoding="utf-8")
     (out/"compare.html").write_text(
         template.replace("__MEASUREMENTS__", json.dumps(metrics)), encoding="utf-8")

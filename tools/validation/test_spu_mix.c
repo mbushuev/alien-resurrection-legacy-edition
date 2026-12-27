@@ -1,5 +1,6 @@
 /* cc -O2 tools/validation/test_spu_mix.c -lm -o test_spu_mix */
 #include "../../src/hw/spu_mix.h"
+#include "../../src/hw/spu_reverb.h"
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -166,7 +167,62 @@ static void test_distance(void) {
     CHECK(wet>dry*2 && wet<dry*10);
 }
 
+/* Test the float copy of the guest program separately from the geometry
+ * return. Every address below is in 4-sample steps at the half-rate clock. */
+static void test_reverb_program(void) {
+    uint16_t regs[32]={0};
+    float buf[264]={0};
+    ReverbLine line={buf,8,256,263,regs};
+    ReverbOutput out={0};
+    buf[7]=19.f;
+    regs[vLIN]=regs[vRIN]=16384;
+    regs[vIIR]=16384;
+    regs[vWALL]=(uint16_t)-16384;
+    regs[mLSAME]=1; regs[mRSAME]=2;
+    regs[mLDIFF]=3; regs[mRDIFF]=4;
+    regs[dLSAME]=5; regs[dRSAME]=6;
+    regs[dLDIFF]=7; regs[dRDIFF]=8;
+    regs[mLCOMB1]=1; regs[mRCOMB1]=2;
+    regs[mLCOMB2]=3; regs[mRCOMB2]=4;
+    regs[mLCOMB3]=9; regs[mRCOMB3]=10;
+    regs[mLCOMB4]=11; regs[mRCOMB4]=12;
+    regs[vCOMB1]=regs[vCOMB2]=regs[vCOMB3]=regs[vCOMB4]=8192;
+    regs[mLAPF1]=20; regs[mRAPF1]=21;
+    regs[mLAPF2]=24; regs[mRAPF2]=25;
+    regs[dAPF1]=regs[dAPF2]=1;
+    regs[vAPF1]=regs[vAPF2]=16384;
+    CHECK(reverb_index(&line,mLSAME,0)==11);
+    CHECK(reverb_index(&line,mRDIFF,-16)==263);
+    line.cursor=8;
+    CHECK(reverb_index(&line,mLSAME,-5)==263);
+    buf[8+7*4]=8.f;
+    buf[8+8*4]=16.f;
+    buf[8+9*4]=1.f;
+    buf[8+11*4]=2.f;
+    buf[8+19*4]=1.f;
+    buf[8+23*4]=2.f;
+    reverb_float(&line,&out,8.f,4.f);
+    CHECK(buf[7]==19.f && buf[12]==2.f && buf[16]==1.f);
+    CHECK(buf[20]==-2.f && buf[24]==-1.f);
+    /* Both right allpasses read the left tap written in this tick. */
+    CHECK(out.history[0][3]==2.0625f && out.history[1][3]==.1875f);
+    reverb_float(&line,&out,160000.5f,-160000.5f);
+    CHECK(buf[12]==40000.125f && buf[16]==-40000.125f);
+    float h[]={-1,0,1,2};
+    CHECK(reverb_interpolate(h,0)==0 && reverb_interpolate(h,1)==.5f);
+    float flat[]={4,4,4,4};
+    CHECK(reverb_interpolate(flat,1)==4);
+    float left=6.f, right=2.f;
+    reverb_stereo(&out,&left,&right);
+    CHECK(left==6.5f && right==1.5f && left+right==8.f);
+    left=6.f; right=2.f;
+    reverb_stereo(&out,&left,&right);
+    CHECK(left==6.f && right==2.f);
+    puts("Float room taps, polarity, crossfeed, headroom and interpolation OK");
+}
+
 int main(void) {
+    test_reverb_program();
     CHECK(cubic_sample(-1,0,1,2,.25f)==.25f);
     CHECK(cubic_sample(-4,7,9,17,0)==7 && cubic_sample(-4,7,9,17,1)==9);
     int last=0;

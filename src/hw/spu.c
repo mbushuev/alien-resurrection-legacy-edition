@@ -12,6 +12,7 @@
 #include "automap.h"
 #include "sound_path.h"
 #include "spu_mix.h"
+#include "spu_reverb.h"
 
 #define SPU_RAM_SIZE 0x80000
 #define CYCLES_PER_SAMPLE 768
@@ -20,6 +21,9 @@
 void platform_audio_push(int16_t *stereo, int frames);
 
 static uint8_t g_sram[SPU_RAM_SIZE];
+/* Same delay addresses as the guest. Only the active reverb range is used.
+ * Keep filtered sends out of guest RAM and out of save states. */
+static float room_ram[SPU_RAM_SIZE/2];
 
 typedef enum { ADSR_OFF, ADSR_ATTACK, ADSR_DECAY, ADSR_SUSTAIN, ADSR_RELEASE } AdsrPhase;
 
@@ -54,7 +58,8 @@ static struct {
     SoundPath path[24];
     unsigned refresh, clock, probed, new_keys;
     bool scene_set, mapped;
-    bool reverb;
+    bool reverb, room_seeded;
+    ReverbOutput output;
 } fx;
 
 void spu_set_mix(int mode, bool trace) {
@@ -449,13 +454,6 @@ static int32_t apply_vol(int32_t s, uint16_t vol) {
 /* reverb ------------------------------------------------------------- */
 
 #define RV(n) ((int16_t)S.rev[n])
-enum {
-    dAPF1, dAPF2, vIIR, vCOMB1, vCOMB2, vCOMB3, vCOMB4, vWALL, vAPF1, vAPF2,
-    mLSAME, mRSAME, mLCOMB1, mRCOMB1, mLCOMB2, mRCOMB2, dLSAME, dRSAME,
-    mLDIFF, mRDIFF, mLCOMB3, mRCOMB3, mLCOMB4, mRCOMB4, dLDIFF, dRDIFF,
-    mLAPF1, mRAPF1, mLAPF2, mRAPF2, vLIN, vRIN
-};
-
 static uint32_t rv_addr(int32_t off) {
     uint32_t base = (uint32_t)S.rev_base * 8;
     uint32_t size = SPU_RAM_SIZE - base;
@@ -600,7 +598,22 @@ void spu_generate(int16_t *out, int frames) {
         cdrom_audio_pull(cdbuf, n);
         if (mix_mode && fx.refresh == 0)
             locate_voices((unsigned)(S.last_time/PSX_NTSC_FRAME_CYCLES),S.eon);
-        if (mix_mode && (S.ctrl&0x80)) update_room();
+        if (mix_mode && (S.ctrl&0x80)) {
+            /* Preserve a ringing room across load and live mode switches,
+             * including a first sample on the held half of the SPU clock. */
+            if (!fx.room_seeded) {
+                uint32_t base=(uint32_t)S.rev_base*8;
+                for (uint32_t a=base;a<SPU_RAM_SIZE;a+=2)
+                    room_ram[a/2]=(int16_t)(g_sram[a] | (g_sram[a+1]<<8));
+                for (int i=0;i<4;i++) {
+                    fx.output.history[0][i]=S.rev_out_l;
+                    fx.output.history[1][i]=S.rev_out_r;
+                }
+                fx.output.previous_side=.5f*(S.rev_out_l-S.rev_out_r);
+                fx.room_seeded=true;
+            }
+            update_room();
+        }
         fx.clock+=n;
         fx.refresh = (fx.refresh+1)&7;
         for (int k = 0; k < n; k++) {
@@ -661,14 +674,27 @@ void spu_generate(int16_t *out, int frames) {
             }
             /* reverb runs at 22.05 kHz */
             S.rev_phase = !S.rev_phase;
-            if (S.rev_phase)
+            if (S.rev_phase) {
+                if (mix_mode && (S.ctrl&0x80)) {
+                    unsigned base=(unsigned)S.rev_base*4;
+                    ReverbLine line={room_ram,base,SPU_RAM_SIZE/2-base,S.rev_cur/2,S.rev};
+                    reverb_float(&line,&fx.output,send_l,send_r);
+                }
                 reverb_tick(clamp16(rl), clamp16(rr));
+            }
             if (mix_mode) {
                 if (S.ctrl&0x80) {
                     RoomReturn wet=room_tick(&fx.room,send_l,send_r);
                     float gl=room_gain((int16_t)S.rev_l),gr=room_gain((int16_t)S.rev_r);
-                    float el=wet.first_l*gl,er=wet.first_r*gr;
-                    float ll=wet.tail_l*gl,lr=wet.tail_r*gr;
+                    /* The game supplies the main room sound for every EON
+                     * voice and enabled CD send. Keep geometric arrivals
+                     * and a quieter diffuse extension behind that return. */
+                    float el=.64f*wet.first_l*gl,er=.64f*wet.first_r*gr;
+                    float rl_fx=reverb_interpolate(fx.output.history[0],!S.rev_phase);
+                    float rr_fx=reverb_interpolate(fx.output.history[1],!S.rev_phase);
+                    reverb_stereo(&fx.output,&rl_fx,&rr_fx);
+                    float ll=rl_fx*((int16_t)S.rev_l/32768.f)+.30f*wet.tail_l*gl;
+                    float lr=rr_fx*((int16_t)S.rev_r/32768.f)+.30f*wet.tail_r*gr;
                     if (trace_spatial) trace_levels(left,right,el,er,ll,lr);
                     left+=el+ll;
                     right+=er+lr;
@@ -676,6 +702,7 @@ void spu_generate(int16_t *out, int frames) {
                 } else if (fx.reverb) {
                     memset(&fx.room,0,sizeof fx.room);
                     fx.reverb=false;
+                    fx.room_seeded=false;
                 }
                 if ((S.ctrl&0xc000)!=0xc000) left=right=0;
                 out[(f0+k)*2]=finish_sample(left*gain(S.main_l));
@@ -796,6 +823,10 @@ static void sram_write16(uint32_t a, uint16_t v) {
     spu_irq_check(a, 2);
     g_sram[a] = (uint8_t)v;
     g_sram[a + 1] = (uint8_t)(v >> 8);
+    /* Mirror guest delay clears and uploads, including DMA. */
+    if (fx.room_seeded && a >= (uint32_t)S.rev_base*8) {
+        room_ram[a/2] = (int16_t)v;
+    }
 }
 
 void spu_write16(uint32_t addr, uint32_t val) {
@@ -835,6 +866,7 @@ void spu_write16(uint32_t addr, uint32_t val) {
     case 0x19A: S.eon = (S.eon & 0xFFFF) | ((uint32_t)v << 16); break;
     case 0x19C: case 0x19E: break; /* ENDX read-only */
     case 0x1A2:
+        fx.room_seeded = false;
         S.rev_base = v;
         S.rev_cur = (uint32_t)v * 8;
         break;
