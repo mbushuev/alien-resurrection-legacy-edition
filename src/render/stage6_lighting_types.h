@@ -16,6 +16,8 @@ extern "C" {
 #endif
 
 #define STAGE6_MAX_LIGHTS 64u
+#define STAGE6_MAX_CELLS 4096u
+#define STAGE6_LIGHT_SEGMENT (1u << 3)
 
 /* Stage6GpuLight flags */
 #define STAGE6_LIGHT_ACTIVE      (1u << 0)
@@ -29,26 +31,27 @@ extern "C" {
 #define STAGE6_F_ENABLE_FOG      (1u << 3)
 #define STAGE6_F_DITHER_PS1      (1u << 4)
 
-/* Vertex Uniform Buffer (set = 1, binding = 0) — 144 bytes, std140 */
+/* Vertex Uniform Buffer (set = 1, binding = 0) — 192 bytes, std140 */
 typedef struct Stage6VertUniform {
     float view_proj[16];       /* +0x00: camera/eye View*Proj (used in VR stereo or 3D pass) */
     float light_view_proj[16]; /* +0x40: flashlight shadow-map View*Proj (Reverse-Z) */
     float vram_size[2];        /* +0x80: native VRAM size (1024, 512) */
     uint32_t use_view_proj;    /* +0x88: 0 = PGXP VRAM projection, 1 = full 3D/VR view_proj */
     float normal_bias;         /* +0x8C: view-space normal offset bias for shadow map */
+    float view_to_world[3][4];
 } Stage6VertUniform;
 
 /* Storage Buffer Light Entry (set = 2, binding = 3) — 64 bytes, std430 */
 typedef struct Stage6GpuLight {
     float pos[3];          /* +0x00: camera-space position (GTE units) */
-    float radius;          /* +0x0C: effective attenuation radius (PS1 units) */
+    float radius;          /* +0x0C: attenuation radius (GTE units) */
     float color[3];        /* +0x10: linear-ish RGB (0..1+) */
     float intensity;       /* +0x1C: brightness multiplier */
-    float dir[3];          /* +0x20: unit spotlight forward direction */
+    float dir[3];          /* +0x20: spot axis or unnormalized segment */
     float cos_inner;       /* +0x2C: spotlight inner cone cosine */
     float cos_outer;       /* +0x30: spotlight outer cone cosine */
     uint32_t flags;        /* +0x34: STAGE6_LIGHT_* */
-    uint32_t pad0;         /* +0x38 */
+    uint32_t mask;         /* +0x38: bit in guest leaf light set */
     uint32_t pad1;         /* +0x3C */
 } Stage6GpuLight;
 
@@ -66,7 +69,7 @@ typedef struct Stage6FragUniform {
     uint32_t light_count;     /* +0x3C: active lights in SSBO (0..64) */
     uint32_t flags;           /* +0x40: STAGE6_F_* */
     uint32_t pass;            /* +0x44: PS1 semi-transparency pass (0/1/2) */
-    uint32_t pad0;            /* +0x48 */
+    uint32_t cell_count;      /* +0x48 */
     uint32_t pad1;            /* +0x4C */
 } Stage6FragUniform;
 

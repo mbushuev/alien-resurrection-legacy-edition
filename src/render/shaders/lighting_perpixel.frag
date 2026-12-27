@@ -8,6 +8,7 @@ layout(location = 2) flat in uvec4 v_info;
 layout(location = 3) in vec4 v_view_pos;
 layout(location = 4) in vec3 v_normal;
 layout(location = 5) in vec4 v_shadow_coord;
+layout(location = 6) in vec3 v_world_pos;
 
 layout(location = 0) out vec4 o_col;
 
@@ -24,12 +25,13 @@ struct GpuLight {
     float cos_inner;
     float cos_outer;
     uint flags;
-    uint pad0;
+    uint mask;
     uint pad1;
 };
 
 layout(std430, set = 2, binding = 3) readonly buffer LightBuffer {
-    GpuLight lights[];
+    GpuLight lights[64];
+    uvec2 cells[];
 } lb;
 
 layout(std140, set = 3, binding = 0) uniform Stage6FragUni {
@@ -45,7 +47,7 @@ layout(std140, set = 3, binding = 0) uniform Stage6FragUni {
     uint light_count;
     uint flags;
     uint pass;
-    uint pad0;
+    uint cell_count;
     uint pad1;
 } u;
 
@@ -53,7 +55,7 @@ layout(std140, set = 3, binding = 0) uniform Stage6FragUni {
 #include "world_texel.glsl"
 
 const uint LIGHT_ACTIVE      = 1u;
-const uint LIGHT_SPOT        = 2u;
+const uint LIGHT_SEGMENT     = 8u;
 const uint LIGHT_CAST_SHADOW = 4u;
 
 const uint F_ENABLE_LIGHTING = 1u;
@@ -63,6 +65,21 @@ const uint F_ENABLE_FOG      = 8u;
 const uint F_DITHER_PS1      = 16u;
 
 const float PI = 3.14159265;
+
+// The guest writes one light set per BSP leaf. Test only once per
+// fragment, after the first in-range room light. Cut planes are signed.
+uint room_light_set(vec3 p) {
+    uint index = 0u;
+    for (int step_index = 0; step_index < 48; ++step_index) {
+        if (index >= u.cell_count) break;
+        uvec2 cell = lb.cells[index];
+        uint axis = cell.x & 65535u;
+        if (axis == 3u) return cell.y;
+        float cut = float(int(cell.x) >> 16);
+        index = p[axis] < cut ? cell.y & 65535u : cell.y >> 16;
+    }
+    return 0u;
+}
 
 float jinc(float radius2) {
     float z = -2.4674011 * radius2;
@@ -153,8 +170,8 @@ vec3 eval_ggx_specular(vec3 N, vec3 V, vec3 L, float roughness, vec3 F0) {
         return vec3(0.0);
 
     vec3 H = (L + V) / max(length(L + V), 1e-5);
-    float ndoth = max(dot(N, H), 0.0);
-    float vdoth = max(dot(V, H), 0.0);
+    float ndoth = clamp(dot(N, H), 0.0, 1.0);
+    float vdoth = clamp(dot(V, H), 0.0, 1.0);
 
     float a = roughness * roughness;
     float a2 = a * a;
@@ -229,27 +246,33 @@ void main() {
         if (dot(Ng, V) < 0.0)
             Ng = -Ng;
 
-        // Material estimation from texture albedo (no plastic chrome on rusty matte walls!)
-        float luma = dot(albedo, vec3(0.299, 0.587, 0.114));
-        float max_c = max(albedo.r, max(albedo.g, albedo.b));
-        float min_c = min(albedo.r, min(albedo.g, albedo.b));
-        float chroma = max_c - min_c;
-        float warm_rust = clamp((albedo.r - albedo.b) * 2.2, 0.0, 1.0);
-        // Cool metallic steel / damp dark bulkheads -> clear satin metal (roughness ~0.45..0.56)
-        // Warm rust / matte grime / painted concrete -> matte (roughness ~0.76..0.88)
-        float metal_hint = clamp((1.0 - warm_rust * 0.85) * (1.0 - chroma * 1.2) * smoothstep(0.04, 0.38, luma), 0.0, 1.0);
-        float roughness = mix(0.80, 0.45, metal_hint);
-        vec3 F0 = mix(vec3(0.03), vec3(0.055) + 0.095 * albedo, metal_hint);
+        // These are color textures, not metallic maps. Default to coated
+        // diffuse surfaces. Only a modest variation in roughness is inferred
+        // from the palette. Nothing gets a tinted mirror response from gray.
+        const vec3 luma_weights = vec3(0.299, 0.587, 0.114);
+        float luma = dot(albedo, luma_weights);
+        float chroma = max(albedo.r, max(albedo.g, albedo.b)) -
+                       min(albedo.r, min(albedo.g, albedo.b));
+        float neutral = 1.0 - smoothstep(0.035, 0.22, chroma);
+        float middle = smoothstep(0.06, 0.30, luma) * (1.0 - smoothstep(0.65, 0.93, luma));
+        float finish = textured ? neutral * middle : 0.0;
+        bool weapon = (u.flags & F_ENABLE_FOG) == 0u;
+        float roughness = mix(0.78, weapon ? 0.53 : 0.56, finish);
+        vec3 F0 = vec3(mix(0.029, 0.042, finish));
 
-        // Subtle screen-space procedural micro-normal bump from texture luma
-        float bump_fade = 1.0 - smoothstep(1600.0, 6500.0, cam_dist);
-        float bump_str = (textured ? 0.24 : 0.0) * bump_fade;
-        vec3 N = perturb_micro_normal(Ng, pos, luma, bump_str);
+        // High-contrast texel edges (stencils, grilles) must not act as
+        // polished bevels. Gradually widen the lobe as detail gets smaller.
+        float edge = smoothstep(0.065, 0.33, fwidth(luma));
+        float distant = smoothstep(1250.0, 6000.0, cam_dist);
+        float bump = (textured ? 0.18 : 0.0) * (1.0 - distant) * (1.0 - 0.85 * edge);
+        vec3 N = perturb_micro_normal(Ng, pos, luma, bump);
+        roughness = min(0.90, roughness + 0.10 * edge + 0.075 * distant);
 
         vec3 lit_diff = max(baked, u.ambient_rgb);
         vec3 lit_spec = vec3(0.0);
-
-        float baked_luma = dot(baked, vec3(0.299, 0.587, 0.114));
+        float baked_luma = dot(baked, luma_weights);
+        uint cell_lights = 0u;
+        bool have_cell = false;
 
         uint nlights = min(u.light_count, 64u);
         for (uint i = 0u; i < nlights; ++i) {
@@ -258,78 +281,81 @@ void main() {
                 continue;
 
             vec3 to_light = L.pos - pos;
-            float dist = length(to_light);
-            if (dist >= L.radius || dist < 0.001)
-                continue;
-
-            vec3 ldir = to_light / dist;
-            float ndotl_g = max(dot(Ng, ldir), 0.0);
-            float ndotl_b = max(dot(N, ldir), 0.0);
-            // Smooth horizon guard prevents bump normal from illuminating backfacing walls
-            float ndotl = ndotl_b * smoothstep(0.0, 0.12, ndotl_g + 0.03);
-
-            bool is_fl = (L.flags & LIGHT_CAST_SHADOW) != 0u;
-
-            // Smooth physical inverse-square-like falloff with clean zero at L.radius
-            float norm_d = dist / L.radius;
-            float win = clamp(1.0 - norm_d * norm_d, 0.0, 1.0);
-            float atten = (win * win) / (1.0 + (is_fl ? 0.95 : 1.8) * norm_d * norm_d);
-
-            if ((L.flags & LIGHT_SPOT) != 0u) {
-                float spot_cos = dot(-ldir, normalize(L.dir));
-                float cone = smoothstep(L.cos_outer, L.cos_inner, spot_cos);
-                atten *= cone;
-                if (is_fl) {
-                    atten *= 0.40 + 0.60 * smoothstep(0.93, 1.0, spot_cos);
-                    if ((u.flags & F_ENABLE_FOG) == 0u)
-                        atten *= 0.42; // nearby viewmodel, outside the lamp housing
+            if ((L.flags & LIGHT_SEGMENT) != 0u) {
+                // Use the nearest point of a tube, including its end caps.
+                float t = clamp(-dot(to_light, L.dir) / max(dot(L.dir, L.dir), 1e-5), 0.0, 1.0);
+                to_light += L.dir * t;
+            }
+            float d2 = dot(to_light, to_light);
+            if (d2 >= L.radius * L.radius || d2 < 1e-6) continue;
+            bool beam = (L.flags & LIGHT_CAST_SHADOW) != 0u;
+            if (!beam && L.mask != 0u && u.cell_count != 0u) {
+                if (!have_cell) {
+                    cell_lights = room_light_set(v_world_pos);
+                    have_cell = true;
                 }
-                if (atten <= 0.0001)
-                    continue;
+                if ((cell_lights & L.mask) == 0u) continue;
             }
 
-            if (is_fl) {
-                float sh = ((u.flags & F_ENABLE_SHADOWS) != 0u && ndotl_g > 0.0)
-                    ? sample_flashlight_shadow(v_shadow_coord, ndotl_g) : 1.0;
-                float bounce = 0.016 * atten * (0.30 + 0.70 * ndotl_g);
-                vec3 direct = L.color * (L.intensity * atten * sh);
-                lit_diff += direct * ndotl + L.color * (L.intensity * bounce);
+            vec3 ldir = to_light * inversesqrt(d2);
+            float face_cos = clamp(dot(Ng, ldir), 0.0, 1.0);
+            if (face_cos <= 0.0) continue;
+            float horizon = smoothstep(0.0, 0.12, face_cos);
+            float ndotl = clamp(dot(N, ldir), 0.0, 1.0) * horizon;
+            float r2 = d2 / (L.radius * L.radius);
+            float window = 1.0 - r2;
+            float atten = window * window / (1.0 + (beam ? 1.85 : 2.4) * r2);
+            vec3 tint = L.color;
+            float reflectance = u.specular_strength * (beam ? 1.15 : 1.85);
 
-                if ((u.flags & F_ENABLE_SPECULAR) != 0u && sh > 0.01 && ndotl_g > 0.0) {
-                    vec3 spec = eval_ggx_specular(N, V, ldir, roughness, F0);
-                    lit_spec += direct * spec * u.specular_strength;
-                }
+            if (beam) {
+                // Broad reflector spill with a soft, slightly warmer core.
+                // Keep the entire footprint inside the shadow projection.
+                float cosine = dot(-ldir, L.dir);
+                if (cosine <= L.cos_outer) continue;
+                float spill = smoothstep(L.cos_outer, L.cos_inner, cosine);
+                float core = smoothstep(0.915, 0.999, cosine);
+                atten *= spill * (0.34 + 0.66 * core);
+                tint *= mix(vec3(0.965, 0.985, 1.0), vec3(1.075, 1.015, 0.98), core);
+                if (weapon) atten *= 0.32;
+                float visibility = ((u.flags & F_ENABLE_SHADOWS) != 0u)
+                    ? sample_flashlight_shadow(v_shadow_coord, face_cos) : 1.0;
+                // Small diffuse fill only where the original room is lit.
+                // Never reflect the direct beam through a shadow.
+                lit_diff += tint * (0.012 * L.intensity * atten * min(baked_luma, 1.0) * ndotl);
+                atten *= visibility;
+                lit_diff += tint * (L.intensity * atten * ndotl) * (vec3(1.0) - F0);
             } else {
-                // Original vertex lighting approximates room visibility.
-                // Keep diffuse contribution small to avoid lighting it twice.
-                float l_sum = max(L.color.r + L.color.g + L.color.b, 0.20);
-                float color_match = dot(baked, L.color) / l_sum;
-                float room_occ = smoothstep(0.02, 0.22, max(baked_luma * 0.85, color_match));
-                if (room_occ <= 0.001)
-                    continue;
+                // The native wall already includes its diffuse light. Bound
+                // the supplemental per-pixel detail by the local illumination.
+                float support = dot(baked, tint) / max(dot(tint, vec3(1.0)), 0.001);
+                atten *= smoothstep(0.008, 0.18, support);
+                vec3 direct = tint * (L.intensity * atten);
+                lit_diff += min(direct * (0.16 * ndotl), baked * 0.18);
+                if ((L.flags & LIGHT_SEGMENT) != 0u) reflectance *= 0.78;
+            }
 
-                vec3 contrib = L.color * (L.intensity * atten * room_occ);
-                // Subtle per-pixel micro-bump contrast (native baked already carries main diffuse)
-                lit_diff += contrib * (ndotl * 0.22);
-
-                if ((u.flags & F_ENABLE_SPECULAR) != 0u && ndotl_g > 0.0) {
-                    vec3 spec = eval_ggx_specular(N, V, ldir, roughness, F0);
-                    // Clear, natural reflections from blinking corridor lamps / emergency beacons / muzzle flashes
-                    lit_spec += contrib * spec * (u.specular_strength * 1.45);
-                }
+            if ((u.flags & F_ENABLE_SPECULAR) != 0u && atten > 0.0) {
+                vec3 response = eval_ggx_specular(N, V, ldir, roughness, F0);
+                lit_spec += tint * response * (reflectance * L.intensity * atten * horizon);
             }
         }
 
-        // Subtle grazing ambient Fresnel sheen on damp industrial surfaces lit by room lights
-        if ((u.flags & F_ENABLE_SPECULAR) != 0u && baked_luma > 0.06) {
-            float fresnel_graz = pow(1.0 - clamp(dot(N, V), 0.0, 1.0), 4.5);
-            lit_spec += baked * F0 * (fresnel_graz * (1.0 - roughness) * u.specular_strength * 0.40);
-        }
-
-        vec3 combined = albedo * lit_diff + lit_spec;
-        // Clean filmic highlight roll-off (preserves deep Auriga blacks, prevents harsh white clip)
+        // Original modulated PS1 colors are already display-referred.
+        // Add reflected radiance in an approximate linear domain without
+        // applying a second gamma curve to the game's diffuse image. A toe
+        // limits the lift on almost black textures. A smooth cap on the
+        // aggregate response protects seams lit by several overlapping lamps.
+        vec3 diffuse = albedo * lit_diff;
+        vec3 floor_rgb = diffuse + 0.075;
+        vec3 reflected = 0.060 * lit_spec / (0.060 + lit_spec);
+        vec3 combined = sqrt(floor_rgb * floor_rgb + reflected) - 0.075;
         vec3 high = max(combined - 0.60, vec3(0.0));
-        rgb = min(combined, vec3(0.60)) + 0.40 * high / (high + 0.40);
+        vec3 film = min(combined, vec3(0.60)) + 0.40 * high / (high + 0.40);
+        // Keep some of the original hue in bright painted signage and beacons.
+        float peak = max(combined.r, max(combined.g, combined.b));
+        float mapped = max(film.r, max(film.g, film.b));
+        rgb = mix(film, combined * (mapped / max(peak, 1e-5)), 0.35);
     }
 
     if (v_view_pos.w > 0.5 && (u.flags & F_ENABLE_FOG) != 0u && u.fog_end > u.fog_start) {

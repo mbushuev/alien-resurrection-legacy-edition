@@ -8,7 +8,7 @@
 #include <math.h>
 #include <string.h>
 
-_Static_assert(sizeof(Stage6VertUniform) == 144, "light projection layout");
+_Static_assert(sizeof(Stage6VertUniform) == 192, "light projection layout");
 _Static_assert(sizeof(Stage6FragUniform) == 80, "light parameter layout");
 _Static_assert(sizeof(Stage6GpuLight) == 64, "light storage stride");
 
@@ -16,16 +16,15 @@ bool g_modern_lighting = false;
 bool g_trace_lighting = false;
 bool g_stage6_force_flashlight = false;
 bool g_disable_lamp_shadows = false;
+bool g_disable_room_relight = false;
+bool g_disable_room_masks = false;
+bool g_disable_light_specular = false;
 
 typedef struct {
-    float wx, wy, wz;
-    float dx, dy, dz;
-    float r, g, b;
-    float radius_world;
-    float intensity;
-    float cos_inner;
-    float cos_outer;
-    uint32_t flags;
+    float pos[3], span[3], color[3];
+    float radius_world, intensity;
+    uint32_t mask;
+    bool segment;
 } RawWorldLight;
 
 static RawWorldLight g_raw_lights[STAGE6_MAX_LIGHTS];
@@ -33,9 +32,7 @@ static uint32_t g_raw_light_count = 0;
 /* Turning the lamp off detaches its node, clears player+0x40 and
  * subtracts six intensity units per tick until the node is freed.
  * Match the detached lamp narrowly so ordinary flashes are untouched.
- * Rebuild this list from guest memory on load, including during a fade. */
-static uint32_t lamp_nodes[STAGE6_MAX_LIGHTS];
-static unsigned lamp_count;
+ * Reconstruct the envelope from guest memory even on mid-fade loads. */
 static float lamp_level;
 
 static bool lamp_node(uint32_t p, uint32_t lamp) {
@@ -51,15 +48,9 @@ static uint32_t lamp_pointer(void) {
     return ps >= 0x10000 && ps <= 0x1fffb8 ? mem_r32(ps + 0x40) & 0x1fffffffu : 0;
 }
 
-void stage6_mask_lamps(bool mask) {
-    // Revalidate in case the game has already reused a node slot.
-    if (!lamp_count) return;
-    uint32_t lamp = lamp_pointer();
-    for (unsigned i = 0; i < lamp_count; ++i) {
-        uint32_t p = lamp_nodes[i];
-        if (lamp_node(p, lamp))
-            mem_w8(p + 0x34, mask ? 0 : 1);
-    }
+bool stage6_is_lamp(uint32_t p) {
+    uint32_t addr = p & 0x1fffffffu;
+    return addr >= 0x10000 && addr <= 0x1fffc8 && lamp_node(p, lamp_pointer());
 }
 
 static Stage6FrameState S6 = {
@@ -148,10 +139,44 @@ static float detect_world_scale(void) {
     return 8.0f;
 }
 
+/* ALIEN_8001D544 partitions level space with 20-byte nodes. Internal
+ * nodes split one axis. A leaf (axis 3) stores the bitset of emitters
+ * accepted by the guest this tick, before any camera-space shading. */
+static void snapshot_light_cells(void) {
+    S6.cell_count = 0;
+    if (g_region != REGION_USA || !g_raw_light_count || g_disable_room_relight || g_disable_room_masks) return;
+    uint32_t level = mem_r32(0x800A4758u) & 0x1fffffffu;
+    if (level < 0x10000 || level > 0x1fffc0) return;
+    uint32_t base = mem_r32(level + 36) & 0x1fffffffu;
+    uint32_t count = mem_r16(level + 46);
+    if (!count || count > STAGE6_MAX_CELLS || base < 0x10000 ||
+        base > 0x200000 - 20 * count || (base & 3)) return;
+
+    uint32_t active = 0;
+    for (uint32_t i = 0; i < count; ++i) {
+        uint32_t p = base + 20 * i;
+        uint32_t split = mem_r32(p);
+        uint32_t axis = split & 0xffffu;
+        if (axis > 3) return;
+        S6.cells[i][0] = split;
+        S6.cells[i][1] = mem_r32(p + (axis == 3 ? 12 : 4));
+        if (axis == 3) active |= S6.cells[i][1];
+    }
+    S6.cell_count = count;
+    if (g_trace_lighting)
+        LOGI("cells", "%u %u %08x", (unsigned)g_gpu_flip_counter, count, active);
+}
+
+static uint32_t light_bit(uint32_t p) {
+    /* USA pool of 56-byte light nodes. Guard against other layouts. */
+    uint32_t offset = (p & 0x1fffffffu) - 0xB8AC8u;
+    return g_region == REGION_USA && offset < 32u * 56u && offset % 56u == 0
+        ? 1u << (offset / 56u) : 0;
+}
+
 void stage6_extract_frame_lights(void) {
     uint32_t head   = mem_r32(rg(0x800A45E8u));
     g_raw_light_count = 0;
-    lamp_count = 0;
     uint32_t lamp = lamp_pointer();
     uint32_t ps = mem_r32(rg(0x800A49ECu)) & 0x1fffffffu;
     float peak = (float)mem_r32(rg(0x800A7B20u));
@@ -165,9 +190,8 @@ void stage6_extract_frame_lights(void) {
     for (uint32_t guard = 0; in_psx_ram(p) && guard < 128 && g_raw_light_count < STAGE6_MAX_LIGHTS - 1u; guard++) {
         uint8_t active_b = mem_r8(p + 0x34u);
         int16_t inten    = (int16_t)mem_r16(p + 0x22u);
-        bool is_player_fl = active_b == 1 && lamp_node(p, lamp) && lamp_count < STAGE6_MAX_LIGHTS;
+        bool is_player_fl = active_b && lamp_node(p, lamp);
         if (is_player_fl) {
-            lamp_nodes[lamp_count++] = p;
             if ((p & 0x1fffffffu) != lamp)
                 level = fmaxf(level, (float)inten);
         }
@@ -176,54 +200,34 @@ void stage6_extract_frame_lights(void) {
                  (unsigned)g_gpu_flip_counter, (unsigned)active_b, (int)inten,
                  (unsigned)(level / peak * 10000.0f + 0.5f),
                  mem_r16(p + 0x2c), mem_r16(p + 0x2e));
-        if (active_b && inten > 4 && !is_player_fl) {
-            int16_t wx = (int16_t)mem_r16(p + 0x18u);
-            int16_t wy = (int16_t)mem_r16(p + 0x1Au);
-            int16_t wz = (int16_t)mem_r16(p + 0x1Cu);
-            int16_t dx = (int16_t)mem_r16(p + 0x26u);
-            int16_t dy = (int16_t)mem_r16(p + 0x28u);
-            int16_t dz = (int16_t)mem_r16(p + 0x2Au);
-            int16_t lr = (int16_t)mem_r16(p + 0x2Cu);
-            int16_t lg = (int16_t)mem_r16(p + 0x2Eu);
-            int16_t lb = (int16_t)mem_r16(p + 0x30u);
-            uint32_t fl = mem_r32(p + 0x0Cu);
-
-            float cr = (float)(lr < 0 ? 0 : (lr > 255 ? 255 : lr)) / 255.0f;
-            float cg = (float)(lg < 0 ? 0 : (lg > 255 ? 255 : lg)) / 255.0f;
-            float cb = (float)(lb < 0 ? 0 : (lb > 255 ? 255 : lb)) / 255.0f;
-            if (cr + cg + cb > 0.03f) {
-                RawWorldLight *rl = &g_raw_lights[g_raw_light_count++];
-                rl->wx = (float)wx;
-                rl->wy = (float)wy;
-                rl->wz = (float)wz;
-                rl->r = cr;
-                rl->g = cg;
-                rl->b = cb;
-                float fi = (float)inten;
-                rl->radius_world = fmaxf(64.0f, fminf(520.0f, fi * 0.90f));
-                rl->intensity = fminf(1.25f, 0.35f + fi / 480.0f);
-
-                float fdx = (float)dx, fdy = (float)dy, fdz = (float)dz;
-                float dlen = sqrtf(fdx * fdx + fdy * fdy + fdz * fdz);
-                rl->flags = STAGE6_LIGHT_ACTIVE;
-                if ((fl & 0x04u) != 0u && dlen > 1.0f) {
-                    rl->flags |= STAGE6_LIGHT_SPOT;
-                    rl->dx = fdx / dlen;
-                    rl->dy = fdy / dlen;
-                    rl->dz = fdz / dlen;
-                    rl->cos_inner = 0.88f;
-                    rl->cos_outer = 0.65f;
-                } else {
-                    rl->dx = 0.0f; rl->dy = -1.0f; rl->dz = 0.0f;
-                    rl->cos_inner = -1.0f;
-                    rl->cos_outer = -1.0f;
-                }
+        uint32_t kind = mem_r32(p + 8);
+        if (active_b && inten > 0 && !is_player_fl && kind <= 1) {
+            RawWorldLight *rl = &g_raw_lights[g_raw_light_count];
+            float peak_rgb = 0;
+            for (int j = 0; j < 3; ++j) {
+                unsigned k = 2u * j;
+                rl->pos[j] = (float)(int16_t)mem_r16(p + 0x18 + k);
+                rl->span[j] = kind == 1 ? (float)(int16_t)mem_r16(p + 0x26 + k) : 0;
+                // Overbright emergency colors exceed 255. Preserve their hue.
+                rl->color[j] = fmaxf(0, (float)(int16_t)mem_r16(p + 0x2c + k) / 255.0f);
+                peak_rgb = fmaxf(peak_rgb, rl->color[j]);
+            }
+            if (peak_rgb > 0) {
+                float norm = 1.0f / fmaxf(1, peak_rgb);
+                for (int j = 0; j < 3; ++j) rl->color[j] *= norm;
+                // +0x22 bounds the influence volume. +0x0c bit 2 governs
+                // owner decay, not a cone. Type 1 spans two endpoints.
+                rl->radius_world = (float)inten;
+                rl->intensity = fminf(1.35f, (float)inten / (inten + 96.0f) * fmaxf(1, peak_rgb));
+                rl->mask = light_bit(p);
+                rl->segment = kind == 1 && mem_r32(p + 0x14) > 0;
+                ++g_raw_light_count;
             }
         }
         p = mem_r32(p);
     }
+    snapshot_light_cells();
     lamp_level = fminf(1, fmaxf(0, level / peak));
-
 }
 
 void stage6_sync_camera_lights(void) {
@@ -272,42 +276,37 @@ void stage6_sync_camera_lights(void) {
         S6.has_shadow_caster = !g_disable_lamp_shadows;
     }
 
-    /* 2. Active scene dynamic lights (emergency beacons, wall lamps, sparks, muzzle flashes)
-     * transformed by THIS frame's exact g_camera.view (zero 1-frame camera lag!). */
-    if (g_camera.view_valid) {
+    if (g_camera.view_valid && !g_disable_room_relight) {
+        // Invert the uniform-scale world view for BSP queries. The camera
+        // translation includes the game's forward offset, so use it as-is.
+        const float (*m)[4] = g_camera.view;
+        float inv = 1.0f / (wscale * wscale);
+        for (int j = 0; j < 3; ++j) {
+            float *row = S6.view_to_world[j];
+            for (int k = 0; k < 3; ++k) row[k] = m[k][j] * inv;
+            row[3] = -(row[0]*m[0][3] + row[1]*m[1][3] + row[2]*m[2][3]);
+        }
         for (uint32_t i = 0; i < g_raw_light_count && S6.light_count < STAGE6_MAX_LIGHTS; i++) {
             const RawWorldLight *rl = &g_raw_lights[i];
-            float cx = g_camera.view[0][0] * rl->wx + g_camera.view[0][1] * rl->wy +
-                       g_camera.view[0][2] * rl->wz + g_camera.view[0][3];
-            float cy = g_camera.view[1][0] * rl->wx + g_camera.view[1][1] * rl->wy +
-                       g_camera.view[1][2] * rl->wz + g_camera.view[1][3];
-            float cz = g_camera.view[2][0] * rl->wx + g_camera.view[2][1] * rl->wy +
-                       g_camera.view[2][2] * rl->wz + g_camera.view[2][3];
-            float rad = rl->radius_world * wscale;
-            /* Cull lights completely behind or far outside camera reach */
-            if (cz < -rad || cz > 3000.0f * wscale + rad)
-                continue;
-            Stage6GpuLight *L = &S6.lights[S6.light_count++];
+            Stage6GpuLight *L = &S6.lights[S6.light_count];
             memset(L, 0, sizeof *L);
-            L->pos[0] = cx;
-            L->pos[1] = cy;
-            L->pos[2] = cz;
-            L->radius = rad;
-            L->color[0] = rl->r;
-            L->color[1] = rl->g;
-            L->color[2] = rl->b;
-            L->intensity = rl->intensity;
-            L->cos_inner = rl->cos_inner;
-            L->cos_outer = rl->cos_outer;
-            L->flags = rl->flags;
-            if ((rl->flags & STAGE6_LIGHT_SPOT) != 0u) {
-                L->dir[0] = g_camera.view[0][0] * rl->dx + g_camera.view[0][1] * rl->dy + g_camera.view[0][2] * rl->dz;
-                L->dir[1] = g_camera.view[1][0] * rl->dx + g_camera.view[1][1] * rl->dy + g_camera.view[1][2] * rl->dz;
-                L->dir[2] = g_camera.view[2][0] * rl->dx + g_camera.view[2][1] * rl->dy + g_camera.view[2][2] * rl->dz;
-                vec3_norm(L->dir);
-            } else {
-                L->dir[0] = 0.0f; L->dir[1] = -1.0f; L->dir[2] = 0.0f;
+            for (int j = 0; j < 3; ++j) {
+                L->pos[j] = vec3_dot(m[j], rl->pos) + m[j][3];
+                L->dir[j] = vec3_dot(m[j], rl->span);
+                L->color[j] = rl->color[j];
             }
+            float z = L->pos[2], end = z + L->dir[2];
+            L->radius = rl->radius_world * wscale;
+            if (fmaxf(z, end) < -L->radius || fminf(z, end) > 3000 * wscale + L->radius)
+                continue;
+            L->intensity = rl->intensity;
+            L->flags = STAGE6_LIGHT_ACTIVE | (rl->segment ? STAGE6_LIGHT_SEGMENT : 0);
+            L->mask = rl->mask;
+            ++S6.light_count;
+            if (g_trace_lighting)
+                LOGI("source", "%u %08x %u %.0f %.0f %.0f %.0f %.3f",
+                     (unsigned)g_gpu_flip_counter, L->mask, L->flags,
+                     L->pos[0], L->pos[1], L->pos[2], L->radius, L->intensity);
         }
     }
 

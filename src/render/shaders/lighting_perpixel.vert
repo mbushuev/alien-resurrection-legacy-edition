@@ -14,6 +14,7 @@ layout(location = 2) flat out uvec4 v_info;
 layout(location = 3) out vec4 v_view_pos;
 layout(location = 4) out vec3 v_normal;
 layout(location = 5) out vec4 v_shadow_coord;
+layout(location = 6) out vec3 v_world_pos;
 
 layout(set = 1, binding = 0) uniform Stage6VertUni {
     mat4 view_proj;
@@ -21,6 +22,7 @@ layout(set = 1, binding = 0) uniform Stage6VertUni {
     vec2 vram_size;
     uint use_view_proj;
     float normal_bias;
+    vec4 view_to_world[3];
 } u;
 
 void main() {
@@ -35,6 +37,13 @@ void main() {
     v_info = in_info;
     v_view_pos = in_view_pos;
     v_normal = in_normal;
+    // Probe just inside the visible side of boundary walls. The offset
+    // only affects leaf selection, never rasterized position or depth.
+    vec3 pos = in_view_pos.xyz;
+    vec4 probe = vec4(pos - pos * (min(4.0 / max(length(pos), 1e-4), 0.025)), 1.0);
+    v_world_pos = vec3(dot(u.view_to_world[0], probe),
+                       dot(u.view_to_world[1], probe),
+                       dot(u.view_to_world[2], probe));
 
     if (in_view_pos.w > 0.5) {
         vec3 shadow_pos = in_view_pos.xyz;

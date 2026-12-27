@@ -514,7 +514,7 @@ static void init_lighting(void) {
         .layer_count_or_depth = 1, .num_levels = 1,
         .sample_count = SDL_GPU_SAMPLECOUNT_1};
     H.shadow_depth = SDL_CreateGPUTexture(H.dev, &sdi);
-    uint32_t lbytes = STAGE6_MAX_LIGHTS * (uint32_t)sizeof(Stage6GpuLight);
+    uint32_t lbytes = (uint32_t)offsetof(Stage6FrameState, cell_count);
     SDL_GPUBufferCreateInfo lbi = {
         .usage = SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ, .size = lbytes};
     H.light_ssbo = SDL_CreateGPUBuffer(H.dev, &lbi);
@@ -567,10 +567,12 @@ static void flush_draws(void) {
             /* Sync scene lights with THIS frame's exact g_camera.view (zero 1-frame camera lag!) */
             stage6_sync_camera_lights();
             const Stage6FrameState *s6 = stage6_get_frame();
-            uint32_t lbytes = s6->light_count * (uint32_t)sizeof(Stage6GpuLight);
+            uint32_t lbytes = s6->cell_count
+                ? (uint32_t)(sizeof s6->lights + s6->cell_count * sizeof s6->cells[0])
+                : s6->light_count * (uint32_t)sizeof(Stage6GpuLight);
             void *lp = lbytes ? SDL_MapGPUTransferBuffer(H.dev, H.light_tb, true) : NULL;
             if (lp) {
-                memcpy(lp, s6->lights, lbytes);
+                memcpy(lp, s6, lbytes);
                 SDL_UnmapGPUTransferBuffer(H.dev, H.light_tb);
                 SDL_GPUTransferBufferLocation lsrc = {H.light_tb, 0};
                 SDL_GPUBufferRegion ldst = {H.light_ssbo, 0, lbytes};
@@ -697,6 +699,7 @@ static void flush_draws(void) {
                 memcpy(svu.light_view_proj, s6->light_view_proj, sizeof svu.light_view_proj);
                 svu.vram_size[0] = 1024.0f;
                 svu.vram_size[1] = 512.0f;
+                memcpy(svu.view_to_world, s6->view_to_world, sizeof svu.view_to_world);
                 svu.use_view_proj = 0u;
                 svu.normal_bias = (want_s6 == 1) ? (0.16f * s6->world_to_gte_scale) : 0.0f;
                 SDL_PushGPUVertexUniformData(H.cmd, 0, &svu, sizeof svu);
@@ -739,7 +742,9 @@ static void flush_draws(void) {
                 sfu.shadow_near_ratio = STAGE6_LAMP_NEAR / (STAGE6_LAMP_RANGE - STAGE6_LAMP_NEAR);
                 sfu.shadow_texel_size = 1.0f / 2048.0f;
                 sfu.light_count = s6->light_count;
-                sfu.flags = STAGE6_F_ENABLE_LIGHTING | STAGE6_F_ENABLE_SPECULAR;
+                sfu.cell_count = want_s6 == 1 ? s6->cell_count : 0;
+                sfu.flags = STAGE6_F_ENABLE_LIGHTING;
+                if (!g_disable_light_specular) sfu.flags |= STAGE6_F_ENABLE_SPECULAR;
                 if (want_s6 == 1) {
                     sfu.flags |= STAGE6_F_ENABLE_FOG;
                     if (s6->has_shadow_caster)

@@ -1181,9 +1181,14 @@ void ALIEN_8001D544(CPU *c) {
         ALIEN_8001D544__orig(c);
         return;
     }
-    stage6_mask_lamps(true);
+    /* a1 is the node being visited. The guest updates owners before
+     * traversal and detaches lights afterwards. Do not mask a stale
+     * list from the previous tick, especially when slots are reused. */
+    uint32_t p = c->r[5];
+    uint8_t active = stage6_is_lamp(p) ? mem_r8(p + 0x34) : 0;
+    if (active) mem_w8(p + 0x34, 0);
     ALIEN_8001D544__orig(c);
-    stage6_mask_lamps(false);
+    if (active) mem_w8(p + 0x34, active);
 }
 
 /* Use canonical addresses here. cpu.c translates the selected entries for
