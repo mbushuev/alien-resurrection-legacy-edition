@@ -1,0 +1,71 @@
+# Controls, interface and lighting preview
+
+The **Legacy preview** preset in Settings enables modern controls, HUD,
+text and lighting. Vanilla remains the first-run profile. An existing
+custom profile keeps its saved choices. The **Legacy Edition** section
+in the launcher and F2 lets you switch each feature separately.
+The original third-stage comparison is documented in [Stage 3](STAGE3.md).
+
+## Playing
+
+| Control | Action |
+| --- | --- |
+| E / R | Interact / reload |
+| F | Toggle the flashlight after picking it up |
+| Q | Hold for the weapon wheel. Release to equip |
+| Mouse wheel | Cycle weapons |
+| Tab | Hold for items. Release to select without consuming |
+| G | Use the selected item |
+| Left click or E | Confirm an item while its wheel is open |
+| Shift | Sprint while stamina lasts |
+| Enter / Escape | Confirm / back in menus |
+
+The HUD reads the game's weapon, ammo, key cards, auto-doc and tracker data.
+The flashlight has its own action outside the item wheel. Modern sprint
+uses the configured speed if it is at least 140%, otherwise 185%.
+The supplied test profile used 190%. Test the original controls with
+modern controls disabled.
+
+## Presentation files
+
+For a personal Windows build, add `-LegacyAssets <folder>` to
+`tools/build_windows.ps1`. The folder contains `localization` and
+`ui_design`. Alternatively run
+`python -B tools/install_legacy_assets.py <folder> <fresh-package>`.
+The installer checks the full list of 24 local files before copying.
+It includes the fonts' license notices. No presentation pack, disc,
+save, generated game code or executable is added to the source repository.
+
+HD text uses English, Russian, German, French, Spanish or Italian
+and PC, Xbox, PlayStation or Switch prompts. The wide replacement
+screens require HD text and widescreen. A missing locale or font pack
+leaves the game text and HUD in place and disables the radial menus.
+The supplied pack is separate from the optional texture replacements.
+
+## Lighting
+
+Use hardware rendering with PGXP. Enable CPU tracking and world depth
+for the tested path. The lamp follows the game's charge, battery and
+fade, including after loading a save. Its mechanical switch has separate
+on and off sounds. A rejected toggle stays silent. The control sound
+is synthesized locally, with no external sample or music.
+
+The 2048² lamp shadow uses opaque and cutout geometry submitted to the
+renderer. Alpha-blended particles, HUD sprites and the weapon do not
+cast world shadows. The lamp is the only shadow-map source. Other lights
+retain the game's vertex illumination with per-pixel detail and highlights.
+The shader estimates material response from color and luminance. It cannot
+recover missing geometry or provide light transport through glass.
+
+## Command line
+
+- `--profile vanilla` selects original graphics and timing.
+- `--profile legacy` preserves the old Stage 3 benchmark preset.
+- `--profile modern` selects the current Legacy preview.
+- `--loc ru --prompt-style pc` selects Russian HD text and keyboard prompts.
+- `--no-modern-lighting` restores original lighting.
+- `--no-flashlight-shadows` keeps the new beam but skips its shadow pass.
+- `--force-flashlight` tests rendering at full brightness and bypasses the
+  battery and switch for the beam. Leave it off during normal play.
+
+See the [Windows measurements and reproducible checks](research/2026-12-27-lighting.md).

@@ -1,5 +1,6 @@
 # USA gameplay preview
 
+See [controls, interface and lighting](LEGACY_FEATURES.md) for the current Legacy preview.
 See the [Stage 3 checkpoint](STAGE3.md) for assumptions, remaining defects and reproduction steps.
 
 Select **Legacy preview** in Settings to use 2× graphics and a gameplay target
