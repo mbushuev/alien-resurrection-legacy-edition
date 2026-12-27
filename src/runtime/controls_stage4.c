@@ -132,16 +132,6 @@ static bool scene_transition(void) {
            (mem_r16(0x800A4610u) != 2 || mem_r8(0x800A47A8u) == 1);
 }
 
-void stage4_display_tick(void) {
-    if (!g_modern_controls && !g_modern_hud) return;
-    uint32_t p = mem_r32(PLAYER_OBJ_PTR);
-    if (!p || mem_r8(rg(0x800A4612u)) == 30) menu_actor = p;
-    /* The old panel can still be recent in guest time at movie return.
-     * The first call can still belong to the inset playback buffer.
-     * Require panel calls on two distinct flips after the handoff. */
-    if (scene_transition()) pending_panels = 2;
-}
-
 static bool hud_scene(void) {
     DisplayInfo d;
     gpu_display_info(&d);
@@ -250,11 +240,95 @@ static bool gameplay_live(void) {
     return (uint32_t)(vb - C4.last_hud_vb) <= 6u;
 }
 
+static bool hud_gameplay_visible(void) {
+    return gameplay_live() && hud_scene() && g_gpu_flip_counter - panel_flip <= 1;
+}
+
+/* One sample per guest vblank. Snapshots can be queried by the renderer,
+ * tracing and the UI on the same tick, so never advance this in a getter.
+ * This is display-only history. Nothing is written to guest RAM or saves. */
+static struct {
+    uint32_t actor;
+    unsigned level, head;
+    int hp;
+    float phase, impact, bpm, samples[STAGE4_ECG_SAMPLES];
+} pulse;
+
+static float pulse_lobe(float x, float center, float width) {
+    float q = (x - center) / width;
+    float t = fmaxf(0.0f, 1.0f - q*q);
+    return t*t;
+}
+
+static void pulse_sample(float rate, float amplitude) {
+    pulse.phase += pulse.bpm / (60.0f * rate);
+    if (pulse.phase >= 1.0f) pulse.phase -= 1.0f;
+    float p = pulse.phase;
+    /* Widen the QRS peak at high rates to keep it visible at 50/60 Hz. */
+    float width = fmaxf(0.046f, 1.65f * pulse.bpm / (60.0f * rate));
+    float wave = 0.13f*pulse_lobe(p, 0.17f, 0.075f)
+               - 0.24f*pulse_lobe(p, 0.29f, 0.042f)
+               +       pulse_lobe(p, 0.37f, width)
+               - 0.48f*pulse_lobe(p, 0.45f, 0.054f)
+               + 0.29f*pulse_lobe(p, 0.71f, 0.135f);
+    pulse.samples[pulse.head] = amplitude * wave;
+    pulse.head = (pulse.head + 1) % STAGE4_ECG_SAMPLES;
+}
+
+static void pulse_tick(uint32_t actor, unsigned level) {
+    const float rate = g_region == REGION_EUROPE ? 50.0f : 60.0f;
+    int hp = (int16_t)mem_r16(actor + 0x148u);
+    if (hp > 4096) hp = 4096;
+    float wound = 1.0f - hp / 4096.0f;
+    float effort = fminf(1.0f, 1.0f - C4.stamina + (C4.sprint_active ? 0.35f : 0));
+    float baseline = 68.0f + 48.0f*wound + 32.0f*effort;
+    bool start = actor != pulse.actor || level != pulse.level;
+    if (start) {
+        pulse.actor = actor;
+        pulse.level = level;
+        pulse.hp = hp;
+        pulse.impact = pulse.phase = 0;
+        pulse.bpm = baseline;
+    }
+    int lost = pulse.hp - hp;
+    pulse.hp = hp;
+    pulse.impact *= 1.0f - 0.85f/rate;
+    if (lost > 0) {
+        float hit = fminf(1.0f, 0.14f + lost / 1280.0f);
+        pulse.impact = fminf(1.0f, pulse.impact + hit);
+        pulse.bpm += 28.0f*hit;
+    }
+    float target = baseline + 43.0f*pulse.impact;
+    pulse.bpm += (target - pulse.bpm) * (target > pulse.bpm ? 5.0f : 1.7f) / rate;
+    pulse.bpm = fminf(164.0f, pulse.bpm);
+    float amplitude = fminf(1.0f, 0.68f + 0.18f*wound + 0.09f*effort + 0.32f*pulse.impact);
+    int count = start ? STAGE4_ECG_SAMPLES : 1;
+    for (int i = 0; i < count; ++i) pulse_sample(rate, amplitude);
+    if (g_trace_controls)
+        LOGI("ecg", "%d %d %d %d %d %u", hp, lost, (int)(pulse.bpm*10),
+             (int)(pulse.impact*1000), (int)(amplitude*1000), pulse.head);
+}
+
+void stage4_display_tick(void) {
+    if (!g_modern_controls && !g_modern_hud) return;
+    uint32_t p = mem_r32(PLAYER_OBJ_PTR);
+    if (!p || mem_r8(rg(0x800A4612u)) == 30) menu_actor = p;
+    /* The old panel can still be recent in guest time at movie return.
+     * The first call can still belong to the inset playback buffer.
+     * Require panel calls on two distinct flips after the handoff. */
+    if (scene_transition()) pending_panels = 2;
+    if (g_modern_hud && hud_gameplay_visible())
+        pulse_tick(p, mem_r8(rg(0x800A4612u)));
+    else
+        pulse.actor = 0;
+}
+
 bool stage4_is_gameplay_live(void) {
     return gameplay_live();
 }
 
 void stage4_reset(void) {
+    pulse.actor = 0;
     C4.interact_cur = C4.interact_prev = false;
     C4.reload_cur = C4.reload_prev = false;
     C4.reload_game_cur = C4.reload_game_prev = false;
@@ -777,23 +851,23 @@ static Stage4Gauge player_gauge(unsigned slot, uint32_t field) {
 void stage4_snapshot_hud(Stage4HudState *out) {
     memset(out, 0, sizeof *out);
     if (!g_modern_controls && !g_modern_hud) return;
-    out->in_gameplay = gameplay_live() && hud_scene() && g_gpu_flip_counter - panel_flip <= 1;
+    out->in_gameplay = hud_gameplay_visible();
     if (!out->in_gameplay) return;
     out->hud_visible = (mem_r32(HUD_HIDDEN_FLAG) == 0u);
 
     /* Authentic PS1 HUD tint & fade from 0x8010C550 (handles desaturated/faded/dimmed HUD states!) */
     uint32_t hud_col = mem_r32(rg(0x8010C550u));
-    float tr = (float)(hud_col & 0xFFu) / 128.0f;
-    float tg = (float)((hud_col >> 8) & 0xFFu) / 128.0f;
-    float tb = (float)((hud_col >> 16) & 0xFFu) / 128.0f;
-    if (tr > 1.0f) tr = 1.0f;
-    if (tg > 1.0f) tg = 1.0f;
-    if (tb > 1.0f) tb = 1.0f;
+    float tr = (float)(hud_col & 0xFFu);
+    float tg = (float)((hud_col >> 8) & 0xFFu);
+    float tb = (float)((hud_col >> 16) & 0xFFu);
+    /* Preserve ratios above 128. The dimmest fully deployed panel is
+     * neutral 96,96,96. Keep its backing opaque against bright weapons.
+     * hud_scene has ruled out black. */
     float peak = fmaxf(tr, fmaxf(tg, tb));
-    out->hud_fade = peak;
-    out->hud_tint_r = 0.35f + 0.65f * (tr / peak);
-    out->hud_tint_g = 0.35f + 0.65f * (tg / peak);
-    out->hud_tint_b = 0.35f + 0.65f * (tb / peak);
+    out->hud_fade = fminf(peak / 96.0f, 1.0f);
+    out->hud_tint_r = tr / peak;
+    out->hud_tint_g = tg / peak;
+    out->hud_tint_b = tb / peak;
     int16_t hud_slide = (int16_t)mem_r16(rg(0x8010C550u) + 0x22u);
     if (hud_slide > 0) {
         float sf = 1.0f - (float)hud_slide / 3072.0f;
@@ -829,6 +903,11 @@ void stage4_snapshot_hud(Stage4HudState *out) {
     int hp_raw = in_ram(pobj) ? (int)(int16_t)mem_r16(pobj + 0x148u) : 0;
     if (hp_raw < 0) hp_raw = 0;
     if (hp_raw > 4096) hp_raw = 4096;
+    if (pulse.actor && pulse.actor == pobj) {
+        out->ecg_samples = pulse.samples;
+        out->ecg_head = pulse.head;
+        out->ecg_impact = pulse.impact;
+    }
     out->health = (float)hp_raw / 4096.0f;
     out->health_pct = (hp_raw * 100 + 2048) / 4096;
 

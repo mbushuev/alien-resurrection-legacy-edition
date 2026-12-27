@@ -91,7 +91,7 @@ def compare(root, driver, sections):
         assert hd[tick][-1], (case, "shot before gameplay", tick)
         with Image.open(shots[0]) as im:
             assert im.size == (853, 480)
-            peak = max(min(im.getpixel((x, y))[:3]) for x in range(70, 73) for y in range(415, 418))
+            peak = max(min(im.getpixel((x, y))[:3]) for x in range(67, 70) for y in range(414, 417))
         if owned:
             assert peak >= 100, (case, "no player marker", peak)
         rows.append([case, int(owned), len(active), sum(v[10] for v in active),

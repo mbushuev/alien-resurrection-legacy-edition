@@ -807,6 +807,10 @@ static void draw_at_edges(CPU *c, void (*draw)(CPU *), int dy) {
     shift_packets(from, mem_r32(PACKET_PTR), left, right, dy);
 }
 
+/* Stock panel digits must move with the packet span in draw_at_edges.
+ * Queued HD text is projected separately and would stay at its 4:3 X. */
+static bool drawing_stock_panel;
+
 void ALIEN_80033A9C__orig(CPU *c);
 void ALIEN_80033A9C(CPU *c) {
     if (g_automap_enabled)
@@ -816,7 +820,9 @@ void ALIEN_80033A9C(CPU *c) {
         if (stage4_hide_native_hud())
             return;
     }
+    drawing_stock_panel = true;
     draw_at_edges(c, ALIEN_80033A9C__orig, 0);
+    drawing_stock_panel = false;
 }
 
 void ALIEN_800343FC__orig(CPU *c);
@@ -1130,7 +1136,7 @@ void ALIEN_80030134(CPU *c) {
 
 void ALIEN_8002F364__orig(CPU *c);
 void ALIEN_8002F364(CPU *c) {
-    if (!g_hd_text_enabled) {
+    if (!g_hd_text_enabled || drawing_stock_panel) {
         ALIEN_8002F364__orig(c);
         return;
     }
@@ -1160,7 +1166,7 @@ void ALIEN_8002F364(CPU *c) {
 
 void ALIEN_8002F2E4__orig(CPU *c);
 void ALIEN_8002F2E4(CPU *c) {
-    if (!g_hd_text_enabled) {
+    if (!g_hd_text_enabled || drawing_stock_panel) {
         ALIEN_8002F2E4__orig(c);
         return;
     }

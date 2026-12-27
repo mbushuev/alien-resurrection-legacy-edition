@@ -36,6 +36,8 @@ typedef struct Stage4Gauge {
     int max;  /* zero while the guest has no gauge registered */
 } Stage4Gauge;
 
+#define STAGE4_ECG_SAMPLES 120
+
 typedef struct Stage4HudState {
     bool in_gameplay;
     bool hud_visible;
@@ -45,6 +47,9 @@ typedef struct Stage4HudState {
     float hud_tint_b;
     float health;            /* 0.0 .. 1.0 (player_obj+0x148 / 4096) */
     int health_pct;          /* 0 .. 100 */
+    const float *ecg_samples; /* read-only ring, oldest sample at head */
+    unsigned ecg_head;
+    float ecg_impact;
     Stage4Gauge infection;
     Stage4Gauge oxygen;
     float stamina;           /* 0.0 .. 1.0 */

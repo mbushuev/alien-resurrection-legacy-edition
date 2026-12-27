@@ -61,8 +61,11 @@ def pixels(path):
     with Image.open(path) as im:
         assert im.size == (853, 480), im.size
         rgba = im.convert("RGB")
-        return sum(g > r+15 and g > b+12 for y in range(10, 60) for x in range(14, 175)
-                   for r, g, b in [rgba.getpixel((x, y))])
+        # Health is lit in the actor palette, including neutral silver.
+        # Look for the bright horizontal fill above its dark lower inset.
+        return sum(max(rgba.getpixel((x, y))) > 135 and
+                   max(rgba.getpixel((x, y + 6))) < 90
+                   for y in range(48, 55) for x in range(33, 176))
 
 
 def fixture(case):

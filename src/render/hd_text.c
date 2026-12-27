@@ -168,6 +168,7 @@ static struct {
     SDL_GPUTexture *weapons_tex;
     SDL_GPUTexture *logo_tex;
     SDL_GPUTexture *tracker_tex;
+    bool slim_tracker;
     SDL_GPUTexture *screen_tex[HD_SCR_COUNT];
     bool screen_tried[HD_SCR_COUNT];
     HdScreenId active_screen;
@@ -1189,7 +1190,8 @@ static SDL_GPUTexture *upload_rgba_texture(SDL_GPUDevice *dev, const void *rgba,
     return tex;
 }
 
-static SDL_GPUTexture *load_premult_png_tex(SDL_GPUDevice *dev, const char *path, const char *label) {
+static SDL_GPUTexture *load_premult_png_tex(SDL_GPUDevice *dev, const char *path, const char *label,
+                                           bool phosphor) {
     SDL_Surface *png = SDL_LoadPNG(path);
     if (!png) {
         LOGW("hd_text", "%s not loaded (%s): %s", label, path, SDL_GetError());
@@ -1200,9 +1202,13 @@ static SDL_GPUTexture *load_premult_png_tex(SDL_GPUDevice *dev, const char *path
     if (!rgba) return NULL;
     for (int y = 0; y < rgba->h; y++) {
         uint8_t *p = (uint8_t *)rgba->pixels + y * rgba->pitch;
-        for (int x = 0; x < rgba->w; x++, p += 4)
+        for (int x = 0; x < rgba->w; x++, p += 4) {
+            /* The dedicated chrome atlases have a baked green cast. Use
+             * their brightness as a mask for the live player tint. */
+            if (phosphor) p[0] = p[2] = p[1];
             for (int c = 0; c < 3; c++)
                 p[c] = (uint8_t)((p[c] * p[3] + 127) / 255);
+        }
     }
     SDL_GPUTexture *tex = upload_rgba_texture(dev, rgba->pixels, rgba->w, rgba->h, rgba->pitch, true);
     SDL_DestroySurface(rgba);
@@ -1253,25 +1259,31 @@ bool hd_text_gpu_init(SDL_GPUDevice *dev, SDL_GPUTextureFormat off_fmt,
 
     char path[640];
     snprintf(path, sizeof path, "%s/ui_design/atlas/ui_icons_atlas.png", T.root_dir);
-    T.icon_tex = load_premult_png_tex(dev, path, "HiDPI icon atlas");
+    T.icon_tex = load_premult_png_tex(dev, path, "HiDPI icon atlas", false);
 
     snprintf(path, sizeof path, "%s/ui_design/chrome/hud_panel_9slice.png", T.root_dir);
-    T.panel_tex = load_premult_png_tex(dev, path, "industrial HUD 9-slice panel");
+    T.panel_tex = load_premult_png_tex(dev, path, "industrial HUD 9-slice panel", true);
 
     snprintf(path, sizeof path, "%s/ui_design/chrome/wheel_backdrop.png", T.root_dir);
-    T.wheel_tex = load_premult_png_tex(dev, path, "industrial radial wheel ring");
+    T.wheel_tex = load_premult_png_tex(dev, path, "industrial radial wheel ring", true);
 
     snprintf(path, sizeof path, "%s/ui_design/chrome/weapons_2k_atlas.png", T.root_dir);
-    T.weapons_tex = load_premult_png_tex(dev, path, "2K weapon blueprint atlas");
+    T.weapons_tex = load_premult_png_tex(dev, path, "2K weapon blueprint atlas", true);
 
-    snprintf(path, sizeof path, "%s/ui_design/chrome/motion_tracker_bezel.png", T.root_dir);
-    T.tracker_tex = load_premult_png_tex(dev, path, "2K motion tracker bezel");
+    snprintf(path, sizeof path, "%s/ui_design/chrome/tracker_slim.png", T.root_dir);
+    if (file_exists(path))
+        T.tracker_tex = load_premult_png_tex(dev, path, "slim tracker", true);
+    T.slim_tracker = T.tracker_tex != NULL;
+    if (!T.slim_tracker) {
+        snprintf(path, sizeof path, "%s/ui_design/chrome/motion_tracker_bezel.png", T.root_dir);
+        T.tracker_tex = load_premult_png_tex(dev, path, "2K motion tracker bezel", true);
+    }
 
     snprintf(path, sizeof path, "%s/textures/main_menu_logo.png", T.root_dir);
     if (!file_exists(path))
         snprintf(path, sizeof path, "%s/assets/textures/main_menu_logo.png", T.root_dir);
     if (file_exists(path))
-        T.logo_tex = load_premult_png_tex(dev, path, "HD Alien Resurrection logo");
+        T.logo_tex = load_premult_png_tex(dev, path, "HD Alien Resurrection logo", false);
 
     return T.pipe_off && T.font_tex && T.vbuf && T.vtb;
 }
@@ -1284,6 +1296,7 @@ void hd_text_gpu_shutdown(SDL_GPUDevice *dev) {
     if (T.wheel_tex) { SDL_ReleaseGPUTexture(dev, T.wheel_tex); T.wheel_tex = NULL; }
     if (T.weapons_tex) { SDL_ReleaseGPUTexture(dev, T.weapons_tex); T.weapons_tex = NULL; }
     if (T.logo_tex) { SDL_ReleaseGPUTexture(dev, T.logo_tex); T.logo_tex = NULL; }
+    T.slim_tracker = false;
     if (T.tracker_tex) { SDL_ReleaseGPUTexture(dev, T.tracker_tex); T.tracker_tex = NULL; }
     for (int i = 0; i < HD_SCR_COUNT; i++) {
         if (T.screen_tex[i]) { SDL_ReleaseGPUTexture(dev, T.screen_tex[i]); T.screen_tex[i] = NULL; }
@@ -1470,7 +1483,7 @@ void hd_screen_update(const uint16_t *vram, int dx, int dy, int dw, int dh,
             T.screen_tried[id] = true;
             char path[640];
             snprintf(path, sizeof path, "%s/%s", T.root_dir, k_screen_files[id]);
-            T.screen_tex[id] = load_premult_png_tex(T.dev, path, k_screen_files[id]);
+            T.screen_tex[id] = load_premult_png_tex(T.dev, path, k_screen_files[id], false);
         }
         if (!T.screen_tex[id]) {
             T.active_screen = HD_SCR_NONE;
@@ -1548,7 +1561,7 @@ bool hd_text_has_frame_draws(void) {
         if (hud.in_gameplay &&
             (hud.wheel_mode != S4_WHEEL_NONE ||
              (hud.hud_visible && (g_modern_hud || hud.stamina < 0.995f || hud.sprint_active ||
-                                  hud.interact_available || hud.flashlight_on))))
+                                  hud.interact_available))))
             return true;
     }
     return false;
@@ -1651,7 +1664,7 @@ static void draw_weapon_art(int weapon_code, int fallback_icon_id,
         if (highlight) {
             push_quad(HD_TEX_WEAPONS,
                       cx - w * 0.52f, cy - h * 0.52f, cx + w * 0.52f, cy + h * 0.52f,
-                      u0, v0, u1, v1, 140, 255, 180, (uint8_t)(a / 3));
+                      u0, v0, u1, v1, 42, 255, 110, (uint8_t)(a / 3));
         }
         push_quad(HD_TEX_WEAPONS,
                   cx - w * 0.5f, cy - h * 0.5f, cx + w * 0.5f, cy + h * 0.5f,
@@ -1683,7 +1696,8 @@ static void draw_auriga_gauge(float x0, float y0, float x1, float y1, float frac
     if (frac < 0.0f) frac = 0.0f;
     if (frac > 1.0f) frac = 1.0f;
     float a_f = (float)alpha / 255.0f;
-    float p1 = fmaxf(1.0f, 1.0f * u);
+    /* Even the slim stamina bar needs a lit interior at 1x. */
+    float p1 = fminf(fmaxf(1.0f, u), (y1-y0) * 0.18f);
     float clamp_w = fmaxf(3.0f, 4.0f * u);
 
     /* 1. Outer recessed gunmetal housing & machined bevel */
@@ -1708,7 +1722,7 @@ static void draw_auriga_gauge(float x0, float y0, float x1, float y1, float frac
     float gy1 = y1 - p1 * 1.6f;
     float gw = gx1 - gx0;
     float gh = gy1 - gy0;
-    if (gw <= 2.0f || gh <= 2.0f) return;
+    if (gw <= 2.0f || gh < 1.0f) return;
 
     draw_grad_rect_v(gx0, gy0, gx1, gy0 + gh * 0.45f,
                      4, 9, 6, (uint8_t)(245.0f * a_f), 11, 20, 15, (uint8_t)(235.0f * a_f));
@@ -1797,56 +1811,46 @@ static void draw_auriga_gauge(float x0, float y0, float x1, float y1, float frac
         draw_scanlines(gx0, gy0, gx1, gy1, 3.0f * u, (uint8_t)(24.0f * a_f));
 }
 
-/* Live scrolling USM Auriga bio-monitor ECG heartbeat trace inside a dark recessed scope strip */
-static void draw_ecg_trace(float x0, float y0, float x1, float y1, float t_sec,
-                           float bpm_scale, float u,
-                           uint8_t r, uint8_t g, uint8_t b, uint8_t alpha) {
-    float w = x1 - x0, h = y1 - y0;
-    if (w < 24.0f * u || h < 6.0f * u) return;
-    float a_f = (float)alpha / 255.0f;
-    float mid_y = y0 + h * 0.56f;
-    float p1 = fmaxf(1.0f, 1.0f * u);
-
-    /* Subtle dark oscilloscope well + center baseline */
-    draw_solid_rect(x0, y0, x1, y1, 4, 10, 7, (uint8_t)(170.0f * a_f));
-    draw_solid_rect(x0, mid_y, x1, mid_y + p1, r / 3, g / 3, b / 3, (uint8_t)(72.0f * a_f));
-
-    /* Scanning head moves smoothly left->right; waveform trails behind with phosphor decay */
-    float head = fmodf(t_sec * (0.42f * bpm_scale), 1.0f);
-    const int samples = 44;
-    float dx = w / (float)samples;
-    float prev_y = mid_y;
-    for (int i = 0; i <= samples; i++) {
-        float fx = (float)i / (float)samples;
-        float age = head - fx;
-        if (age < 0.0f) age += 1.0f;
-        /* Phosphor persistence fade: bright near scan head, dim far behind */
-        float bright = (age < 0.04f) ? 1.0f : fmaxf(0.14f, 1.0f - age * 1.05f);
-        /* Periodic QRS heartbeat wave shape */
-        float ph = fmodf(fx * (1.85f * bpm_scale), 1.0f);
-        float amp = 0.0f;
-        if (ph > 0.18f && ph < 0.25f)      amp =  0.18f * sinf((ph - 0.18f) / 0.07f * 3.14159f);
-        else if (ph >= 0.30f && ph < 0.34f) amp = -0.22f * sinf((ph - 0.30f) / 0.04f * 3.14159f);
-        else if (ph >= 0.34f && ph < 0.40f) amp =  0.92f * sinf((ph - 0.34f) / 0.06f * 3.14159f);
-        else if (ph >= 0.40f && ph < 0.45f) amp = -0.38f * sinf((ph - 0.40f) / 0.05f * 3.14159f);
-        else if (ph >= 0.54f && ph < 0.66f) amp =  0.24f * sinf((ph - 0.54f) / 0.12f * 3.14159f);
-
-        float cy = mid_y - amp * (h * 0.46f);
-        float sx = x0 + (float)i * dx;
-        if (i > 0) {
-            float ya = fminf(prev_y, cy);
-            float yb = fmaxf(prev_y, cy) + fmaxf(1.2f, 1.3f * u);
-            uint8_t sa = (uint8_t)(220.0f * bright * a_f);
-            draw_solid_rect(sx - dx, ya, sx + 0.5f * u, yb, r, g, b, sa);
-        }
-        prev_y = cy;
+/* Connect adjacent samples with sloped strips. Overlap the end caps by
+ * half a pixel along the trace so the tallest peaks survive downsampling. */
+static void draw_ecg_trace(float x0, float y0, float x1, float y1, float u,
+                           const Stage4HudState *hud, uint8_t r, uint8_t g, uint8_t b) {
+    const float h = y1 - y0, mid = y0 + 0.62f*h;
+    const float step = (x1 - x0) / (STAGE4_ECG_SAMPLES - 1);
+    const float hair = fmaxf(1.0f, u);
+    draw_solid_rect(x0, y0, x1, y1, 4, 9, 6, 188);
+    for (int i = 1; i < 10; ++i) {
+        float x = x0 + (x1 - x0)*i/10.0f;
+        draw_solid_rect(x, y0, x + hair, y1, r, g, b, 23);
     }
-
-    /* Crisp bright phosphor dot at scanning head */
-    float hx = x0 + head * w;
-    float dot = fmaxf(2.0f, 2.5f * u);
-    draw_solid_rect(hx - dot * 0.5f, mid_y - dot * 0.5f, hx + dot * 0.5f, mid_y + dot * 0.5f,
-                    220, 255, 232, (uint8_t)(240.0f * a_f));
+    draw_solid_rect(x0, mid, x1, mid + hair, r, g, b, 42);
+    if (!hud->ecg_samples) return;
+    float last = mid;
+    for (unsigned i = 0; i < STAGE4_ECG_SAMPLES; ++i) {
+        unsigned idx = (hud->ecg_head + i) % STAGE4_ECG_SAMPLES;
+        float y = mid - hud->ecg_samples[idx] * h * 0.54f;
+        if (i) {
+            float x = x0 + step*(i-1), dy = y - last;
+            float radius = fmaxf(0.65f, 0.80f*u) / sqrtf(step*step + dy*dy);
+            float nx = -dy*radius, ny = step*radius;
+            uint32_t first = T.nverts;
+            draw_solid_rect(x, last, x+step, y, r, g, b,
+                            (uint8_t)(126 + 128*i/(STAGE4_ECG_SAMPLES-1)));
+            /* All vertices sample the same white texel. Keep the existing
+             * two-triangle order, including for descending segments. */
+            for (uint32_t j = first; j < T.nverts; ++j) {
+                HdQuadVert *v = &T.verts[j];
+                unsigned k = j - first;
+                float side = (k == 2 || k >= 4) ? 1.0f : -1.0f;
+                bool right = (k == 1 || k == 3 || k == 4);
+                v->x += side*nx + (right ? ny : -ny)*0.45f;
+                v->y = (right ? y : last) + side*ny + (right ? -nx : nx)*0.45f;
+            }
+        }
+        last = y;
+    }
+    float d = 1.55f*hair;
+    draw_solid_rect(x1-d, last-d, x1+d, last+d, 248, 255, 251, 250);
 }
 
 /* Measure rendered width of localized string with inline keycaps */
@@ -1938,8 +1942,20 @@ static void draw_ui_string_mid(const char *utf8, int font_idx, float px_h,
             float iw = icon_h * ((float)ir->w / (float)(ir->h > 0 ? ir->h : 1));
             float ix0 = cur_x + px_h * 0.10f;
             float iy0 = cy - icon_h * 0.5f;
-            push_quad(HD_TEX_ICON, ix0, iy0, ix0 + iw, iy0 + icon_h,
-                      ir->u0, ir->v0, ir->u1, ir->v1, 255, 255, 255, a);
+            /* The PC keycaps in the shared atlas have a fixed green
+             * border. Draw these five HUD hints in the actor palette,
+             * leaving platform-specific button glyphs in their own colors. */
+            int key = segs[k].icon_id;
+            if (key >= UI_ICON_BTN_PC_KEY_E && key <= UI_ICON_BTN_PC_KEY_TAB) {
+                static const char *const keys[] = {"E", "R", "F", "Q", "Tab"};
+                draw_rect_border(ix0, iy0, ix0 + iw, iy0 + icon_h,
+                                 fmaxf(1.0f, icon_h/14), 74, 184, 96, a);
+                draw_ui_string_mid(keys[key - UI_ICON_BTN_PC_KEY_E], 2, px_h * 0.88f,
+                                   ix0 + iw*0.5f, cy, 2, 222, 255, 232, a);
+            } else {
+                push_quad(HD_TEX_ICON, ix0, iy0, ix0 + iw, iy0 + icon_h,
+                          ir->u0, ir->v0, ir->u1, ir->v1, 255, 255, 255, a);
+            }
             cur_x += iw + px_h * 0.28f;
         }
     }
@@ -1972,6 +1988,51 @@ static void draw_survival_gauge(float x0, float x1, float y, float u,
                       blue ? 164 : 255, urgent ? 147 : 228, blue ? 255 : 134, alpha);
 }
 
+/* HUD artwork uses green phosphor over neutral metal. Transfer only
+ * that channel to the character's native RGB. Neutral white text, red
+ * warnings, amber infection and blue oxygen keep their own meaning.
+ * Scope the fade to this draw, including text, inline icons and fills. */
+static void tint_hud(uint32_t first, const Stage4HudState *hud) {
+    for (uint32_t i = first; i < T.nverts; ++i) {
+        HdQuadVert *v = &T.verts[i];
+        if (v->g > v->r && v->g > v->b) {
+            float base = v->r < v->b ? v->r : v->b;
+            float phosphor = v->g - base;
+            v->r = (uint8_t)(base + phosphor * hud->hud_tint_r);
+            v->g = (uint8_t)(base + phosphor * hud->hud_tint_g);
+            v->b = (uint8_t)(base + phosphor * hud->hud_tint_b);
+        }
+        v->a = (uint8_t)(v->a * hud->hud_fade + 0.5f);
+    }
+}
+
+static void hud_frame(float x, float y, float w, float h, float u, uint8_t alpha) {
+    draw_panel_9slice(x, y, x + w, y + h, 7*u, 114, 232, 150, alpha);
+    draw_solid_rect(x+7*u, y+7*u, x+w-7*u, y+h-7*u, 4, 9, 6, alpha/2);
+}
+
+/* The optional square concept sheet has a 740 x 614 frame. Map only
+ * those UVs and cut the black corners away with two trapezoids. Keep
+ * the central playfield in the guest aspect, independent of this art. */
+static void draw_tracker_rim(float x, float y, float w, float h, float u) {
+    const float stops[4] = {0, 8*u, h - 8*u, h};
+    const float uv[4] = {205, 249, 775, 819};
+    for (int row = 0; row < 3; ++row) {
+        uint32_t first = T.nverts;
+        push_quad(HD_TEX_TRACKER, x, y+stops[row], x+w, y+stops[row+1],
+                  142/1024.f, uv[row]/1024, 882/1024.f, uv[row+1]/1024,
+                  196, 246, 213, 252);
+        for (uint32_t j = first; j < T.nverts; ++j) {
+            HdQuadVert *v = &T.verts[j];
+            if (v->y == y || v->y == y+h) {
+                float side = v->x == x ? 1.0f : -1.0f;
+                v->x += side * 8*u;
+                v->u += side * 40/1024.f;
+            }
+        }
+    }
+}
+
 static void emit_stage4_hud(float vp_w, float vp_h) {
     if (!g_modern_controls && !g_modern_hud) return;
     Stage4HudState hud;
@@ -1979,103 +2040,73 @@ static void emit_stage4_hud(float vp_w, float vp_h) {
     if (!hud.in_gameplay) return;
 
     float u = vp_h / 720.0f; /* resolution-independent UI unit (1.0 at 720p) */
-    float mx = 22.0f * u, my = 18.0f * u; /* tight tactical safe margins */
+    uint32_t first = T.nverts;
+    const float mx = roundf(28*u), my = mx;
+    const float panel_w = roundf(248*u), panel_h = roundf(84*u);
+    const float pad = roundf(15*u), gap = roundf(8*u), light_h = roundf(48*u);
     uint32_t vb = mem_r32(rg(0x800A86A8u));
     float t_sec = (float)vb / 60.0f;
     bool is_ru = (strcmp(g_hd_text_lang, "ru") == 0);
 
-    /* 1. Compact USM Auriga Vitals Monitor ([+] + Live ECG + HP% + Bio-Tube + Slim Stamina Strip) */
+    /* Vitals and optional status rows share a single inset. */
     if (hud.hud_visible && g_modern_hud) {
-        float bx = mx, by = my;
         int rows = (hud.infection.max > 0) + (hud.oxygen.max > 0);
-        float bw = 244*u, bh = (64 + 37*rows)*u;
-        bool crit = (hud.health_pct <= 25);
-        bool warn = (!crit && hud.health_pct <= 50);
-        float pulse = crit ? (0.55f + 0.45f * sinf(t_sec * 6.5f)) : (0.85f + 0.15f * sinf(t_sec * 2.2f));
+        float bh = panel_h + roundf(37*u*rows);
+        const float ix0 = mx + pad, iy0 = my + pad, ix1 = mx + panel_w - pad;
+        hud_frame(mx, my, panel_w, bh, u, 248);
+        draw_scanlines(ix0, iy0, ix1, my + bh - pad, 3*u, 20);
 
-        uint8_t ha = (uint8_t)(244.0f * hud.hud_fade);
-        draw_panel_9slice(bx, by, bx + bw, by + bh, 10.0f * u,
-                          (uint8_t)(230.0f * hud.hud_tint_r),
-                          (uint8_t)(244.0f * hud.hud_tint_g),
-                          (uint8_t)(234.0f * hud.hud_tint_b), ha);
+        bool crit = hud.health_pct <= 25;
+        bool warn = hud.health_pct <= 50;
+        float hit = hud.ecg_impact;
+        float pulse = crit ? 0.75f + 0.25f*sinf(t_sec*6.5f) : 0.90f + 0.10f*hit;
+        float cy = iy0 + 10*u;
+        draw_glow_icon(UI_ICON_ITEM_HUD_HEALTH, ix0 + 8*u, cy, 16*u, 16*u,
+                       crit ? 255 : 140, crit ? 104 : 255, crit ? 86 : 168, 255,
+                       60, 238, 120, 120);
 
-        float ix0 = bx + 15.0f * u, iy0 = by + 11.0f * u;
-        float ix1 = bx + bw - 15.0f * u, iy1 = by + bh - 11.0f * u;
-        draw_scanlines(ix0 - 2.0f * u, iy0 - 2.0f * u, ix1 + 2.0f * u, iy1 + 2.0f * u, 3.0f * u, 20);
-
-        /* Row 1: Emerald medical cross + live ECG heartbeat scope + crisp HP% (zero redundant labels) */
-        float r1_cy = iy0 + 7.5f * u;
-        float sock = 14.5f * u;
-        draw_solid_rect(ix0, r1_cy - sock * 0.5f, ix0 + sock, r1_cy + sock * 0.5f, 6, 13, 9, 240);
-        draw_rect_border(ix0, r1_cy - sock * 0.5f, ix0 + sock, r1_cy + sock * 0.5f,
-                         fmaxf(1.0f, 1.0f * u), 70, 96, 80, 190);
-        draw_glow_icon(UI_ICON_ITEM_HUD_HEALTH, ix0 + sock * 0.5f, r1_cy,
-                       10.5f * u, 10.5f * u, 165, 255, 196, 255,
-                       46, 235, 112, 125);
-
-        float ecg_x0 = ix0 + sock + 7.0f * u, ecg_x1 = ix1 - 44.0f * u;
-        draw_ecg_trace(ecg_x0, r1_cy - 6.0f * u, ecg_x1, r1_cy + 6.0f * u,
-                       t_sec, crit ? 1.55f : (warn ? 1.22f : 1.0f), u,
-                       crit ? 240 : 72, crit ? 92 : 242, crit ? 80 : 132, 225);
-
+        /* The trace warms briefly after actual HP loss. Old samples keep
+         * their shape as the monitor settles to the new resting rate. */
+        draw_ecg_trace(ix0 + 23*u, iy0 - u, ix1 - 49*u, iy0 + 21*u, u, &hud,
+                       crit || warn ? 255 : (uint8_t)(30 + 225*hit),
+                       crit ? 86 : warn ? 186 : (uint8_t)(255 - 140*hit),
+                       crit ? 68 : warn ? 72 : 98);
         char hp_txt[16];
         snprintf(hp_txt, sizeof hp_txt, "%d%%", hud.health_pct);
-        draw_ui_string_mid(hp_txt, 2, 15.0f * u, ix1, r1_cy, 1,
-                           crit ? 255 : 226,
-                           crit ? (uint8_t)(124 + 28 * pulse) : 252,
-                           crit ? 112 : 236, 255);
+        draw_ui_string_mid(hp_txt, 2, 17*u, ix1, cy, 1, crit ? 255 : 213,
+                           crit ? (uint8_t)(104 + 42*pulse) : 255, crit ? 102 : 230, 255);
 
-        /* Row 2: Pressurized emerald glass bio-tube Health Gauge */
-        uint8_t h_dk_r = crit ? 84  : (warn ? 52  : 12);
-        uint8_t h_dk_g = crit ? 12  : (warn ? 82  : 72);
-        uint8_t h_dk_b = crit ? 10  : (warn ? 14  : 34);
-        uint8_t h_md_r = crit ? 214 : (warn ? 148 : 44);
-        uint8_t h_md_g = crit ? 46  : (warn ? 218 : 216);
-        uint8_t h_md_b = crit ? 38  : (warn ? 50  : 102);
-        uint8_t h_hi_r = crit ? 255 : (warn ? 228 : 176);
-        uint8_t h_hi_g = crit ? 156 : (warn ? 255 : 255);
-        uint8_t h_hi_b = crit ? 140 : (warn ? 158 : 206);
-        draw_auriga_gauge(ix0, iy0 + 18.0f * u, ix1, iy0 + 31.0f * u,
-                          hud.health, u, 14, pulse,
-                          h_dk_r, h_dk_g, h_dk_b,
-                          h_md_r, h_md_g, h_md_b,
-                          h_hi_r, h_hi_g, h_hi_b, 255);
+        draw_auriga_gauge(ix0, iy0 + 27*u, ix1, iy0 + 40*u, hud.health, u, 12, pulse,
+                          crit ? 84 : warn ? 100 : 8, crit ? 12 : warn ? 52 : 72, crit || warn ? 10 : 30,
+                          crit ? 214 : warn ? 230 : 16, crit ? 46 : warn ? 143 : 212, crit ? 38 : warn ? 34 : 74,
+                          crit || warn ? 255 : 106, crit ? 156 : warn ? 221 : 255, crit ? 140 : warn ? 145 : 164, 255);
 
-        /* Row 3: Ultra-slim Stamina strip (subtle when full/idle, bright when sprinting/exhausted) */
-        bool st_active = (hud.stamina < 0.995f || hud.sprint_active || hud.exhausted);
-        uint8_t st_a = st_active ? 245 : 145;
-        uint8_t s_dk_r = hud.exhausted ? 76  : 10;
-        uint8_t s_dk_g = hud.exhausted ? 24  : 68;
-        uint8_t s_dk_b = hud.exhausted ? 16  : 54;
-        uint8_t s_md_r = hud.exhausted ? 204 : 38;
-        uint8_t s_md_g = hud.exhausted ? 88  : 204;
-        uint8_t s_md_b = hud.exhausted ? 58  : 156;
-        uint8_t s_hi_r = hud.exhausted ? 255 : 168;
-        uint8_t s_hi_g = hud.exhausted ? 168 : 255;
-        uint8_t s_hi_b = hud.exhausted ? 136 : 228;
-        float st_cy = iy0 + 38.5f * u;
-        draw_icon_fit(UI_ICON_ITEM_HUD_STAMINA, ix0 + 5.5f * u, st_cy,
-                      9.5f * u, 9.5f * u, s_hi_r, s_hi_g, s_hi_b, st_a);
-        draw_auriga_gauge(ix0 + 14.0f * u, st_cy - 3.0f * u,
-                          ix1, st_cy + 3.0f * u,
-                          hud.stamina, u, 10, st_active ? 1.0f : 0.65f,
-                          s_dk_r, s_dk_g, s_dk_b,
-                          s_md_r, s_md_g, s_md_b,
-                          s_hi_r, s_hi_g, s_hi_b, st_a);
+        bool active = hud.stamina < 0.995f || hud.sprint_active || hud.exhausted;
+        uint8_t st_a = active ? 245 : 170;
+        cy = iy0 + 50*u;
+        draw_icon_fit(UI_ICON_ITEM_HUD_STAMINA, ix0 + 7*u, cy, 13*u, 13*u,
+                      hud.exhausted ? 255 : 142, hud.exhausted ? 168 : 255, hud.exhausted ? 136 : 214, st_a);
+        draw_auriga_gauge(ix0 + 20*u, cy - 5*u, ix1, cy + 5*u,
+                          hud.stamina, u, 10, active ? 1.0f : 0.65f,
+                          hud.exhausted ? 76 : 10, hud.exhausted ? 24 : 68, hud.exhausted ? 16 : 54,
+                          hud.exhausted ? 204 : 38, hud.exhausted ? 88 : 204, hud.exhausted ? 58 : 156,
+                          hud.exhausted ? 255 : 168, hud.exhausted ? 168 : 255, hud.exhausted ? 136 : 228, st_a);
 
-        float y = by + 67*u;
+        float y = my + panel_h;
         if (hud.infection.max) {
-            draw_survival_gauge(ix0, ix1, y, u, hud.infection, false, ha);
+            draw_survival_gauge(ix0, ix1, y, u, hud.infection, false, 248);
             y += 37*u;
         }
         if (hud.oxygen.max)
-            draw_survival_gauge(ix0, ix1, y, u, hud.oxygen, true, ha);
+            draw_survival_gauge(ix0, ix1, y, u, hud.oxygen, true, 248);
     } else if (hud.hud_visible && (hud.stamina < 0.995f || hud.sprint_active)) {
-        /* Fallback standalone Stamina bar when --classic-hud is requested */
-        float bx = mx, by = my + 44.0f * u;
-        float bw = 200.0f * u, bh = 30.0f * u;
+        /* Classic health ends near y=76. Allow one native row each for
+         * air and infection before placing the PC-only stamina strip. */
+        int rows = (hud.infection.max > 0) + (hud.oxygen.max > 0);
+        float bx = mx, by = (86 + 34*rows)*u;
+        float bw = panel_w, bh = 36*u;
         float cy = by + bh * 0.5f;
-        draw_panel_9slice(bx, by, bx + bw, by + bh, 8.0f * u, 232, 244, 236, 240);
+        hud_frame(bx, by, bw, bh, u, 242);
         draw_icon_fit(UI_ICON_ITEM_HUD_STAMINA, bx + 16.0f * u, cy, 12.0f * u, 12.0f * u,
                       hud.exhausted ? 255 : 168, hud.exhausted ? 150 : 255, hud.exhausted ? 120 : 228, 255);
         draw_auriga_gauge(bx + 28.0f * u, cy - 4.0f * u,
@@ -2088,21 +2119,14 @@ static void emit_stage4_hud(float vp_w, float vp_h) {
 
     /* 2. Compact Bottom-Right Tactical Weapon, Magazine Clip & Reserve Ammo Monitor */
     if (hud.hud_visible && g_modern_hud && hud.active_weapon >= 48u && hud.wheel_mode == S4_WHEEL_NONE) {
-        float ww = 240.0f * u, wh = 66.0f * u;
-        float wx = vp_w - ww - mx, wy = vp_h - wh - my;
-        uint8_t wa_h = (uint8_t)(244.0f * hud.hud_fade);
-        draw_panel_9slice(wx, wy, wx + ww, wy + wh, 10.0f * u,
-                          (uint8_t)(230.0f * hud.hud_tint_r),
-                          (uint8_t)(244.0f * hud.hud_tint_g),
-                          (uint8_t)(234.0f * hud.hud_tint_b), wa_h);
-        float ix0 = wx + 15.0f * u, iy0 = wy + 10.0f * u;
-        float ix1 = wx + ww - 15.0f * u, iy1 = wy + wh - 10.0f * u;
-        draw_scanlines(ix0 - 2.0f * u, iy0 - 2.0f * u, ix1 + 2.0f * u, iy1 + 2.0f * u, 3.0f * u, 22);
-
-        float top_cy = iy0 + 13.5f * u;
+        float wx = vp_w - panel_w - mx, wy = vp_h - panel_h - my;
+        hud_frame(wx, wy, panel_w, panel_h, u, 248);
+        float ix0 = wx + pad, iy0 = wy + pad, ix1 = wx + panel_w - pad;
+        draw_scanlines(ix0, iy0, ix1, wy + panel_h - pad, 3*u, 20);
+        float top_cy = iy0 + 14*u;
         draw_weapon_art((int)hud.active_weapon, hud.active_weapon_icon,
-                        ix0 + 46.0f * u, top_cy, 92.0f * u, 29.0f * u,
-                        245, 255, 248, 255, true);
+                        ix0 + 34*u, top_cy, 68*u, 32*u,
+                        108, 255, 162, 255, true);
         if (hud.active_weapon_mag >= 0) {
             char mbuf[24], rbuf[24];
             if (hud.active_weapon_mag_pct)
@@ -2114,8 +2138,8 @@ static void emit_stage4_hud(float vp_w, float vp_h) {
             else
                 snprintf(rbuf, sizeof rbuf, "/ %03d", hud.active_weapon_ammo);
             bool mag_empty = (hud.active_weapon_mag == 0);
-            float rw = measure_ui_string_w(rbuf, 2, 12.5f * u);
-            draw_ui_string_mid(rbuf, 2, 12.5f * u, ix1, top_cy + 2.5f * u, 1,
+            float rw = measure_ui_string_w(rbuf, 2, 14.0f * u);
+            draw_ui_string_mid(rbuf, 2, 14.0f * u, ix1, top_cy + 2.5f * u, 1,
                                146, 206, 168, 230);
             draw_ui_string_mid(mbuf, 2, 22.0f * u, ix1 - rw - 6.0f * u, top_cy, 1,
                                mag_empty ? 242 : 238,
@@ -2132,22 +2156,22 @@ static void emit_stage4_hud(float vp_w, float vp_h) {
         }
 
         /* Subtle divider + weapon name + compact keycap hints */
-        draw_solid_rect(ix0, iy0 + 30.0f * u, ix1, iy0 + 31.0f * u, 52, 82, 62, 130);
-        float bot_cy = iy0 + 39.0f * u;
+        draw_solid_rect(ix0, iy0 + 34*u, ix1, iy0 + 35*u, 52, 82, 62, 130);
+        float bot_cy = iy0 + 47*u;
         const char *wname = T.loc ? loc_get_bank_string(T.loc, "TEXTUK.TUK", hud.active_weapon_tuk) : "";
         const char *whints = (hud.active_weapon_mag >= 0) ? "{BTN_RELOAD} {BTN_WEAPON_WHEEL}" : "{BTN_WEAPON_WHEEL}";
-        float hw = measure_ui_string_w(whints, 1, 10.5f * u);
+        float hw = measure_ui_string_w(whints, 1, 12.0f * u);
         float max_nw = (ix1 - ix0) - hw - 8.0f * u;
-        float wfont = 10.5f * u;
+        float wfont = 12.0f * u;
         float nw = measure_ui_string_w(wname ? wname : "", 0, wfont);
         if (nw > max_nw && nw > 1.0f) wfont *= (max_nw / nw);
         draw_ui_string_mid(wname ? wname : "", 0, wfont, ix0, bot_cy, 0,
                            132, 224, 158, 240);
-        draw_ui_string_mid(whints, 1, 10.5f * u, ix1, bot_cy, 1,
+        draw_ui_string_mid(whints, 1, 12.0f * u, ix1, bot_cy, 1,
                            185, 212, 194, 220);
     }
 
-    /* 2b. Compact Top-Right Active Quick-Item Pill (NEVER duplicates Flashlight; shows keycards cleanly!) */
+    /* Active item and keycard count. */
     if (hud.hud_visible && g_modern_hud && hud.active_item >= 64u &&
         hud.active_item != 76u && hud.active_item != 77u && hud.wheel_mode == S4_WHEEL_NONE) {
         bool has_fl = (hud.flashlight_on || hud.flashlight_owned);
@@ -2155,21 +2179,15 @@ static void emit_stage4_hud(float vp_w, float vp_h) {
         const char *iname = T.loc ? loc_get_bank_string(T.loc, "TEXTUK.TUK", hud.active_item_tuk) : "";
         if (!iname) iname = "";
 
-        /* Dynamic sleek width: 176u standard, widens gently up to 228u for long Russian keycard names */
-        float name_w = measure_ui_string_w(iname, 0, 9.5f * u);
-        float left_pad = is_kc ? 40.0f * u : 62.0f * u;
-        float qw = fmaxf(176.0f * u, fminf(232.0f * u, left_pad + name_w + 26.0f * u));
-        float qh = 44.0f * u;
-        float qx = vp_w - qw - mx, qy = my + (has_fl ? 42.0f * u : 0.0f);
-        uint8_t qa = (uint8_t)(242.0f * hud.hud_fade);
-        draw_panel_9slice(qx, qy, qx + qw, qy + qh, 9.0f * u,
-                          (uint8_t)(230.0f * hud.hud_tint_r),
-                          (uint8_t)(244.0f * hud.hud_tint_g),
-                          (uint8_t)(234.0f * hud.hud_tint_b), qa);
-        float ix0 = qx + 13.0f * u, iy0 = qy + 8.0f * u;
-        float ix1 = qx + qw - 13.0f * u, iy1 = qy + qh - 8.0f * u;
+        float nf = 12*u;
+        float name_w = measure_ui_string_w(iname, 0, nf);
+        float qh = roundf(58*u);
+        float qx = vp_w - panel_w - mx, qy = my + (has_fl ? light_h + gap : 0);
+        uint8_t qa = 248;
+        hud_frame(qx, qy, panel_w, qh, u, qa);
+        float ix0 = qx + pad, ix1 = qx + panel_w - pad;
         float cy = qy + qh * 0.5f;
-        draw_scanlines(ix0 - 2.0f * u, iy0 - 1.0f * u, ix1 + 2.0f * u, iy1 + 1.0f * u, 3.0f * u, 18);
+        draw_scanlines(ix0, qy + pad, ix1, qy + qh - pad, 3*u, 18);
 
         float icon_cx = ix0 + 11.0f * u;
         float text_x0 = ix0 + 27.0f * u;
@@ -2186,12 +2204,11 @@ static void emit_stage4_hud(float vp_w, float vp_h) {
 
         draw_glow_icon(hud.active_item_icon, icon_cx, cy,
                        19.0f * u, 19.0f * u, 232, 252, 240, qa,
-                       64, 240, 122, (uint8_t)(82.0f * hud.hud_fade));
+                       64, 240, 122, 82);
 
         float max_tw = (ix1 - text_x0);
-        float nf = 9.5f * u;
         if (name_w > max_tw && name_w > 1.0f) nf *= (max_tw / name_w);
-        draw_ui_string_mid(iname, 0, nf, text_x0, cy - 6.5f * u, 0, 156, 228, 178, qa);
+        draw_ui_string_mid(iname, 0, nf, text_x0, cy - 8.0f * u, 0, 156, 228, 178, qa);
 
         if (is_kc) {
             char ksub[32];
@@ -2199,25 +2216,25 @@ static void emit_stage4_hud(float vp_w, float vp_h) {
                 snprintf(ksub, sizeof ksub, "%s (%d)", is_ru ? "ДОПУСК" : "PASS", hud.keycard_count);
             else
                 snprintf(ksub, sizeof ksub, "%s", is_ru ? "ДОПУСК" : "PASS");
-            draw_ui_string_mid(ksub, 2, 10.0f * u, text_x0, cy + 7.5f * u, 0, 212, 244, 220, qa);
+            draw_ui_string_mid(ksub, 2, 10.0f * u, text_x0, cy + 8.0f * u, 0, 212, 244, 220, qa);
         } else {
             char qbuf[24];
             if (hud.active_item_pct) snprintf(qbuf, sizeof qbuf, "%d%%", hud.active_item_amt);
             else snprintf(qbuf, sizeof qbuf, "x%d", hud.active_item_amt);
-            draw_ui_string_mid(qbuf, 2, 11.5f * u, text_x0, cy + 7.5f * u, 0, 236, 255, 242, qa);
+            draw_ui_string_mid(qbuf, 2, 11.5f * u, text_x0, cy + 8.0f * u, 0, 236, 255, 242, qa);
             /* Compact inline keycard count badge when carrying keycards alongside a consumable */
             if (hud.keycard_count > 0) {
-                float tab_w = measure_ui_string_w("{BTN_ITEM_WHEEL}", 1, 9.5f * u);
+                float tab_w = measure_ui_string_w("{BTN_ITEM_WHEEL}", 1, 12*u);
                 float kx = ix1 - tab_w - 10.0f * u;
                 char kcnt[16];
                 snprintf(kcnt, sizeof kcnt, "%d", hud.keycard_count);
-                draw_ui_string_mid(kcnt, 2, 10.0f * u, kx, cy + 7.5f * u, 1, 150, 246, 176, qa);
-                draw_icon_fit(UI_ICON_ITEM_KEYCARD, kx - 15.0f * u, cy + 7.5f * u,
+                draw_ui_string_mid(kcnt, 2, 10.0f * u, kx, cy + 8.0f * u, 1, 150, 246, 176, qa);
+                draw_icon_fit(UI_ICON_ITEM_KEYCARD, kx - 15.0f * u, cy + 8.0f * u,
                               12.0f * u, 12.0f * u, 150, 246, 176, qa);
             }
         }
-        draw_ui_string_mid("{BTN_ITEM_WHEEL}", 1, 9.5f * u, ix1, cy + 7.0f * u, 1,
-                           185, 212, 194, (uint8_t)(210.0f * hud.hud_fade));
+        draw_ui_string_mid("{BTN_ITEM_WHEEL}", 1, 12*u, ix1, cy + 8.0f * u, 1,
+                           185, 212, 194, 210);
     }
 
     /* Original tracker (343FC). Two mirrored 27 x 43 halves, displayed
@@ -2225,40 +2242,52 @@ static void emit_stage4_hud(float vp_w, float vp_h) {
      * Keep the full rectangular contact field, including the corners. */
     if (hud.hud_visible && g_modern_hud && hud.tracker_active &&
         hud.wheel_mode == S4_WHEEL_NONE && hud.tracker_slide < 1.0f) {
-        const float h = 156.0f * u;
-        const float w = h * (54.0f / 43.0f) * (320.0f / 368.0f);
+        const float ry = 60*u, rx = ry * (54.0f / 43.0f) * (320.0f / 368.0f);
+        const float h = 2*ry + 16*u, w = 2*rx + 16*u;
         const float tx = mx - (w + mx) * hud.tracker_slide, ty = vp_h - h - my;
         const float cx = tx + w * 0.5f, cy = ty + h * 0.5f;
-        const float rx = w * 0.32f, ry = h * 0.32f;
         const float x0 = cx - rx, x1 = cx + rx, y0 = cy - ry, y1 = cy + ry;
-        const float fade = hud.hud_fade;
-        uint8_t ta = (uint8_t)(246 * fade);
-        uint8_t tr = (uint8_t)(242 * hud.hud_tint_r);
-        uint8_t tg = (uint8_t)(250 * hud.hud_tint_g);
-        uint8_t tb = (uint8_t)(244 * hud.hud_tint_b);
-        if (T.tracker_tex)
-            push_quad(HD_TEX_TRACKER, tx, ty, tx + w, ty + h, 0, 0, 1, 1, tr, tg, tb, ta);
-        else
-            draw_panel_9slice(tx, ty, tx + w, ty + h, 10*u, tr, tg, tb, ta);
+        const uint8_t ta = 250, tr = 54, tg = 255, tb = 124;
+        if (T.slim_tracker) {
+            draw_tracker_rim(tx, ty, w, h, u);
+            draw_solid_rect(x0, y0, x1, y1, 3, 10, 5, 135);
+        } else {
+            /* Older asset packs provide a broad bezel. Reuse only the
+             * glass and build a slim surround with the shared panel. */
+            hud_frame(tx, ty, w, h, u, ta);
+            draw_solid_rect(x0, y0, x1, y1, 2, 10, 5, 245);
+            if (T.tracker_tex)
+                push_quad(HD_TEX_TRACKER, x0, y0, x1, y1, .20f, .20f, .80f, .80f, tr, tg, tb, ta);
+        }
+        draw_rect_border(x0-u, y0-u, x1+u, y1+u, u, tr, tg, tb, 78);
+        for (int i = 1; i < 10; ++i) {
+            float x = x0 + (x1-x0)*i/10.0f;
+            float y = y0 + (y1-y0)*i/10.0f;
+            float tick = (i == 5 ? 6 : 3)*u;
+            draw_solid_rect(x, y0, x+u, y0+tick, tr, tg, tb, 130);
+            draw_solid_rect(x, y1-tick, x+u, y1, tr, tg, tb, 130);
+            draw_solid_rect(x0, y, x0+tick, y+u, tr, tg, tb, 130);
+            draw_solid_rect(x1-tick, y, x1, y+u, tr, tg, tb, 130);
+        }
 
         /* The guest uses eight texture pairs, selected by its ping clock.
          * The bands separate vertically from the centre, then the whole
          * display brightens. Sample the guest phase, never the host FPS. */
         const unsigned phase = hud.tracker_phase;
-        draw_solid_rect(x0, y0, x1, y1, tr, tg, tb, (uint8_t)((phase == 6 ? 55 : 9) * fade));
+        draw_solid_rect(x0, y0, x1, y1, tr, tg, tb, phase == 6 ? 55 : 9);
         if (phase >= 1 && phase <= 5) {
             static const float band[] = {0, 0.05f, 0.14f, 0.34f, 0.62f, 0.91f};
             for (int dir = -1; dir <= 1; dir += 2) {
                 float y = cy + dir * band[phase] * ry;
                 float lo = fmaxf(y0, y - 10*u), hi = fminf(y1, y + 10*u);
-                draw_grad_rect_v(x0, lo, x1, y, tr, tg, tb, 0, tr, tg, tb, (uint8_t)(62*fade));
-                draw_grad_rect_v(x0, y, x1, hi, tr, tg, tb, (uint8_t)(62*fade), tr, tg, tb, 0);
-                draw_solid_rect(x0, y-u, x1, y+u, tr, tg, tb, (uint8_t)(90*fade));
+                draw_grad_rect_v(x0, lo, x1, y, tr, tg, tb, 0, tr, tg, tb, 62);
+                draw_grad_rect_v(x0, y, x1, hi, tr, tg, tb, 62, tr, tg, tb, 0);
+                draw_solid_rect(x0, y-u, x1, y+u, tr, tg, tb, 90);
             }
         }
-        draw_scanlines(x0, y0, x1, y1, 3*u, (uint8_t)(40*fade));
-        draw_solid_rect(cx-u, y0, cx+u, y1, tr, tg, tb, (uint8_t)(38*fade));
-        draw_solid_rect(x0, cy-u, x1, cy+u, tr, tg, tb, (uint8_t)(38*fade));
+        draw_scanlines(x0, y0, x1, y1, 3*u, 40);
+        draw_solid_rect(cx-u, y0, cx+u, y1, tr, tg, tb, 38);
+        draw_solid_rect(x0, cy-u, x1, cy+u, tr, tg, tb, 38);
         draw_solid_rect(cx-2*u, cy-2*u, cx+2*u, cy+2*u, 225, 255, 242, ta);
 
         /* 2x2 player marker and 7x7 contacts share the same coordinate
@@ -2267,41 +2296,34 @@ static void emit_stage4_hud(float vp_w, float vp_h) {
             float x = cx + hud.tracker_blips[b].nx * (26.0f/27.0f) * rx;
             float y = cy + hud.tracker_blips[b].ny * (20.0f/21.5f) * ry;
             float r = (phase == 6 ? 8.0f : 7.0f) * u;
-            draw_solid_rect(x-r, y-r, x+r, y+r, tr, tg, tb, (uint8_t)(70*fade));
-            draw_solid_rect(x-4*u, y-4*u, x+4*u, y+4*u, tr, tg, tb, ta);
+            draw_solid_rect(fmaxf(x0,x-r), fmaxf(y0,y-r), fminf(x1,x+r), fminf(y1,y+r), tr, tg, tb, 70);
+            draw_solid_rect(fmaxf(x0,x-4*u), fmaxf(y0,y-4*u), fminf(x1,x+4*u), fminf(y1,y+4*u), tr, tg, tb, ta);
             draw_solid_rect(x-2*u, y-2*u, x+2*u, y+2*u, 255, 255, 245, ta);
         }
-        float led_x = tx + w * 0.775f, led_y = ty + h * 0.115f;
-        float lr = (hud.tracker_blip_count ? 3.0f : 2.0f) * u;
-        draw_solid_rect(led_x-lr, led_y-lr, led_x+lr, led_y+lr, tr, tg, tb,
-                        hud.tracker_blip_count ? ta : (uint8_t)(115*fade));
+        float led_x = tx + w - 19*u, led_y = ty + 3.5f*u;
+        draw_solid_rect(led_x - 6*u, led_y - u, led_x + 6*u, led_y + u, tr, tg, tb,
+                        hud.tracker_blip_count ? ta : 100);
     }
 
-    /* 3. Ultra-Sleek Top-Right Tactical Flashlight Pill ([F] + icon + battery bar + %) */
-    if (hud.hud_visible && (hud.flashlight_on || (g_modern_hud && hud.flashlight_owned))) {
-        float bw = 160.0f * u, bh = 36.0f * u;
-        float bx = vp_w - bw - mx, by = my;
-        uint8_t fa = (uint8_t)((hud.flashlight_on ? 248.0f : 208.0f) * hud.hud_fade);
-        draw_panel_9slice(bx, by, bx + bw, by + bh, 8.5f * u,
-                          (uint8_t)((hud.flashlight_on ? 228.0f : 206.0f) * hud.hud_tint_r),
-                          (uint8_t)((hud.flashlight_on ? 252.0f : 220.0f) * hud.hud_tint_g),
-                          (uint8_t)((hud.flashlight_on ? 236.0f : 212.0f) * hud.hud_tint_b), fa);
-        float ix0 = bx + 13.0f * u, iy0 = by + 8.0f * u;
-        float ix1 = bx + bw - 13.0f * u, iy1 = by + bh - 8.0f * u;
-        float cy = by + bh * 0.5f;
-        draw_scanlines(ix0 - 2.0f * u, iy0 - 1.0f * u, ix1 + 2.0f * u, iy1 + 1.0f * u, 3.0f * u, 16);
+    /* Flashlight and selected item share the same right column. */
+    if (g_modern_hud && hud.hud_visible && (hud.flashlight_on || hud.flashlight_owned)) {
+        float bx = vp_w - panel_w - mx, by = my;
+        uint8_t fa = hud.flashlight_on ? 248 : 226;
+        hud_frame(bx, by, panel_w, light_h, u, fa);
+        float ix0 = bx + pad, ix1 = bx + panel_w - pad;
+        float cy = by + light_h * 0.5f;
+        draw_scanlines(ix0, by + pad, ix1, by + light_h - pad, 3*u, 16);
 
-        draw_ui_string_mid("{BTN_FLASHLIGHT}", 1, 10.5f * u, ix0, cy, 0,
-                           225, 240, 230, fa);
-        draw_glow_icon(UI_ICON_ITEM_FLASHLIGHT, ix0 + 27.0f * u, cy,
-                       14.5f * u, 14.5f * u,
+        float key_w = measure_ui_string_w("{BTN_FLASHLIGHT}", 1, 12*u);
+        float icon_x = ix0 + key_w + 14*u;
+        draw_ui_string_mid("{BTN_FLASHLIGHT}", 1, 12*u, ix0, cy, 0, 225, 240, 230, fa);
+        draw_glow_icon(UI_ICON_ITEM_FLASHLIGHT, icon_x, cy, 18*u, 18*u,
                        hud.flashlight_on ? 155 : 156,
                        hud.flashlight_on ? 255 : 182,
                        hud.flashlight_on ? 186 : 164, fa,
                        60, 240, 120, hud.flashlight_on ? 125 : 0);
         bool fl_low = (hud.flashlight_pct <= 20);
-        draw_auriga_gauge(ix0 + 39.0f * u, cy - 4.5f * u,
-                          ix1 - 33.0f * u, cy + 4.5f * u,
+        draw_auriga_gauge(icon_x + 17*u, cy - 6*u, ix1 - 44*u, cy + 6*u,
                           (float)hud.flashlight_pct / 100.0f, u, 6,
                           hud.flashlight_on ? 1.0f : 0.62f,
                           fl_low ? 82  : (hud.flashlight_on ? 12 : 16),
@@ -2316,10 +2338,10 @@ static void emit_stage4_hud(float vp_w, float vp_h) {
                           hud.flashlight_on ? 250 : 205);
         char fltxt[24];
         snprintf(fltxt, sizeof fltxt, "%d%%", hud.flashlight_pct);
-        draw_ui_string_mid(fltxt, 2, 11.0f * u, ix1, cy, 1,
-                           hud.flashlight_on ? 224 : 172,
-                           hud.flashlight_on ? 252 : 194,
-                           hud.flashlight_on ? 232 : 180, fa);
+        draw_ui_string_mid(fltxt, 2, 15*u, ix1, cy, 1,
+                           fl_low ? 255 : 214,
+                           fl_low ? 98 : 255,
+                           fl_low ? 84 : 230, fa);
     }
 
     /* 4. Sleek Contextual Interact Prompt (compact titanium strip safely above subtitle zone) */
@@ -2507,6 +2529,7 @@ static void emit_stage4_hud(float vp_w, float vp_h) {
                           218, 232, 224, (uint8_t)(235.0f * anim));
         draw_ui_string_mid(legend, 1, 13.5f * u, cx, ly + lh * 0.5f, 2, 212, 236, 220, wa);
     }
+    tint_hud(first, &hud);
 }
 
 static void emit_2k_screen(float vp_w, float vp_h) {

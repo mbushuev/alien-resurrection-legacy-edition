@@ -22,16 +22,20 @@ def main():
     parser.add_argument("source", type=Path)
     parser.add_argument("package", type=Path)
     args = parser.parse_args()
-    for name in FILES:
+    files = FILES.copy()
+    rim = "ui_design/chrome/tracker_slim.png"
+    if (args.source / rim).is_file():
+        files.append(rim)
+    for name in files:
         if not (args.source / name).is_file():
             raise SystemExit(f"Missing asset {name}")
         if (args.package / name).exists():
             raise SystemExit(f"Destination already contains {name}")
-    for name in FILES:
+    for name in files:
         dest = args.package / name
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(args.source / name, dest)
-    print(f"Installed {len(FILES)} local presentation files in {args.package}")
+    print(f"Installed {len(files)} local presentation files in {args.package}")
 
 
 if __name__ == "__main__":
