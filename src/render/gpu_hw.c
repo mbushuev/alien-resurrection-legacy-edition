@@ -1272,6 +1272,32 @@ static void grid_order(HwVertex v[3], uint16_t page, uint16_t clut) {
         (GridPlane){a,b,z-a*x-b*y,page,clut,v->info[3],0};
 }
 
+/* The guest streams these tiles to different pages, CLUTs and offsets
+ * in different rooms. Match the packed indices, before palette animation,
+ * upscaling or cache admission. Only the two relevant sizes pay for this
+ * test. GT4 grids supply the parent rectangle even after subdivision. */
+typedef enum { TILE_OTHER, TILE_SIGN, TILE_RAIL, TILE_RAIL_SIDE } DepthTile;
+
+static DepthTile depth_tile(uint16_t page, uint32_t rect) {
+    unsigned u = rect & 255, v = (rect >> 8) & 255;
+    unsigned w = ((rect >> 16) & 255) + 1 - u, h = (rect >> 24) + 1 - v;
+    if ((page & 0x180) || (u & 3) ||
+        !((w == 40 && h == 40) || (w == 8 && h == 32))) return TILE_OTHER;
+    unsigned x = (page & 15)*64 + u/4, y = ((page & 16) << 4) + v;
+    if (x + w/4 > VRAM_W || y + h > VRAM_H) return TILE_OTHER;
+    uint64_t hash = UINT64_C(14695981039346656037);
+    for (unsigned j = 0; j < h; j++)
+        for (unsigned i = 0; i < w/4; i++)
+            hash = (hash ^ g_vram[(y+j)*VRAM_W + x+i]) * UINT64_C(1099511628211);
+    switch (hash) {
+    case UINT64_C(0x2dc414dc7a8fc685): return TILE_SIGN;
+    case UINT64_C(0x7417fc1248733121): /* top cap */
+    case UINT64_C(0x1b9be154107e4f48): return TILE_RAIL;
+    case UINT64_C(0xf5fa348781277f59): return TILE_RAIL_SIDE;
+    default: return TILE_OTHER;
+    }
+}
+
 static void hw_triangle(const GpuState *s, const GVtx v[3], uint32_t flags,
                         uint16_t clut, uint16_t tpage) {
     int lim = span_limit_x(flags);
@@ -1366,19 +1392,17 @@ static void hw_triangle(const GpuState *s, const GVtx v[3], uint32_t flags,
         /* The arrow decal is coincident with its backing even when
          * either GT4 switches between 1, 4 and 16 quads. It must win
          * the tie independently of packet order and grid subdivision. */
-        bool arrow = (flags & PRIM_TEXTURED) && tpage == 25 && clut == 29276 &&
-                     v[0].uv_rect == 0xe7c3c09cu;
-        if (arrow) {
-            for (int k = 0; k < 3; k++) hv[k].w *= 1.0f - 1.0f / 8192.0f;
-        } else if (v[0].grid && v[1].grid && v[2].grid) {
+        DepthTile tile = (flags & PRIM_TEXTURED) && !s->tw_mask_x && !s->tw_mask_y
+            ? depth_tile(tpage, v[0].uv_rect) : TILE_OTHER;
+        if (tile == TILE_SIGN) {
+            /* Outrank even the last of the 32 grid layers. */
+            for (int k = 0; k < 3; k++) hv[k].w *= 1.0f - 33.0f / 65536.0f;
+        } else if (tile == TILE_OTHER && v[0].grid && v[1].grid && v[2].grid) {
             grid_order(hv, tpage, clut);
         }
-        /* The two mirrored 8x32 ladder strips overlap at their ends.
-         * Break the near-coplanar tie in the same vertical direction
-         * on both faces. Keep the centre line at the original depth. */
-        if (all_precise && (flags & PRIM_TEXTURED) && tpage == 20 &&
-            ((clut == 28352 && v[0].uv_rect == 0x3fff20f8u) ||
-             (clut == 28416 && v[0].uv_rect == 0x3ff720f0u))) {
+        /* Mirrored 8x32 ladder strips overlap at their ends. Break
+         * the tie in the same vertical direction on both faces. */
+        if (all_precise && (tile == TILE_RAIL || tile == TILE_RAIL_SIDE)) {
             /* Use the long V edge (equal U) to determine orientation
              * on both triangles. A percentage tilt grows with distance
              * and pushes the far strip through its backing. Limit the
@@ -1386,9 +1410,10 @@ static void hw_triangle(const GpuState *s, const GVtx v[3], uint32_t flags,
             int a = hv[0].u == hv[1].u ? 0 : 2;
             int b = hv[a].u == hv[1].u ? 1 : 0;
             bool upright = (hv[a].y - hv[b].y) * (hv[a].v - hv[b].v) > 0;
-            float amount = clut == 28416 ? 0.00032f : 0.00016f;
+            float amount = tile == TILE_RAIL_SIDE ? 0.00032f : 0.00016f;
+            float center = ((v[0].uv_rect >> 8) & 255) + 15.5f;
             for (int k = 0; k < 3; k++) {
-                float vdist = (hv[k].v - 47.5f) * (upright ? 1.0f : -1.0f);
+                float vdist = (hv[k].v - center) * (upright ? 1.0f : -1.0f);
                 hv[k].w += vdist * amount * fminf(hv[k].w, 19.0f);
             }
         }

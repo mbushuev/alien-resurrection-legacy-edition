@@ -90,6 +90,51 @@ def distance_probe(args, writer):
             environ["ARLE_PROBE_Z"] = old
 
 
+def turn_metrics(base, writer):
+    """Measure the same sign and two cap seams across each of three ladders."""
+    with Path(__file__).with_name("ladder_turn.csv").open(newline="") as stream:
+        samples = {int(k): np.float32(xy).reshape(3, 4, 2)
+                   for k, *xy in list(csv.reader(stream))[1:]}
+    writer.writerow(("offset", "yellow", "front_chroma", "side_chroma"))
+    results = []
+    for start in (17, 113, 223):
+        series = []
+        for k in range(start, start + 21):
+            image = cv2.imread(str(base / f"{k}.png"))
+            if image is None or image.shape != (1200, 2133, 3):
+                raise ValueError(f"Bad capture +{k}")
+            row = []
+            for i, src in enumerate(samples[k]):
+                # Fixed projected corners from the original run. Exclude
+                # foreground bars at the bottom of the sign. On each panel
+                # measure the overlap with the next panel, away from edges.
+                w, h = (120, 120) if i == 0 else (16, 180)
+                dst = np.float32([[0, 0], [w, 0], [0, h], [w, h]])
+                patch = cv2.warpPerspective(image, cv2.getPerspectiveTransform(src, dst), (w, h))
+                if i == 0:
+                    b, g, r = cv2.split(patch[4:74, 6:114].astype(float))
+                    row.append(int(((r > 25) & (r > 1.3*g) & (r > 4*b)).sum()))
+                else:
+                    # Normalize out most of the flashlight intensity change.
+                    b, g, r = cv2.split(patch[138:170, 4:12].astype(float))
+                    row.append(round(float(np.mean((r-b)/(r+g+b+1))), 5))
+            writer.writerow([k, *row])
+            series.append(row)
+        yellow, front, side = np.array(series).T
+        peaks = np.abs(np.diff([front, side], axis=1)).max(axis=1)
+        results.append((int(yellow.min()), *map(float, peaks)))
+        print("ladder", start, "min yellow, max front/side steps", results[-1])
+    return results
+
+
+def distant_turn(args, writer):
+    offsets = [k for first in (17, 113, 223) for k in range(first, first+21)]
+    capture(args, "stairs", offsets, ["--mouse", "47651:265:12:0"])
+    results = turn_metrics(args.out / "stairs", writer)
+    if not args.baseline and any(y < 500 or f > 0.03 or s > 0.03 for y, f, s in results):
+        raise ValueError("Missing arrow or unstable rail seam during yaw")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for key in ("exe", "cue", "textures", "out", "state"):
@@ -104,14 +149,17 @@ def main():
     if marker < 0 or data[marker+12:marker+16] != b"TIME":
         parser.error("Expected a USA quicksave with HOST and TIME sections")
     args.start = struct.unpack_from("<q", data, marker+4)[0]
-    if args.start not in (9322, 19799):
-        parser.error("Use a private 9322 (F5) or 19799 (ladder) copy")
+    if args.start not in (9322, 19799, 47635):
+        parser.error("Use a private 9322 (F5) 19799 (ladder) or 47635 (three ladders) copy")
     args.out.mkdir()
     with (args.out / "metrics.csv").open("x", newline="") as stream:
         writer = csv.writer(stream, lineterminator="\n")
         if args.distance_probe:
             writer.writerow(("case", "offset", "yellow_pixels"))
             distance_probe(args, writer)
+            return
+        if args.start == 47635:
+            distant_turn(args, writer)
             return
         writer.writerow(("case", "offset", "gray_mean", "shadow_gt8", "delta_gt8"))
         if args.start == 9322:
