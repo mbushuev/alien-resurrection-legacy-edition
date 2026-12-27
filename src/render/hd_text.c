@@ -1577,6 +1577,7 @@ bool hd_text_has_frame_draws(void) {
     if (g_modern_controls || g_modern_hud) {
         Stage4HudState hud;
         stage4_snapshot_hud(&hud);
+        if (!hud.in_gameplay && hud.sight >= 1 && hud.sight <= 4) return true;
         if (hud.in_gameplay &&
             (hud.wheel_mode != S4_WHEEL_NONE ||
              (hud.hud_visible && (g_modern_hud || hud.stamina < 0.995f || hud.sprint_active ||
@@ -2103,11 +2104,29 @@ static void format_ammo(char *out, size_t size, const Stage4SlotInfo *slot) {
     snprintf(out, size, "%s / %s", mag, reserve);
 }
 
+static void emit_sight(const Stage4HudState *hud, float vp_w, float vp_h, float dw, float dh) {
+    if (hud->sight >= 1 && hud->sight <= 4) {
+        /* Sample the same centre as the guest line pixel. Its projection
+         * already includes widescreen compensation. Keep a square shape. */
+        float x = (hud->aim_x + 0.5f) * vp_w / dw;
+        float y = (hud->aim_y + 0.5f) * vp_h / dh;
+        float r = fmaxf(10.0f, 16*vp_h/720.0f);
+        uint32_t begin = T.nverts;
+        push_quad(HD_TEX_FONT, x-r, y-r, x+r, y+r, -16, -16, 16, 16, 113, 244, 179, 255);
+        for (uint32_t i = begin; i < T.nverts; i++) T.verts[i].info[0] = hud->sight;
+        if (g_trace_hud_layout) LOGI("sight", "%d %d %d %.2f %.2f", hud->sight, hud->aim_x, hud->aim_y, x, y);
+    }
+}
+
 static void emit_stage4_hud(float vp_w, float vp_h, float dw, float dh) {
     if (!g_modern_controls && !g_modern_hud) return;
     Stage4HudState hud;
     stage4_snapshot_hud(&hud);
-    if (!hud.in_gameplay) return;
+    if (!hud.in_gameplay) {
+        /* An attract recording may emit just the native sight. */
+        emit_sight(&hud, vp_w, vp_h, dw, dh);
+        return;
+    }
 
     float u = vp_h / 720.0f; /* resolution-independent UI unit (1.0 at 720p) */
     uint32_t first = T.nverts;
@@ -2634,17 +2653,7 @@ static void emit_stage4_hud(float vp_w, float vp_h, float dw, float dh) {
         draw_ui_string_mid(legend, 1, 13.5f * u, cx, ly + lh * 0.5f, 2, 212, 236, 220, wa);
         trace_panel("legend", content, cx-lw*0.5f, ly, lw, lh, 8*u);
     }
-    if (hud.hud_visible && hud.sight >= 1 && hud.sight <= 4 && hud.wheel_mode == S4_WHEEL_NONE) {
-        /* Sample the same centre as the guest line pixel. Its projection
-         * already includes widescreen compensation. Keep a square shape. */
-        float x = (hud.aim_x + 0.5f) * vp_w / dw;
-        float y = (hud.aim_y + 0.5f) * vp_h / dh;
-        float r = fmaxf(10.0f, 16*u);
-        uint32_t begin = T.nverts;
-        push_quad(HD_TEX_FONT, x-r, y-r, x+r, y+r, -16, -16, 16, 16, 113, 244, 179, 255);
-        for (uint32_t i = begin; i < T.nverts; i++) T.verts[i].info[0] = hud.sight;
-        if (g_trace_hud_layout) LOGI("sight", "%d %d %d %.2f %.2f", hud.sight, hud.aim_x, hud.aim_y, x, y);
-    }
+    if (hud.hud_visible && hud.wheel_mode == S4_WHEEL_NONE) emit_sight(&hud, vp_w, vp_h, dw, dh);
     tint_hud(first, &hud);
 }
 

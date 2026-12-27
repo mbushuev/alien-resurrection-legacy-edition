@@ -864,15 +864,16 @@ void stage4_snapshot_hud(Stage4HudState *out) {
     memset(out, 0, sizeof *out);
     if (!g_modern_controls && !g_modern_hud) return;
     out->in_gameplay = hud_gameplay_visible();
-    if (!out->in_gameplay) return;
-    out->hud_visible = (mem_r32(HUD_HIDDEN_FLAG) == 0u);
     unsigned idx = (unsigned)(g_gpu_flip_counter % 3);
-    if (g_modern_hud && g_gpu_flip_counter && aim[idx].flip == g_gpu_flip_counter) {
+    if (g_modern_hud && (out->in_gameplay || mem_r32(DEMO_PLAYBACK)) &&
+        g_gpu_flip_counter && aim[idx].flip == g_gpu_flip_counter) {
         out->sight = g_crosshair;
         out->aim_x = aim[idx].x;
         out->aim_y = aim[idx].y;
     }
 
+    if (!out->in_gameplay) return;
+    out->hud_visible = (mem_r32(HUD_HIDDEN_FLAG) == 0u);
     /* Authentic PS1 HUD tint & fade from 0x8010C550 (handles desaturated/faded/dimmed HUD states!) */
     uint32_t hud_col = mem_r32(rg(0x8010C550u));
     float tr = (float)(hud_col & 0xFFu);

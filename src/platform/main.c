@@ -160,7 +160,7 @@ void platform_state_done(bool save, bool ok, const char *message) {
 }
 
 static float g_mouse_dx, g_mouse_dy;
-static uint64_t g_fps_flips, g_fps_ns;
+static uint64_t g_fps_flips, g_fps_fields, g_fps_ns;
 static long g_fps_frame;
 
 static bool g_wheels_enabled;
@@ -183,6 +183,7 @@ void platform_state_loaded(void) {
     g_cam_mouse_x = g_cam_mouse_y = 0;
     /* Restoring a state can move either counter in either direction. */
     g_fps_flips = g_gpu_flip_counter;
+    g_fps_fields = g_demo_fields;
     g_fps_frame = g_frame;
     {
         hd_text_scan_loaded_banks();
@@ -692,6 +693,7 @@ static void fps_tick(void) {
     if (!opt.headless && !g_fps_ns) {
         g_fps_ns = now;
         g_fps_flips = g_gpu_flip_counter;
+        g_fps_fields = g_demo_fields;
         g_fps_frame = g_frame;
         return;
     }
@@ -699,15 +701,21 @@ static void fps_tick(void) {
         return;
     double seconds = opt.headless ? frames / FRAME_HZ : (now - g_fps_ns) * 1e-9;
     double fps = (double)(g_gpu_flip_counter - g_fps_flips) / seconds;
+    double extra = (double)(g_demo_fields - g_fps_fields) / seconds;
     g_fps_ns = now;
     g_fps_flips = g_gpu_flip_counter;
+    g_fps_fields = g_demo_fields;
     g_fps_frame = g_frame;
     if (opt.headless) {
-        LOGI("fps", "frame %ld: game %.1f fps", g_frame, fps);
+        LOGI("fps", "frame %ld: game %.1f fps, rendered %.1f fps", g_frame, fps, fps + extra);
     } else {
         char t[128];
-        snprintf(t, sizeof t, ARLE_TITLE " - %.0f fps (%.0f%% speed)",
-                 fps, 100.0 * frames / (seconds * FRAME_HZ));
+        double speed = 100.0 * frames / (seconds * FRAME_HZ);
+        if (extra > 0)
+            snprintf(t, sizeof t, ARLE_TITLE " - %.0f fps (%.0f game, %.0f%% speed)",
+                     fps + extra, fps, speed);
+        else
+            snprintf(t, sizeof t, ARLE_TITLE " - %.0f fps (%.0f%% speed)", fps, speed);
         SDL_SetWindowTitle(g_win, t);
     }
 }
@@ -1297,7 +1305,7 @@ static void timed_present(void) {
      * image under CPU contention. Leave worker and audio priorities,
      * the process priority class and power settings alone. */
     static bool boosted;
-    bool active = g_win && g_legacy_60 && g_legacy_active && !g_turbo &&
+    bool active = g_win && g_legacy_60 && (g_legacy_active || g_legacy_title) && !g_turbo &&
                   !(SDL_GetWindowFlags(g_win) & SDL_WINDOW_MINIMIZED);
     if (active != boosted) {
         if (!SDL_SetCurrentThreadPriority(active ? SDL_THREAD_PRIORITY_HIGH :
@@ -1337,7 +1345,7 @@ static void timed_present(void) {
         g_next_frame_ns = now;
     } else if (g_next_frame_ns > now) {
         SDL_DelayNS(g_next_frame_ns - now);
-    } else if (g_legacy_active && g_legacy_60 && now - g_next_frame_ns > g_frame_ns) {
+    } else if ((g_legacy_active || g_legacy_title) && g_legacy_60 && now - g_next_frame_ns > g_frame_ns) {
         /* After a host stall, leave at most half a refresh of debt.
          * Bursting several presents in a row makes both mouse motion
          * and the audio queue jump. Do not skip any guest updates. */
@@ -1648,7 +1656,7 @@ static void parse_args(int argc, char **argv) {
                    "  --renderer sw   software renderer\n"
                    "  --sharp         nearest-neighbour scaling to the window\n"
                    "  --no-vsync      present immediately (may tear, lowest latency)\n"
-                   "  --crosshair 0..5      PS1, brackets, dot, ring, cross, hidden (HD HUD)\n"
+                   "  --crosshair 0..5      PS1, aperture, dot, ring, cross, hidden (HD HUD)\n"
                    "  --profile vanilla|legacy|modern  original, Stage 3 or current Legacy preset\n"
                    "  --loc en|ru|de|es|fr|it    HD text with local presentation assets\n"
                    "  --prompt-style pc|ps|xbox|switch  action icons\n"

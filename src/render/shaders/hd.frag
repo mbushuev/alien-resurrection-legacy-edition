@@ -22,10 +22,19 @@ void main() {
         float dot_d = radius - (v_info.x == 2u ? 1.85 : 1.08);
         float arms = 32.0;
         if (v_info.x == 1u) {
-            // Chamfered open brackets and short range marks.
-            arms = min(capsule(p, vec2(8,0), vec2(8,3.8)),
-                       capsule(p, vec2(8,3.8), vec2(5.8,6))) - 0.68;
-            arms = min(arms, capsule(p, vec2(10.5,0), vec2(12,0)) - 0.55);
+            // A small sight aperture. Subdue the phosphor rim so that
+            // the white bead remains the only bright aiming reference.
+            float aa = max(fwidth(v_uv.x), 0.25);
+            float rim = abs(radius - 4.1);
+            float ring = 1.0 - smoothstep(0.42-aa*0.52, 0.42+aa*0.52, rim);
+            float key = 1.0 - smoothstep(1.0-aa*0.56, 1.0+aa*0.56, rim);
+            float bead = 1.0 - smoothstep(1.12-aa*0.55, 1.12+aa*0.55, radius);
+            float core = 1.0 - smoothstep(1.95-aa*0.59, 1.95+aa*0.59, radius);
+            vec3 ink = mix(vec3(0.02), mix(v_col.rgb,vec3(1),0.38), ring);
+            o_col = vec4(ink,1.0) * (0.66*key*(1.0-core));
+            o_col += vec4(mix(vec3(0.015), vec3(1), bead),1.0) * core;
+            o_col *= v_col.a;
+            return;
         } else if (v_info.x == 3u) {
             arms = max(abs(radius-7.8)-0.69, 1.9-min(p.x,p.y));
             arms = min(arms, capsule(vec2(max(p.x,p.y),min(p.x,p.y)),

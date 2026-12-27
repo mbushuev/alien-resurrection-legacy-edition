@@ -637,6 +637,54 @@ static void shadow_pass(const Stage6FrameState *s6, uint32_t at, bool room, bool
     SDL_EndGPURenderPass(rp);
 }
 
+/* A DEM file supplies one input/path record for several fields. The
+ * next scene has already been submitted to the back page during that
+ * wait. Keep its geometry just until the next flip. Never replay a
+ * partial frame or keep a reference across texture eviction. */
+typedef struct {
+    HwVertex verts[16384];
+    DrawCmd draws[4096];
+    uint32_t nv, nd;
+    CameraState from, to;
+    uint64_t flip;
+    int x;
+    bool replay;
+} DemoScene;
+static DemoScene *scene;
+
+static void remember_scene(void) {
+    if (!H.dev || !g_legacy_demo || !g_pgxp || !g_camera.view_valid || (scene && scene->replay))
+        return;
+    if (!scene) scene = calloc(1, sizeof *scene);
+    if (!scene) return;
+    if (scene->flip == g_gpu_flip_counter) {
+        scene->nd = 0;
+        return;
+    }
+    bool consecutive = scene->flip + 1 == g_gpu_flip_counter;
+    scene->flip = g_gpu_flip_counter;
+    scene->from = scene->to;
+    scene->to = g_camera;
+    scene->nd = 0;
+    /* Require the full 384x240 clear, followed by a single ordering table. */
+    if (!consecutive || !scene->from.view_valid || scene->from.h != scene->to.h ||
+        H.nverts < 9 || H.nverts > SDL_arraysize(scene->verts) ||
+        H.ndraws > SDL_arraysize(scene->draws)) return;
+    int x = (int)H.verts[0].x;
+    if ((x != 0 && x != 384) || H.verts[0].y != 0 || H.verts[1].x != x + 384 ||
+        H.verts[2].y != 240 || H.draws[0].count != 6) return;
+    for (uint32_t i = 1; i < H.ndraws; i++) {
+        const DrawCmd *d = H.draws + i;
+        if (d->sx < x || d->sy < 0 || d->sx + d->sw > x + 384 || d->sy + d->sh > 240)
+            return;
+    }
+    scene->x = x;
+    scene->nv = H.nverts;
+    scene->nd = H.ndraws;
+    memcpy(scene->verts, H.verts, H.nverts * sizeof *H.verts);
+    memcpy(scene->draws, H.draws, H.ndraws * sizeof *H.draws);
+}
+
 static void flush_draws(void) {
     if (!H.ndraws) {
         H.nverts = 0;
@@ -644,6 +692,7 @@ static void flush_draws(void) {
     }
     if (g_modern_lighting && !H.s6_pipe[0][0]) init_lighting();
     ensure_cmd();
+    remember_scene();
     H.draw_count += H.ndraws;
     /* upload vertices */
     uint32_t bytes = H.nverts * (uint32_t)sizeof(HwVertex), at;
@@ -1743,6 +1792,8 @@ static void hw_vram_sync(int x, int y, int w, int h) {
 /* a save state replaced g_vram: drop queued drawing and upload all of it
  * (at native resolution; the game redraws its frame right away) */
 static void hw_vram_reload(void) {
+    free(scene);
+    scene = NULL;
     H.ndraws = 0;
     H.nverts = 0;
     H.depth_clear = true;
@@ -1842,6 +1893,13 @@ static void cache_release(SDL_GPUTexture *texture) {
      * destruction until GPU work using that texture completes. */
     for (uint32_t i = 0; i < H.ndraws; i++)
         if (H.draws[i].cached == texture || H.draws[i].material == texture) { flush_draws(); break; }
+    if (scene) {
+        for (uint32_t i = 0; i < scene->nd; i++)
+            if (scene->draws[i].cached == texture || scene->draws[i].material == texture) {
+                scene->nd = 0;
+                break;
+            }
+    }
     SDL_ReleaseGPUTexture(H.dev, texture);
 }
 
@@ -1882,7 +1940,101 @@ int render_add_image(const void *rgba, int w, int h, int pitch) {
     return H.nimages++;
 }
 
+/* Move only world vertices from the next eye towards the previous one.
+ * Both GTE matrices include nonuniform scale. Use the actual inverse so
+ * even a stationary camera with rounded Q12 coefficients has zero drift. */
+static bool camera_delta(float m[3][4], float amount) {
+    const float (*a)[4] = scene->from.view, (*b)[4] = scene->to.view;
+    float inv[3][3];
+    for (int i = 0; i < 3; i++) {
+        const float *u = b[(i+1)%3], *v = b[(i+2)%3];
+        for (int j = 0; j < 3; j++)
+            inv[j][i] = u[(j+1)%3]*v[(j+2)%3] - u[(j+2)%3]*v[(j+1)%3];
+    }
+    float det = b[0][0]*inv[0][0] + b[0][1]*inv[1][0] + b[0][2]*inv[2][0];
+    if (fabsf(det) < 0.001f) return false;
+    for (int i = 0; i < 3; i++) {
+        float offset = a[i][3] - b[i][3];
+        for (int j = 0; j < 3; j++) {
+            float d = 0;
+            for (int k = 0; k < 3; k++) d += (a[i][k]-b[i][k]) * inv[k][j];
+            d /= det;
+            if (fabsf(d) > 0.4f) return false; /* cut */
+            m[i][j] = amount * d;
+            offset -= d * b[j][3];
+        }
+        if (fabsf(offset) > 1024) return false;
+        m[i][3] = amount * offset;
+    }
+    return true;
+}
+
+static void demo_field(void) {
+    if (!g_legacy_demo) {
+        if (!scene) return;
+        free(scene);
+        scene = NULL;
+        return;
+    }
+    if (!scene || !scene->nd || scene->flip != g_gpu_flip_counter ||
+        H.ndraws || !g_demo_phase) return;
+    DisplayInfo d;
+    gpu_display_info(&d);
+    float m[3][4];
+    if (d.y || d.x != 384 - scene->x || !camera_delta(m, 1.0f - g_demo_phase)) return;
+
+    int dx = d.x - scene->x;
+    float cx = d.x + scene->to.pivot[0], cy = scene->to.pivot[1];
+    float h = scene->to.h;
+    memcpy(H.verts, scene->verts, scene->nv * sizeof *H.verts);
+    memcpy(H.draws, scene->draws, scene->nd * sizeof *H.draws);
+    for (uint32_t i = 0; i < scene->nv; i++) H.verts[i].x += dx;
+    uint32_t end = 0, moved = 0;
+    for (uint32_t i = 0; i < scene->nd; i++) {
+        DrawCmd *cmd = &H.draws[i];
+        cmd->sx += dx;
+        if (cmd->layer != LAYER_WORLD_3D && cmd->layer != LAYER_TRANSPARENT_3D) continue;
+        /* Solid and blended passes may share the same vertices. */
+        for (uint32_t j = SDL_max(cmd->first, end); j < cmd->first + cmd->count; j++) {
+            HwVertex *v = &H.verts[j];
+            float *q = v->view_pos;
+            if (!q[3] || q[2] <= 0) continue;
+            float diff[3];
+            for (int r = 0; r < 3; r++)
+                diff[r] = m[r][0]*q[0] + m[r][1]*q[1] + m[r][2]*q[2] + m[r][3];
+            float z = q[2] + diff[2];
+            if (z <= 0.25f * q[2]) return;
+            v->x += (h*g_ws_k*diff[0] - (v->x-cx)*diff[2]) / z;
+            v->y += (h*diff[1] - (v->y-cy)*diff[2]) / z;
+            if (v->w != 1.0f) v->w *= persp_w(z) / persp_w(q[2]);
+            for (int r = 0; r < 3; r++) q[r] += diff[r];
+            moved++;
+        }
+        end = cmd->first + cmd->count;
+    }
+    if (!moved) return;
+    H.nverts = scene->nv;
+    H.ndraws = scene->nd;
+    H.depth_clear = H.shadow_clear = true;
+    /* Use the very same intermediate view for the room lights and BSP
+     * transform. Keep the next recorded camera intact for the guest. */
+    CameraState saved = g_camera;
+    g_camera = scene->to;
+    for (int i = 0; i < 3; i++)
+        for (int j = 0; j < 4; j++)
+            g_camera.view[i][j] += (1.0f - g_demo_phase) *
+                (scene->from.view[i][j] - scene->to.view[i][j]);
+    scene->replay = true;
+    flush_draws();
+    scene->replay = false;
+    g_camera = saved;
+    g_demo_fields++;
+    if (g_trace_hud_layout)
+        LOGI("field", "%llu %.3f %u", (unsigned long long)g_gpu_frame_counter, g_demo_phase, moved);
+}
+
 static void hw_end_frame(void) {
+    demo_field();
     texcache_frame(g_legacy_60 && legacy_gameplay());
 }
 
@@ -2387,6 +2539,8 @@ void render_shutdown(void) {
         SDL_SubmitGPUCommandBuffer(H.cmd);
         H.cmd = NULL;
     }
+    free(scene);
+    scene = NULL;
     SDL_WaitForGPUIdle(H.dev);
     for (int i = 0; i < 2; i++)
         if (H.inflight[i]) {

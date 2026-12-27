@@ -49,7 +49,7 @@ void SLUS_800163D4(CPU *c) { vsync_wait(c, rg(0x8001F6C8u)); }
  * work is known there: the budget follows its recent peak with some margin,
  * rising at once and falling slowly, never below the player's setting. A host
  * too slow for a boosted frame caps the boost, or it would run in slow motion.
- * Attract demos do not make this call and keep the setting. */
+ * Attract demos use a different wait and their recorded step. */
 #define FRAME_WAIT_RA      rg(0x0001FC6Cu)
 #define MIN_CYCLE_SCALE    4           /* 800%, the highest setting */
 #define NO_BOOST_SCALE     32          /* 100%, the original hardware */
@@ -65,7 +65,7 @@ static uint32_t g_peak_work;
 static int g_calm_frames, g_host_over, g_host_calm;
 
 /* Compiled blocks approximate stalls. Keep the interpreter for the
- * stock budget (including the film, menus and attract sequences) and
+ * stock budget (including the film and loads) and
  * dispatch into private recompiled functions for accelerated gameplay.
  * --interpret and non-USA discs always stay interpreted. */
 static bool dynamic_dispatch;
@@ -136,14 +136,14 @@ void cpu_budget_host_time(uint64_t ns) {
     }
 }
 
-/* Legacy's automatic budget is confined to the gameplay frame loop.
- * Return to the configured stock budget on level exit or demo playback. */
+/* Separate budgets for the title loop and live gameplay. */
 static uint32_t configured_scale = NO_BOOST_SCALE;
 
 void legacy_configure(bool fps60, bool balance, uint32_t scale) {
     g_legacy_60 = fps60;
     g_legacy_balance = balance;
-    g_legacy_active = false;
+    g_legacy_active = g_legacy_title = g_legacy_demo = false;
+    g_demo_phase = 0;
     configured_scale = scale;
     cpu_budget_configure(scale);
     g_frame_work_start = -1;
@@ -220,8 +220,25 @@ static void legacy_frame(bool start) {
 void legacy_vblank(void) {
     if (!(g_legacy_60 || g_legacy_balance) || g_region != REGION_USA) return;
     uint32_t player = mem_r32(rg(0x800A49E8u));
-    if (!player || mem_r8(rg(0x800A4612u)) == 30) menu_player = player;
+    unsigned level = mem_r8(rg(0x800A4612u));
+    bool menu = level == 30 || level == 31;
+    if (!player || menu) menu_player = player;
     if (g_legacy_active) legacy_frame(false);
+
+    const Module *m = module_current();
+    uint32_t addr = player & 0x1fffffffu;
+    bool valid = g_legacy_60 && !g_legacy_active && m && !strcmp(m->name, "ALIEN.BIN") &&
+                 addr >= 0x10000 && addr <= 0x1ffe00;
+    g_legacy_demo = valid && level >= 1 && level <= 12 && mem_r32(rg(0x800A48C4u));
+    bool title = (valid && menu) || g_legacy_demo;
+    if (title != g_legacy_title) {
+        g_legacy_title = title;
+        if (!g_legacy_active)
+            cpu_budget_configure(title && configured_scale > 8 ? 8 : configured_scale);
+        g_frame_work_start = -1;
+    }
+    /* A pending menu load must reach the interpreter's VSync stack. */
+    if (title && dynamic_dispatch) g_interp_only = state_request_pending();
 }
 
 /* This call dispatches only continuous liquid/gas effects. Other callers
@@ -238,7 +255,23 @@ void ALIEN_80030E68(CPU *c) {
     bool frame = gameplay_wait && g_base_scale < NO_BOOST_SCALE;
     if (frame && g_frame_work_start >= 0)
         cpu_budget_frame_done(c->cycles - g_frame_work_start);
+    if (g_legacy_demo && (c->r[31] & 0x1fffffffu) == 0x1fb9cu) {
+        /* One input and path packet per recorded step. Wait for the
+         * remaining fields without polling input or advancing AI twice. */
+        uint32_t step = mem_r32(0x800A86A4u);
+        if (step < 1 || step > 8) step = 1;
+        uint64_t start = g_gpu_frame_counter;
+        int64_t limit = c->cycles + 10LL * PSX_NTSC_FRAME_CYCLES;
+        while (g_legacy_demo && g_gpu_frame_counter - start + 1 < step &&
+               c->cycles < limit) {
+            g_demo_phase = (float)(g_gpu_frame_counter - start) / (float)step;
+            if (c->next_event > c->cycles) c->cycles = c->next_event;
+            cpu_service_events(c);
+        }
+        g_demo_phase = g_legacy_demo ? (float)(step - 1) / (float)step : 0;
+    }
     ALIEN_80030E68__orig(c);
+    g_demo_phase = 0;
     g_frame_work_start = frame ? c->cycles : -1;
 }
 
@@ -975,7 +1008,7 @@ void ALIEN_80034A50(CPU *c) {
     /* Let the game project and smooth the target, including aim assist.
      * Suppress only its eight line packets, keeping every OT link intact.
      * Unknown packet layouts fall back to the original. */
-    bool replace = g_modern_hud && g_crosshair && !mem_r32(DEMO_PLAYBACK) && end - from == 128;
+    bool replace = g_modern_hud && g_crosshair && end - from == 128;
     for (uint32_t p = from; replace && p != end; p += 16)
         replace = mem_r32(p) >> 24 == 3 && (mem_r32(p+4) >> 24 & 0xfc) == LINE_F2;
     if (g_trace_hud_layout)

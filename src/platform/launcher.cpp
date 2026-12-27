@@ -1092,7 +1092,7 @@ void draw_settings(ImDrawList *dl) {
                "infection and oxygen gauges, Motion Tracker and quick item. Off restores the original PS1 HUD."))
         mark(&c->modern_hud);
     ImGui::BeginDisabled(!c->modern_hud);
-    static const char *const sights[] = {"PS1", "Brackets", "Dot", "Broken ring", "Fine cross", "Hidden"};
+    static const char *const sights[] = {"PS1", "Aperture", "Dot", "Broken ring", "Fine cross", "Hidden"};
     if (choice("Crosshair", &c->crosshair, sights, 6,
                "Follows the game's aim point. Choose the original crosshair, an HD design, or hide it."))
         mark(&c->crosshair);
@@ -1296,7 +1296,7 @@ void draw_settings(ImDrawList *dl) {
 
     section("GAMEPLAY");
     if (toggle("Legacy 60 FPS", &c->legacy_60,
-               "Target 60 FPS during USA gameplay with timing corrections. Menus and demos keep their original pace.")) {
+               "Target 60 FPS in USA gameplay and menus. With PGXP, the hardware renderer smooths demo camera motion between recorded updates.")) {
         if (c->legacy_60) c->cpu_pct = 100;
         mark(&c->legacy_60);
     }

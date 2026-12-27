@@ -9,6 +9,7 @@
 #include "psx.h"
 #include <math.h>
 #include "pgxp.h"
+#include "legacy.h"
 #include "widescreen.h"
 
 int g_view_distance_pct = 100;
@@ -387,7 +388,13 @@ static void rtp(CPU *c, int v, int sf, int lm, int last) {
     push_sz(c, z >> 12);
     uint32_t q = gte_divide(c, C[H] & 0xFFFF, D[SZ3]);
     int64_t px = (int64_t)q * (int16_t)D[IR1];
-    if (g_ws_enabled) /* widescreen: narrower horizontal projection */
+    /* USA attract playback uses the screen-space result of 80035160
+     * in the recorded simulation. Its two callers (one recursive) and
+     * the return from 800350BC cover both RTPT and RTPS. Widening these
+     * tests diverges at update 105. Keep the scene and sight wide. */
+    uint32_t ra = c->r[31] & 0x1fffffffu;
+    bool native_demo = g_legacy_demo && (ra == 0x35c14 || ra == 0x35660 || ra == 0x352f0);
+    if (g_ws_enabled && !native_demo) /* widescreen: narrower horizontal projection */
         px = (px * g_ws_k_fp) >> 16;
     int64_t sx = px + (int32_t)C[OFX];
     int64_t sy = (int64_t)q * (int16_t)D[IR2] + (int32_t)C[OFY];
@@ -427,7 +434,7 @@ static void rtp(CPU *c, int v, int sf, int lm, int last) {
             zf = pos[2];
         }
         double hh = (double)(C[H] & 0xFFFF);
-        double hx = (double)(int32_t)C[OFX] / 65536.0 * zf + xf * hh * g_ws_k;
+        double hx = (double)(int32_t)C[OFX] / 65536.0 * zf + xf * hh * (native_demo ? 1.0 : g_ws_k);
         double hy = (double)(int32_t)C[OFY] / 65536.0 * zf + yf * hh;
         if (zf == 0.0) /* w = 0 means unknown: put it just behind the eye */
             zf = -1.0 / 4096.0;

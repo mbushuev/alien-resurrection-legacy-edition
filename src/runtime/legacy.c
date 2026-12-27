@@ -4,7 +4,9 @@
 #include "psx.h"
 #include "legacy.h"
 
-bool g_legacy_active;
+bool g_legacy_active, g_legacy_title, g_legacy_demo;
+float g_demo_phase;
+uint64_t g_demo_fields;
 bool g_legacy_60, g_legacy_balance;
 
 const uint8_t g_legacy_sites[LEGACY_SITE_END / 4] = {
