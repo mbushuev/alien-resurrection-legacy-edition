@@ -1980,8 +1980,35 @@ static void draw_ui_string_mid(const char *utf8, int font_idx, float px_h,
     }
 }
 
-/* Both PS1 bars show what is left. Preserve a visible sliver and 1%
- * for the last tick, even at low output resolution. */
+/* The two long fills and moving ECG occupy more of the panel than the
+ * weapon or battery. Match their resting brightness to the battery
+ * without fading the bezel, glyphs or warning colors. Green is tinted
+ * to the actor at the end of the draw. */
+typedef struct {
+    uint8_t dark[3], mid[3], light[3], ink[3];
+} VitalPalette;
+
+static const VitalPalette health_normal = {
+    {  6, 48, 20}, { 12, 144, 50}, { 70, 174, 110}, {182, 218, 198}};
+static const VitalPalette stamina_normal = {
+    {  8, 48, 38}, { 26, 136, 104}, {110, 169, 150}, {54, 211, 104}};
+static const VitalPalette oxygen_normal = {
+    { 10, 48, 86}, { 33, 155, 194}, {128, 191, 212}, {98, 205, 235}};
+static const VitalPalette caution = {
+    {100, 52, 10}, {214, 134, 32}, {245, 204, 124}, {255, 190, 78}};
+static const VitalPalette danger = {
+    { 84, 12, 10}, {214, 46, 38}, {255, 145, 128}, {255, 90, 74}};
+
+static void draw_vital_bar(float x0, float y0, float x1, float y1, float fraction,
+                           float u, int ticks, float pulse, const VitalPalette *c, uint8_t alpha) {
+    /* Keep a visible sliver down to the last positive tick at 240p. */
+    if (fraction > 0) fraction = fmaxf(fraction, 2.0f / (x1 - x0 - 12*u));
+    draw_auriga_gauge(x0, y0, x1, y1, fraction, u, ticks, pulse,
+                      c->dark[0], c->dark[1], c->dark[2],
+                      c->mid[0], c->mid[1], c->mid[2],
+                      c->light[0], c->light[1], c->light[2], alpha);
+}
+
 static void draw_survival_gauge(float x0, float x1, float y, float u,
                                 Stage4Gauge gauge, bool air, uint8_t alpha) {
     const char *label = air ? "OXYGEN" : "INFECTION";
@@ -1991,20 +2018,17 @@ static void draw_survival_gauge(float x0, float x1, float y, float u,
     if (!strcmp(g_hd_text_lang, "es")) label = air ? "OXÍGENO" : "INFECCIÓN";
     if (!strcmp(g_hd_text_lang, "it")) label = air ? "OSSIGENO" : "INFEZIONE";
 
-    bool urgent = gauge.left * 100 / gauge.max <= 25;
-    bool blue = air && !urgent;
-    uint8_t r = blue ? 98 : 255, g = urgent ? 86 : blue ? 218 : 193, b = blue ? 255 : 85;
+    /* Both bars count down. Round once so 26% never shows a 25% alarm. */
+    int pct = (100 * gauge.left + gauge.max - 1) / gauge.max;
+    const VitalPalette *c = pct <= 25 ? &danger : air ? &oxygen_normal : &caution;
+    const uint8_t *ink = c->ink;
     char amount[16];
-    snprintf(amount, sizeof amount, "%d%%", (100 * gauge.left + gauge.max - 1) / gauge.max);
-    draw_solid_rect(x0, y - 10*u, x1, y - 9*u, r, g, b, alpha / 2);
-    draw_ui_string_mid(label, 0, 14*u, x0, y, 0, r, g, b, alpha);
-    draw_ui_string_mid(amount, 2, 14*u, x1, y, 1, r, g, b, alpha);
-    float fill = (float)gauge.left / gauge.max;
-    if (gauge.left) fill = fmaxf(fill, 2.0f / (x1 - x0 - 12*u));
-    draw_auriga_gauge(x0, y + 10*u, x1, y + 22*u, fill, u, 10, 1.0f,
-                      blue ? 12 : 115, urgent ? 12 : 58, blue ? 105 : 12,
-                      blue ? 39 : 233, urgent ? 48 : blue ? 186 : 149, blue ? 232 : 30,
-                      blue ? 164 : 255, urgent ? 147 : 228, blue ? 255 : 134, alpha);
+    snprintf(amount, sizeof amount, "%d%%", pct);
+    draw_solid_rect(x0, y - 10*u, x1, y - 9*u, ink[0], ink[1], ink[2], alpha / 2);
+    draw_ui_string_mid(label, 0, 14*u, x0, y, 0, ink[0], ink[1], ink[2], alpha);
+    draw_ui_string_mid(amount, 2, 14*u, x1, y, 1, ink[0], ink[1], ink[2], alpha);
+    draw_vital_bar(x0, y + 10*u, x1, y + 22*u, (float)gauge.left / gauge.max,
+                   u, 10, 1.0f, c, alpha);
 }
 
 /* HUD artwork uses green phosphor over neutral metal. Transfer only
@@ -2103,32 +2127,30 @@ static void emit_stage4_hud(float vp_w, float vp_h) {
                        26, 255, 65, 255,
                        60, 238, 120, 120);
 
-        /* The trace warms briefly after actual HP loss. Old samples keep
-         * their shape as the monitor settles to the new resting rate. */
+        const VitalPalette *hp = crit ? &danger : warn ? &caution : &health_normal;
+        /* A fresh hit warms the normal trace. Once a warning is active
+         * its hue matches both the percentage and the fill. */
         draw_ecg_trace(ix0 + 23*u, iy0 - u, ix1 - 49*u, iy0 + 21*u, u, &hud,
-                       crit || warn ? 255 : (uint8_t)(30 + 225*hit),
-                       crit ? 86 : warn ? 186 : (uint8_t)(255 - 140*hit),
-                       crit ? 68 : warn ? 72 : 98);
+                       warn ? hp->ink[0] : (uint8_t)(24 + 211*hit),
+                       warn ? hp->ink[1] : (uint8_t)(192 - 88*hit),
+                       warn ? hp->ink[2] : 78);
         char hp_txt[16];
         snprintf(hp_txt, sizeof hp_txt, "%d%%", hud.health_pct);
-        draw_ui_string_mid(hp_txt, 2, 17*u, ix1, cy, 1, crit ? 255 : 213,
-                           crit ? (uint8_t)(104 + 42*pulse) : 255, crit ? 102 : 230, 255);
+        draw_ui_string_mid(hp_txt, 2, 17*u, ix1, cy, 1, hp->ink[0],
+                           crit ? (uint8_t)(hp->ink[1] + 30*pulse) : hp->ink[1], hp->ink[2], 255);
+        draw_vital_bar(ix0, iy0 + 27*u, ix1, iy0 + 40*u, hud.health, u, 12, pulse, hp, 255);
 
-        draw_auriga_gauge(ix0, iy0 + 27*u, ix1, iy0 + 40*u, hud.health, u, 12, pulse,
-                          crit ? 84 : warn ? 100 : 8, crit ? 12 : warn ? 52 : 72, crit || warn ? 10 : 30,
-                          crit ? 214 : warn ? 230 : 16, crit ? 46 : warn ? 143 : 212, crit ? 38 : warn ? 34 : 74,
-                          crit || warn ? 255 : 106, crit ? 156 : warn ? 221 : 255, crit ? 140 : warn ? 145 : 164, 255);
-
-        bool active = hud.stamina < 0.995f || hud.sprint_active || hud.exhausted;
-        uint8_t st_a = active ? 245 : 170;
+        /* Warn before sprint cuts out. The icon stays red during cooldown
+         * even when no fill remains. Ease back to idle over the last 15%. */
+        const VitalPalette *st = hud.exhausted || hud.stamina <= 0.10f ? &danger :
+                                 hud.stamina <= 0.25f ? &caution : &stamina_normal;
+        float effort = fminf(1, (1 - hud.stamina) / 0.15f);
+        uint8_t st_a = st == &stamina_normal ? (uint8_t)(194 + 36*effort) : 245;
         cy = iy0 + 50*u;
         draw_icon_fit(UI_ICON_ITEM_HUD_STAMINA, ix0 + 7*u, cy, 13*u, 13*u,
-                      hud.exhausted ? 255 : 60, hud.exhausted ? 168 : 255, hud.exhausted ? 136 : 128, st_a);
-        draw_auriga_gauge(ix0 + 20*u, cy - 5*u, ix1, cy + 5*u,
-                          hud.stamina, u, 10, active ? 1.0f : 0.65f,
-                          hud.exhausted ? 76 : 10, hud.exhausted ? 24 : 68, hud.exhausted ? 16 : 54,
-                          hud.exhausted ? 204 : 38, hud.exhausted ? 88 : 204, hud.exhausted ? 58 : 156,
-                          hud.exhausted ? 255 : 168, hud.exhausted ? 168 : 255, hud.exhausted ? 136 : 228, st_a);
+                      st->ink[0], st->ink[1], st->ink[2], st_a);
+        draw_vital_bar(ix0 + 20*u, cy - 5*u, ix1, cy + 5*u, hud.stamina,
+                       u, 10, 0.65f + 0.35f*effort, st, st_a);
 
         float y = my + panel_h;
         if (hud.infection.max) {

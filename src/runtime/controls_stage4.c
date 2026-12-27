@@ -910,6 +910,7 @@ void stage4_snapshot_hud(Stage4HudState *out) {
     }
     out->health = (float)hp_raw / 4096.0f;
     out->health_pct = (hp_raw * 100 + 2048) / 4096;
+    if (hp_raw > 0 && !out->health_pct) out->health_pct = 1;
 
     out->stamina = C4.stamina;
     out->exhausted = C4.exhausted;
