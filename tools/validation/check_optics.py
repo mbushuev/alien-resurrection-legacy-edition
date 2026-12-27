@@ -87,7 +87,7 @@ def measure(root):
             raise ValueError("reflection washes out the distant deck")
         # A patch of shadowed wall just above the barrels. Sampling the
         # finished gun as scene light roughly doubles this patch's mean.
-        if frame("s4")[540:565, 935:975].mean() > 20:
+        if frame("s4", 27)[540:565, 935:975].mean() > 20:
             raise ValueError("weapon colour leaking into wall bloom")
 
 
