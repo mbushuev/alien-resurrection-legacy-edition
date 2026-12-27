@@ -143,21 +143,43 @@ static int room_leaf(int r, float x, float y, float z) {
 /* Besides -1 (open) the leaves hold other negative values, mostly slivers along
  * the seams between rooms. Counted as walls they would draw lines along the
  * seams, so only -2 is solid here. */
-static bool is_solid(float x, float y, float z) {
+static int room_at(float x, float y, float z) {
     for (int r = 0; r < g_room_count; r++) {
         Box b = room_box(r);
         if (box_has(&b, x, y, z) && room_leaf(r, x, y, z) != LEAF_SOLID)
-            return false;
+            return r;
+    }
+    return -1;
+}
+
+static bool is_solid(float x, float y, float z) { return room_at(x,y,z)<0; }
+
+int map_sound_room(const float p[3]) {
+    return room_at(p[0],p[1],p[2]);
+}
+
+bool map_sound_clear(const float a[3], const float b[3]) {
+    /* Keep an endpoint tolerance for wall-mounted emitters. Bound the
+     * number of probes even on a long shot across several rooms. */
+    float x=b[0]-a[0], y=b[1]-a[1], z=b[2]-a[2];
+    float length=sqrtf(x*x+y*y+z*z);
+    if (length<24) return true;
+    int steps=(int)fminf(96,ceilf((length-20)/16.f));
+    for (int i=0;i<steps;i++) {
+        float t=(10+(i+.5f)*(length-20)/steps)/length;
+        if (is_solid(a[0]+x*t,a[1]+y*t,a[2]+z*t)) return false;
     }
     return true;
 }
 
-bool map_room_spans(const float origin[3], float spans[6]) {
+bool map_sound_begin(void) {
     uint32_t map = mem_r32(MAP_PTR) & 0x1fffffffu;
-    if (map<0x10000 || map>RAM_SIZE-64 || !map_open() ||
-        (g_rooms&0x1fffffffu)>RAM_SIZE-ROOM_SIZE*g_room_count ||
-        is_solid(origin[0],origin[1],origin[2]))
-        return false;
+    return map>=0x10000 && map<=RAM_SIZE-64 && map_open() &&
+           (g_rooms&0x1fffffffu)<=RAM_SIZE-ROOM_SIZE*g_room_count;
+}
+
+bool map_room_spans(const float origin[3], float spans[6]) {
+    if (!map_sound_begin() || is_solid(origin[0],origin[1],origin[2])) return false;
     /* Only the audio probe uses a short range limit. Walk through room
      * seams and refine the first hit. No collision or discovery writes. */
     for (int i=0;i<6;i++) {

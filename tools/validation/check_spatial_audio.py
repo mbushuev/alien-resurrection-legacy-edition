@@ -62,6 +62,52 @@ def measure(folder, mode, start, end):
     return (game, av, rows("actor"), rows("arms"), rows("eye")), directions
 
 
+def check_paths(folder, label, mode):
+    lines = (folder / "run.log").read_text(errors="replace").splitlines()
+
+    def rows(tag):
+        return [s[10:].split() for s in lines if s.startswith(f"[I {tag:5}] ")]
+
+    paths, keys = rows("path"), rows("emit")
+    if mode == 0:
+        require(not paths and not keys, "Host propagation active in Classic")
+        return
+    require(paths and keys, "Missing sound path or key-on diagnostics")
+    if label.startswith("907-"):
+        alien = [r for r in paths if r[4] == "21" and 2400 < int(r[0]) < 2848]
+        require(any(float(r[8]) == 1 and float(r[9]) > 0 for r in alien), "Missing closed hatch")
+        require(any(0 < float(r[8]) < 1 for r in alien), "Missing moving hatch")
+        require(any(r[6] == r[7] != "-1" and float(r[8]) == float(r[9]) == 0 for r in alien),
+                "Alien never reached a clear path")
+        require(any(r[4] == "19" for r in paths), "Missing facehugger")
+    if label.startswith("retreat"):
+        # Follow a single stationary world emitter while the listener approaches,
+        # backs off and approaches again. The fast path must not treat a moving
+        # door as fully open on the first frame of the animation.
+        events = []
+        for r in paths:
+            if r[3] != "10e88c" or int(r[0]) < 2201:
+                continue
+            door = float(r[8])
+            state = "closed" if door == 1 else "open" if door == 0 else "moving"
+            if not events or state != events[-1]:
+                events.append(state)
+        require(events == ["closed", "moving", "open", "moving", "closed", "moving", "open"],
+                f"Unexpected door sequence {events}")
+        motor = [r for r in paths if r[4] == "245"]
+        require(motor and all(float(r[8]) == 0 for r in motor), "Motor blocked by own panel")
+    if label.startswith("pistol"):
+        shots = [r for r in keys if r[2] == "537e" and r[6:8] == ["1", "1"]]
+        ammo = {r[0]: r[2] for r in rows("arms")}
+        require(len(shots) == 3 and ammo["2305"] == "12" and ammo["2650"] == "9",
+                "Pistol shot, reverb send or ammunition mismatch")
+        require(any(r[4] == "240" for r in paths), "Missing secondary sounds")
+    if label.startswith("marine"):
+        require(any(r[2] == "63b2" and r[4] == "15" and r[6] == "1" for r in keys),
+                "Missing marine gunfire")
+        require(any(r[4] == "15" and 0 < float(r[9]) < .8 for r in paths), "Missing corner route")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("exe", "cue", "output"):
@@ -71,12 +117,14 @@ def main():
     root = opt.output.resolve()
     root.mkdir()
 
-    def replay(section, label, mode, extra):
+    def replay(section, label, mode, extra='', steps=None):
         folder = root / label
-        steps = 302 if section == "101" else 650
+        if steps is None:
+            steps = 302 if section == "101" else 650
         capture(exe, cue, folder, f"--audio-mode {mode} --trace-av --trace-actors --trace-spatial "
                 f"--wav audio.wav --frames 3010 --load-state 800:../{section}/entry.state "
                 f"--stick 2300:{steps}:128:0:128:128 {extra}")
+        check_paths(folder, label, mode)
         return measure(folder, mode, 2300, 2602 if section == "101" else 2850)
 
     for section in ("907", "101", "807"):
@@ -84,13 +132,14 @@ def main():
                 f"--poke 874:a4612:{section}:2 --poke 874:96bbe:{section}:2 "
                 "--press 1920:cross:6 --save-state 2200:entry.state")
         if section == "807":
-            _, dirs = replay(section, "marine", 2, "--press 2530:r1:40")
-            require(15 in dirs, "Missing marine")
+            for mode in (1, 2):
+                _, dirs = replay(section, f"marine-{mode}", mode, "--press 2530:r1:40")
+                if mode == 2:
+                    require(15 in dirs, "Missing marine")
             continue
         reference = None
         for mode in range(3):
-            trace, dirs = replay(section, f"{section}-{mode}", mode,
-                                 "--press 2760:r1:6" if section == "101" else "")
+            trace, dirs = replay(section, f"{section}-{mode}", mode)
             if reference is None:
                 reference = trace
             require(trace == reference, "Mixer changed gameplay, damage or A/V trace")
@@ -98,6 +147,14 @@ def main():
                 require(any(abs(az) > 165 for az, _ in dirs[21]), "Missing rear attack")
                 require(any(abs(az) < 70 for az, _ in dirs[21]), "Missing frontal approach")
                 require(any(0 < int(r[9]) < 4096 for r in trace[0]), "No damage in live fight")
+
+    for label, section, extra, steps in (
+        ("retreat", "101", "--stick 2400:185:128:255:128:128 --stick 2680:160:128:0:128:128", 88),
+        ("pistol", "907", "--press 2370:r1:6 --press 2425:r1:6 --press 2630:r1:6", 650),
+    ):
+        a, _ = replay(section, label + "-1", 1, extra, steps)
+        b, _ = replay(section, label + "-2", 2, extra, steps)
+        require(a == b, f"Mixer affected {label} replay")
 
     _, dirs = replay("907", "turn", 2, "--mouse 2570:18:27:0 --press 2630:r1:6")
     require(max(el for _, el in dirs[19]) > 60, "Missing elevated facehugger")

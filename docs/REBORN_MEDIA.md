@@ -12,7 +12,11 @@ Open **Settings → Audio** in the launcher or **F2 → Settings → Audio**. Th
 | Enhanced | Catmull-Rom interpolation, floating-point 24-voice mix, directional room reflections, a diffuse stereo tail and soft limiting |
 | 3D Binaural (HRTF) | Enhanced plus directional cues for headphones, based on the camera and current game emitters |
 
-Both Reborn modes sample the static collision geometry around the listener. Six early returns follow the distances to the walls, floor and ceiling. Their positions change as you turn. An eight-line network controls the later, diffuse decay. The game controls distance, activity and effect sends. The room receives the original stereo sends before the headphone filters. It does not simulate moving obstacles or diffraction.
+Both Reborn modes sample the static collision geometry around the listener. Six early returns follow the distances to the walls, floor and ceiling. Their positions change as you turn. An eight-line network controls the later, diffuse decay. The game controls distance, activity and effect sends. Room sends use the signal after obstruction and before the headphone filters.
+
+Both modes track sliding door travel and routes between connected rooms. Behind a closed panel, high frequencies fall off more than low frequencies. When a wall interrupts a direct path, the sound can arrive from a connecting passage or around a nearby corner. The static hull and live door openings approximate the environment. Other moving props and individual surface materials are outside this model.
+
+The same processing covers every verified world emitter, including enemies, weapons, impacts and machinery. Your own weapon and footsteps still excite the room when the game enables their effect send. Menu sounds, speech and non-positional tracks keep their original routing.
 
 For 3D Binaural, select stereo headphones and disable additional virtual surround processing. The renderer interpolates ear filters and delays from 368 [MIT KEMAR measurements](https://sound.media.mit.edu/resources/KEMAR.html) by Bill Gardner and Keith Martin. Copyright 1994 MIT Media Laboratory. Elevation is clamped below −40°. Perceived height and front/back separation vary with the listener. Player-owned footsteps and channels without a verified world position keep their game stereo balance.
 

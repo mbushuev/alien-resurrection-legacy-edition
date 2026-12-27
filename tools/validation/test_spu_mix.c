@@ -102,6 +102,45 @@ static double test_room(float scale) {
     return decay/(el+er);
 }
 
+/* Compare transfer at the same two frequencies. No WAV or disc required. */
+static double transmission(float door, float bend, float hz) {
+    Propagation s={0};
+    propagation_target(&s,door,bend,0,0);
+    double in=0,out=0;
+    for (int i=0;i<8820;i++) {
+        float l=1,r=1,send;
+        float x=sinf(hz*(6.283185307f/44100)*i);
+        float y=propagate(&s,x,&l,&r,&send);
+        CHECK(isfinite(send) && l==1 && r==1);
+        if (!door && !bend) CHECK(y==x && send==x);
+        if (i>=4410) { in+=x*x; out+=y*y; }
+    }
+    return 10*log10(out/in);
+}
+
+static void test_paths(void) {
+    CHECK(transmission(0,0,100)==0);
+    double bass=transmission(1,0,100), high=transmission(1,0,6000);
+    double partial=transmission(.5f,0,6000), corner=transmission(0,.48f,6000);
+    printf("Closed 100 Hz %.2f / 6 kHz %.2f dB; partial %.2f, corner %.2f dB at 6 kHz\n",
+           bass,high,partial,corner);
+    CHECK(bass>-10 && bass<-5 && high<bass-10);
+    CHECK(partial>high && partial<-2 && corner>high && corner<-2);
+    Propagation s={0};
+    propagation_target(&s,0,0,0,0);
+    float l,r,send,prev=0;
+    for (int i=0;i<10000;i++) {
+        if (i==200) propagation_target(&s,1,0,-1,1);
+        if (i==4800) propagation_target(&s,0,0,0,0);
+        l=r=1;
+        float x=propagate(&s,1,&l,&r,&send);
+        if (i>0) CHECK(fabsf(x-prev)<.003f);
+        if (i==4700) CHECK(l>r*3 && x<.45f && send>x && send<1);
+        prev=x;
+    }
+    CHECK(l==1 && r==1 && prev==1);
+}
+
 int main(void) {
     CHECK(cubic_sample(-1,0,1,2,.25f)==.25f);
     CHECK(cubic_sample(-4,7,9,17,0)==7 && cubic_sample(-4,7,9,17,1)==9);
@@ -113,6 +152,7 @@ int main(void) {
     }
     CHECK(room_gain(0)==0 && room_gain(-6144)==-room_gain(6144));
     test_ears();
+    test_paths();
     double small=test_room(1),large=test_room(3);
     CHECK(large>small*2);
     puts("SPU interpolation, limiting, ear filters and room decay OK");

@@ -115,6 +115,7 @@ set(RUNTIME_SRC
   src/runtime/verify.c
   src/runtime/widescreen.c
   src/runtime/automap.c
+  src/runtime/sound_path.c
   src/runtime/native.c
   src/runtime/legacy.c
   src/runtime/loc_engine.c

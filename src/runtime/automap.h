@@ -23,6 +23,11 @@ typedef struct AutomapView {
 /* the game drew its HUD this frame: the player is in play */
 void automap_game_frame(void);
 
+/* Read-only sound queries run together on the simulation thread. */
+bool map_sound_begin(void);
+int map_sound_room(const float point[3]);
+bool map_sound_clear(const float a[3], const float b[3]);
+
 /* First static hull along -X,+X,-Y,+Y,-Z,+Z from the listener.
  * Read-only query, independent of explored sections or the map overlay. */
 bool map_room_spans(const float origin[3], float spans[6]);

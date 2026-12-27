@@ -10,6 +10,7 @@
 #include "savestate.h"
 #include "camera.h"
 #include "automap.h"
+#include "sound_path.h"
 #include "spu_mix.h"
 
 #define SPU_RAM_SIZE 0x80000
@@ -49,7 +50,10 @@ static bool trace_spatial;
 static struct {
     Room room;
     SpatialVoice voice[24];
-    unsigned refresh, trace_at;
+    Propagation propagation[24];
+    SoundPath path[24];
+    unsigned refresh, clock, probed, new_keys;
+    bool scene_set, mapped;
     bool reverb;
 } fx;
 
@@ -66,47 +70,84 @@ static uint32_t sound_ptr(uint32_t addr) {
     return p >= 0x10000 && p <= 0x1ffc00 && !(p&3) ? p : 0;
 }
 
+static unsigned actor_type(uint32_t actor) {
+    return actor ? mem_r16(actor+0x142) : 0;
+}
+
 /* US ALIEN.BIN. 800278FC allocates a 20-byte voice node, 800279C8
  * publishes both links. 80028364 updates emitter XYZ in Q12 and bypasses
  * position for flag 400. Never spatialize a stolen or detached channel. */
-static void locate_voices(unsigned frame) {
-    bool trace_position = trace_spatial && fx.room.cursor-fx.trace_at>=1024;
-    if (trace_position) fx.trace_at=fx.room.cursor;
+static void locate_voices(unsigned frame, uint32_t sends) {
     uint32_t manager = sound_ptr(0xa468c);
     uint32_t pool = manager ? sound_ptr(manager+0x38) : 0;
     uint32_t eye = sound_ptr(0xa49fc);
     uint32_t player = sound_ptr(0xa49e8);
     bool valid = g_camera.view_valid && eye && pool && mem_r32(pool+4)==24 &&
                  (mem_r32(manager+8)&0x1fffffff)==0x28e6c;
+    float listener[3]={0};
+    if (valid)
+        for (int j=0;j<3;j++) listener[j]=(int32_t)mem_r32(eye+0x30+j*4)/4096.f;
+    bool refresh=!fx.scene_set || fx.clock-fx.probed>=768;
+    if (refresh) {
+        fx.scene_set=true;
+        fx.probed=fx.clock;
+        fx.mapped=valid && mem_r16(0xa4610)==2 && mem_r8(0xa4612)>0 &&
+                  mem_r8(0xa4612)<=12 && sound_path_begin(listener);
+    }
     for (unsigned i=0; i<24; ++i) {
         SpatialVoice *v = fx.voice+i;
+        Propagation *filter=fx.propagation+i;
+        SoundPath *path=fx.path+i;
         uint32_t node = pool+0x88+20*i;
         uint32_t link = valid && V[i].phase != ADSR_OFF && mem_r16(node+12)==i
                         ? sound_ptr(node+8) : 0;
         uint32_t owner = link ? link-4 : 0;
+        uint32_t actor = link ? sound_ptr(owner+0x30) : 0;
+        uint32_t flags = link ? mem_r32(owner+0x48) : 0;
+        if (trace_spatial && ((fx.new_keys>>i)&1))
+            LOGI("emit","%u %u %x %x %u %x %u %u %04x %04x",frame,i,V[i].start,
+                 actor,actor_type(actor),flags,(sends>>i)&1,player && actor==player,V[i].vol_l,V[i].vol_r);
         /* Self sounds originate directly under the listener. Turning and
          * camera bob must not throw a footstep from one ear to the other. */
-        uint32_t actor = link ? sound_ptr(owner+0x30) : 0;
         if (!link || (actor && actor==player) || sound_ptr(owner+12) != node ||
-            (mem_r32(owner+0x48)&0x401)!=1 ||
+            (flags&0x401)!=1 ||
             !(mem_r32(owner+0x34)|mem_r32(owner+0x38)|mem_r32(owner+0x3c))) {
+            if (v->owner) propagation_target(filter,0,0,0,0);
             v->owner = 0;
             continue;
         }
-        float delta[3], local[3];
-        for (int j=0; j<3; ++j)
-            delta[j] = ((float)(int32_t)mem_r32(owner+0x34+j*4) -
-                        (float)(int32_t)mem_r32(eye+0x30+j*4))/4096.f;
-        for (int j=0; j<3; ++j) {
+        float source[3],delta[3],local[3];
+        for (int j=0;j<3;j++) source[j]=(int32_t)mem_r32(owner+0x34+j*4)/4096.f;
+        bool probe=refresh || v->owner!=owner;
+        if (probe) {
+            *path=fx.mapped ? sound_path_to(source,actor) :
+                            (SoundPath){.listener=-1,.source=-1};
+        }
+        float steer=path->redirected ? (path->bend ? .90f : .65f*path->door) : 0;
+        for (int j=0;j<3;j++) {
+            delta[j]=source[j]-listener[j];
+            if (steer) delta[j]+=steer*(path->via[j]-source[j]);
+        }
+        for (int j=0;j<3;j++) {
             const float *row = g_camera.view[j];
             local[j] = row[0]*delta[0]+row[1]*delta[1]+row[2]*delta[2];
         }
-        if (trace_spatial && (v->owner != owner || (actor && trace_position)))
-            LOGI("hrtf","voice %u owner %x flags %x XYZ %.1f %.1f %.1f vol %04x %04x frame %u actor %x type %u",
-                 i,owner,mem_r32(owner+0x48),local[0],local[1],local[2],V[i].vol_l,V[i].vol_r,frame,actor,actor ? mem_r16(actor+0x142) : 0);
+        if (probe) {
+            float length=sqrtf(local[0]*local[0]+local[1]*local[1]+local[2]*local[2]);
+            propagation_target(filter,path->door,path->bend,local[0]/fmaxf(1,length),steer);
+            if (trace_spatial) {
+                LOGI("path","%u %u %x %x %u %x %d %d %.3f %.3f %.0f %.0f %.0f %.0f %.0f %.0f",
+                     frame,i,V[i].start,actor,actor_type(actor),flags,path->listener,path->source,
+                     path->door,path->bend,source[0],source[1],source[2],path->via[0],path->via[1],path->via[2]);
+                if (mix_mode==2 && (v->owner!=owner || actor))
+                    LOGI("hrtf","voice %u owner %x flags %x XYZ %.1f %.1f %.1f vol %04x %04x frame %u actor %x type %u",
+                         i,owner,flags,local[0],local[1],local[2],V[i].vol_l,V[i].vol_r,frame,actor,actor_type(actor));
+            }
+        }
         v->owner = owner;
-        spatial_target(v,local[0],local[1],local[2]);
+        if (mix_mode==2) spatial_target(v,local[0],local[1],local[2]);
     }
+    fx.new_keys=0;
 }
 
 static struct {
@@ -306,8 +347,10 @@ static void adsr_step(Voice *v) {
 }
 
 static void key_on(int i) {
-    if (mix_mode == 2) {
+    if (mix_mode) {
+        fx.new_keys|=1u<<i;
         memset(fx.voice+i,0,sizeof fx.voice[i]);
+        memset(fx.propagation+i,0,sizeof fx.propagation[i]);
         fx.refresh = 0;
     }
     Voice *v = &V[i];
@@ -518,6 +561,7 @@ static void update_room(void) {
             if (norm>.001f) right[j]=row[j]/norm;
         }
         valid=map_room_spans(origin,spans);
+        if (valid && fx.mapped) sound_path_walls(spans);
     }
     if (!valid && r->configured) return;
     room_configure(r,spans,right);
@@ -553,9 +597,10 @@ void spu_generate(int16_t *out, int frames) {
     for (int f0 = 0; f0 < frames; f0 += BATCH) {
         int n = frames - f0 < BATCH ? frames - f0 : BATCH;
         cdrom_audio_pull(cdbuf, n);
+        if (mix_mode && fx.refresh == 0)
+            locate_voices((unsigned)(S.last_time/PSX_NTSC_FRAME_CYCLES),S.eon);
         if (mix_mode && (S.ctrl&0x80)) update_room();
-        if (mix_mode == 2 && fx.refresh == 0)
-            locate_voices((unsigned)(S.last_time/PSX_NTSC_FRAME_CYCLES));
+        fx.clock+=n;
         fx.refresh = (fx.refresh+1)&7;
         for (int k = 0; k < n; k++) {
             int32_t ml = 0, mr = 0, rl = 0, rr = 0;
@@ -573,10 +618,13 @@ void spu_generate(int16_t *out, int frames) {
                 int32_t s = voice_tick(i,prev,&smooth);
                 if (mix_mode) {
                     float gl=gain(v->vol_l), gr=gain(v->vol_r);
+                    float send=smooth;
+                    if (fx.propagation[i].started)
+                        smooth=propagate(fx.propagation+i,smooth,&gl,&gr,&send);
                     float a=smooth*gl, b=smooth*gr;
                     if ((S.eon>>i)&1) {
-                        send_l+=a;
-                        send_r+=b;
+                        send_l+=send*gl;
+                        send_r+=send*gr;
                     }
                     if (mix_mode==2 && (fx.voice[i].owner || fx.voice[i].level))
                         spatial_mix(fx.voice+i,smooth*sqrtf(.5f*(gl*gl+gr*gr)),&a,&b);

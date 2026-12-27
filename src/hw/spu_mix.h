@@ -222,6 +222,61 @@ static inline float room_gain(int16_t vol) {
     return x/(.155f+.67f*fabsf(x));
 }
 
+/* Transmission separates low-frequency leakage through a closed hatch
+ * from the brighter sound diffracting around a corner. Smooth all mix
+ * controls, including pan, across successive geometry samples. */
+typedef struct {
+    float door, bend, pan_l, pan_r, redirect;
+} Transmission;
+
+typedef struct {
+    Transmission now, target;
+    float low, mid;
+    bool started;
+} Propagation;
+
+static inline void propagation_target(Propagation *s, float door, float bend, float pan, float steer) {
+    pan=fminf(1,fmaxf(-1,pan));
+    s->target=(Transmission){door,bend,sqrtf(1-.90f*pan),sqrtf(1+.90f*pan),steer};
+    if (!s->started) {
+        s->now=s->target;
+        s->started=true;
+    }
+}
+
+static inline float propagate(Propagation *s, float x, float *l, float *r, float *send) {
+    Transmission *p=&s->now;
+    const float rate=.0024f;
+    p->door+=rate*(s->target.door-p->door);
+    p->bend+=rate*(s->target.bend-p->bend);
+    p->redirect+=rate*(s->target.redirect-p->redirect);
+    p->pan_l+=rate*(s->target.pan_l-p->pan_l);
+    p->pan_r+=rate*(s->target.pan_r-p->pan_r);
+    if (!s->target.door && p->door<.0001f) p->door=0;
+    if (!s->target.bend && p->bend<.0001f) p->bend=0;
+    if (!s->target.redirect && p->redirect<.0001f) p->redirect=0;
+    if (p->redirect>0) {
+        float amp=sqrtf(.5f*((*l)*(*l)+(*r)*(*r)));
+        *l+=p->redirect*(copysignf(amp*p->pan_l,*l)-*l);
+        *r+=p->redirect*(copysignf(amp*p->pan_r,*r)-*r);
+    }
+    /* At 44.1 kHz these poles are near 740 Hz and 2.8 kHz. Keep the
+     * filters warm on clear paths. A direct sightline is bit-transparent. */
+    s->low+=.10f*(x-s->low);
+    s->mid+=.33f*(x-s->mid);
+    if (fabsf(s->low)<1e-18f) s->low=0;
+    if (fabsf(s->mid)<1e-18f) s->mid=0;
+    if (!p->door && !p->bend) { *send=x; return x; }
+    float low=s->low, mid=s->mid-low, high=x-s->mid;
+    float direct=1-.56f*p->door;
+    float corner=1-.54f*p->bend;
+    float y=low+mid*(1-.82f*p->door)*(1-.56f*p->bend)
+               +high*(1-.96f*p->door)*(1-p->bend);
+    /* Preserve some diffuse energy without a bright unfiltered leak. */
+    *send=y*(1-.43f*p->door)*(1-.30f*p->bend);
+    return y*direct*corner;
+}
+
 static inline int16_t finish_sample(float x) {
     float over = fabsf(x)-26500.f;
     if (over > 0) x = copysignf(26500.f+6267.f*(over/(over+6267.f)),x);
