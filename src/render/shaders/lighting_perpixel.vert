@@ -21,7 +21,7 @@ layout(set = 1, binding = 0) uniform Stage6VertUni {
     mat4 light_view_proj;
     vec2 vram_size;
     uint use_view_proj;
-    float normal_bias;
+    float pad;
     vec4 view_to_world[3];
 } u;
 
@@ -45,23 +45,5 @@ void main() {
                        dot(u.view_to_world[1], probe),
                        dot(u.view_to_world[2], probe));
 
-    if (in_view_pos.w > 0.5) {
-        vec3 shadow_pos = in_view_pos.xyz;
-        float nlen = length(in_normal);
-        float vlen = length(in_view_pos.xyz);
-        if (nlen > 0.001 && vlen > 0.001 && u.normal_bias > 0.0) {
-            vec3 N = in_normal / nlen;
-            float nv = dot(N, -in_view_pos.xyz / vlen);
-            if (nv < 0.0) {
-                N = -N;
-                nv = -nv;
-            }
-            // Fade out normal_bias smoothly on grazing angles so sign flips near nv==0 never flicker
-            float bias_scale = smoothstep(0.10, 0.40, nv);
-            shadow_pos += N * (u.normal_bias * bias_scale);
-        }
-        v_shadow_coord = u.light_view_proj * vec4(shadow_pos, 1.0);
-    } else {
-        v_shadow_coord = vec4(0.0, 0.0, 0.0, 0.0);
-    }
+    v_shadow_coord = u.light_view_proj * vec4(pos, 1.0);
 }

@@ -15,6 +15,8 @@ layout(location = 0) out vec4 o_col;
 layout(set = 2, binding = 0) uniform sampler2D vram;
 layout(set = 2, binding = 1) uniform sampler2D decoded;
 layout(set = 2, binding = 2) uniform sampler2D shadow_map;
+layout(set = 2, binding = 3) uniform sampler2D room_map;
+layout(set = 2, binding = 4) uniform sampler2D surface_map;
 
 struct GpuLight {
     vec3 pos;
@@ -26,10 +28,10 @@ struct GpuLight {
     float cos_outer;
     uint flags;
     uint mask;
-    uint pad1;
+    uint shadow_slot;
 };
 
-layout(std430, set = 2, binding = 3) readonly buffer LightBuffer {
+layout(std430, set = 2, binding = 5) readonly buffer LightBuffer {
     GpuLight lights[64];
     uvec2 cells[];
 } lb;
@@ -48,7 +50,7 @@ layout(std140, set = 3, binding = 0) uniform Stage6FragUni {
     uint flags;
     uint pass;
     uint cell_count;
-    uint pad1;
+    float lamp_tan_half;
 } u;
 
 #include "common.glsl"
@@ -62,6 +64,7 @@ const uint F_ENABLE_LIGHTING = 1u;
 const uint F_ENABLE_SHADOWS  = 2u;
 const uint F_ENABLE_SPECULAR = 4u;
 const uint F_ENABLE_FOG      = 8u;
+const uint F_ENABLE_BOUNCE = 32u;
 const uint F_DITHER_PS1      = 16u;
 
 const float PI = 3.14159265;
@@ -104,39 +107,133 @@ vec4 jinc2(vec2 pos, ivec2 size) {
     return clamp(sum / max(0.001, weights), 0.0, 1.0);
 }
 
-// Gather returns SW, SE, NE, NW. Compare before interpolation so a
-// silhouette can move by fractions of a texel without interpolating depth.
-float visibility(vec4 depths, vec2 uv, float receiver) {
-    vec4 lit = step(depths, vec4(receiver));
-    vec2 f = fract(uv / u.shadow_texel_size - 0.5);
+// Reverse-Z on a triangle is affine in projected UV. Reconstruct the
+// receiving plane at EACH gathered texel, including fractional offsets.
+// SW, SE, NE, NW. Positive residuals are nearer than the surface.
+vec4 blockers(vec4 depths, vec2 st, vec2 offset, float z, vec2 slope) {
+    vec2 delta = floor(st + offset) - st;
+    float first = z + dot(delta, slope);
+    return depths - (first + vec4(slope.y, slope.x + slope.y, slope.x, 0.0));
+}
+
+float filtered_visibility(vec4 gap, vec2 st) {
+    vec4 lit = step(gap, vec4(0.0));
+    vec2 f = fract(st);
     return mix(mix(lit.w, lit.z, f.x), mix(lit.x, lit.y, f.x), f.y);
 }
 
-float sample_flashlight_shadow(vec4 sc, float ndotl) {
-    if (sc.w <= 0.001)
-        return 1.0;
+// Gather at the exact footprint centre. On hardware rounding sampler
+// coordinates to fixed point, floor(uv * size) can disagree by one
+// column with the actual gather at texel boundaries.
+vec4 beam_depths(vec2 st) {
+    return textureGather(shadow_map, (floor(st) + 1.0) * u.shadow_texel_size);
+}
+
+float beam_tap(vec2 st, vec2 off, float z, vec2 slope) {
+    vec4 d = beam_depths(st + off);
+    return filtered_visibility(blockers(d, st, off, z, slope), st + off);
+}
+
+float sample_flashlight_shadow(vec4 sc, vec3 Ng, vec3 ray, vec3 axis) {
+    if (sc.w <= 0.001) return 1.0;
     vec3 proj = sc.xyz / sc.w;
     vec2 uv = vec2(proj.x * 0.5 + 0.5, 0.5 - proj.y * 0.5);
     if (any(greaterThan(abs(uv - 0.5), vec2(0.497))) || proj.z <= 0.0 || proj.z >= 1.0)
         return 1.0;
 
-    // Reverse-Z depth + near/(far-near) is proportional to 1/z.
-    // A constant depth offset would detach distant shadows quadratically.
+    // Project the unperturbed face normal into the lamp basis. Avoid
+    // derivatives across alpha tests and divergent light loops.
+    vec3 right = normalize(vec3(axis.z, 0.0, -axis.x));
+    vec3 down = cross(axis, right);
     float q = proj.z + u.shadow_near_ratio;
-    float receiver = proj.z + q * u.shadow_texel_size * (0.50 + 1.6 * (1.0 - clamp(ndotl, 0.0, 1.0)));
-    vec4 depths = textureGather(shadow_map, uv);
-    float center = visibility(depths, uv, receiver);
-    // Estimate blocker separation from the center footprint. A fixed kernel
-    // in the lamp's projection avoids screen-space rotation noise in motion.
-    float gap = max(dot(max(depths - receiver, vec4(0.0)), vec4(0.25)) / q, 0.0);
-    float radius = u.shadow_texel_size * (0.76 + 1.22 * smoothstep(0.0, 0.32, gap));
+    float du = 2.0 * u.shadow_texel_size * u.lamp_tan_half;
+    vec2 slope = vec2(dot(Ng, right), dot(Ng, down)) *
+                 (du * q * sc.w / min(dot(Ng, ray), -0.01 * sc.w));
+    // Allow only interpolation round-off and subpixel raster snapping.
+    float z = proj.z + q * 0.000055 + 0.030 * length(slope);
+    vec2 st = uv / u.shadow_texel_size - 0.5;
+    vec4 gap = blockers(beam_depths(st), st, vec2(0), z, slope);
+    float center = filtered_visibility(gap, st);
+    // Relative blocker separation (receiverZ / blockerZ - 1). Keep
+    // contact edges tight, widen only behind a genuinely closer blocker.
+    float separation = dot(max(gap, vec4(0.0)), vec4(0.25)) / q;
+    float radius = 0.38 + 1.85 * smoothstep(0.0, 0.28, separation);
     vec2 dx = radius * vec2(0.924, 0.383);
     vec2 dy = vec2(-dx.y, dx.x);
-    float edges = visibility(textureGather(shadow_map, uv + dx), uv + dx, receiver)
-                + visibility(textureGather(shadow_map, uv - dx), uv - dx, receiver)
-                + visibility(textureGather(shadow_map, uv + dy), uv + dy, receiver)
-                + visibility(textureGather(shadow_map, uv - dy), uv - dy, receiver);
+    float edges = beam_tap(st, dx, z, slope) + beam_tap(st, -dx, z, slope)
+                + beam_tap(st, dy, z, slope) + beam_tap(st, -dy, z, slope);
     return 0.24 * center + 0.19 * edges;
+}
+
+// Sample a small reflective shadow map around the receiver. Reconstruct
+// both positions in lamp space from reverse Z, with the receiver depth
+// as unit length. The donor normal is octahedrally packed into 2x8 bits.
+vec3 indirect_sample(vec2 uv, vec2 offset, float q, vec3 ray, vec3 Ng,
+                     vec3 right, vec3 down) {
+    vec2 sample_uv = uv + offset;
+    ivec2 pixel = ivec2(sample_uv / u.shadow_texel_size);
+    float depth = texelFetch(shadow_map, pixel, 0).r;
+    vec4 packed_data = texelFetch(surface_map, pixel, 0);
+    float z = q / (depth + u.shadow_near_ratio);
+    vec3 other = z * (ray + 2.0 * u.lamp_tan_half * (right * offset.x + down * offset.y));
+    vec3 delta = other - ray;
+    float d2 = max(dot(delta, delta), 1e-6);
+    vec3 dir = delta * inversesqrt(d2);
+    vec2 p = packed_data.zw * 2.0 - 1.0;
+    vec3 normal = vec3(p, 1.0 - abs(p.x) - abs(p.y));
+    normal.xy -= clamp(-normal.z, 0.0, 1.0) * mix(vec2(-1), vec2(1), greaterThanEqual(p,vec2(0)));
+    normal = normalize(normal);
+    if (dot(normal, other) > 0.0) normal = -normal;
+    float incidence = max(0.0, -dot(normal, normalize(other)));
+    float transfer = max(0.0, dot(Ng, dir)) * max(0.0, -dot(normal, dir));
+    // Reject distant discontinuities, back sides and coplanar samples.
+    float falloff = 1.0 - smoothstep(0.0025, 0.0144, d2);
+    uvec2 bytes = uvec2(round(packed_data.xy * 255.0));
+    uint rgb = bytes.x + (bytes.y << 8);
+    vec3 diffuse = vec3((uvec3(rgb) >> uvec3(11,5,0)) & uvec3(31,63,31)) / vec3(31,63,31);
+    return diffuse * (transfer * incidence * falloff);
+}
+
+vec3 local_bounce(vec4 sc, vec3 normal, vec3 ray, vec3 axis) {
+    vec3 proj = sc.xyz / sc.w;
+    vec2 uv = vec2(0.5 + proj.x * 0.5, 0.5 - proj.y * 0.5);
+    if (any(greaterThan(abs(uv - 0.5), vec2(0.46)))) return vec3(0);
+    vec3 right = normalize(vec3(axis.z,0,-axis.x));
+    vec3 down = cross(axis, right);
+    float q = proj.z + u.shadow_near_ratio;
+    vec3 sum = vec3(0);
+    const vec2 taps[4] = vec2[4](vec2(0.024,0.009),vec2(-0.009,0.024),
+                                 vec2(-0.024,-0.009),vec2(0.009,-0.024));
+    for (int i = 0; i < 4; ++i)
+        sum += indirect_sample(uv, taps[i], q, ray / sc.w, normal, right, down);
+    return sum * 0.125;
+}
+
+// Six 90 degree views in +X,-X,+Y,-Y,+Z,-Z order. The vertical
+// faces use +X for "up", matching stage6_build_spot_matrix.
+float room_visibility(vec3 ray, vec3 N, float radius, uint slot) {
+    vec3 a = abs(ray);
+    int k = a.x >= a.y && a.x >= a.z ? 0 : (a.y >= a.z ? 1 : 2);
+    float z = a[k];
+    if (z <= radius / 512.0) return 1.0;
+    float s = sign(ray[k]);
+    int face = 2 * k + (s < 0.0 ? 1 : 0);
+    vec3 right = k == 2 ? vec3(s,0,0) : vec3(0,0,-s);
+    vec3 down = k == 1 ? vec3(-1,0,0) : vec3(0,1,0);
+    vec2 uv = 0.5 + 0.5 * vec2(dot(right, ray), dot(down, ray)) / z;
+    vec2 atlas = vec2(textureSize(room_map, 0));
+    float size = atlas.x / 3.0;
+    vec2 origin = vec2(face % 3, face / 3 + 2 * (int(slot) - 1)) * size;
+    vec2 st = uv * size - 0.5;
+    float q = radius / (511.0 * z);
+    vec2 slope = vec2(dot(N, right), dot(N, down)) *
+                 (2.0 * q * z / (size * min(dot(N, ray), -0.01 * z)));
+    float receiver = q - 1.0 / 511.0 + 0.00009 * q + 0.04 * length(slope);
+    // Keep every footprint inside its tile, including the last texel.
+    vec2 tc = clamp(st, vec2(0), vec2(size - 1.001));
+    vec4 depths = textureGather(room_map, (origin + floor(tc) + 1.0) / atlas);
+    vec4 gap = blockers(depths, st, tc - st, receiver, slope);
+    return filtered_visibility(gap, tc);
 }
 
 // Mikkelsen screen-space derivative micro-normal from texture luminance gradient
@@ -270,7 +367,7 @@ void main() {
 
         vec3 lit_diff = max(baked, u.ambient_rgb);
         vec3 lit_spec = vec3(0.0);
-        float baked_luma = dot(baked, luma_weights);
+        vec3 blocked_room = vec3(0.0);
         uint cell_lights = 0u;
         bool have_cell = false;
 
@@ -304,7 +401,7 @@ void main() {
             float ndotl = clamp(dot(N, ldir), 0.0, 1.0) * horizon;
             float r2 = d2 / (L.radius * L.radius);
             float window = 1.0 - r2;
-            float atten = window * window / (1.0 + (beam ? 1.85 : 2.4) * r2);
+            float atten = window * window / (1.0 + (beam ? 1.55 : 2.4) * r2);
             vec3 tint = L.color;
             float reflectance = u.specular_strength * (beam ? 1.15 : 1.85);
 
@@ -317,12 +414,13 @@ void main() {
                 float core = smoothstep(0.915, 0.999, cosine);
                 atten *= spill * (0.34 + 0.66 * core);
                 tint *= mix(vec3(0.965, 0.985, 1.0), vec3(1.075, 1.015, 0.98), core);
-                if (weapon) atten *= 0.32;
+                if (weapon) atten *= 0.26;
                 float visibility = ((u.flags & F_ENABLE_SHADOWS) != 0u)
-                    ? sample_flashlight_shadow(v_shadow_coord, face_cos) : 1.0;
-                // Small diffuse fill only where the original room is lit.
-                // Never reflect the direct beam through a shadow.
-                lit_diff += tint * (0.012 * L.intensity * atten * min(baked_luma, 1.0) * ndotl);
+                    ? sample_flashlight_shadow(v_shadow_coord, Ng, -to_light, L.dir) : 1.0;
+                if ((u.flags & F_ENABLE_BOUNCE) != 0u && atten > 0.005 && v_shadow_coord.w > 0.01) {
+                    vec3 indirect = local_bounce(v_shadow_coord, Ng, -to_light, L.dir);
+                    lit_diff += tint * indirect * (L.intensity * atten);
+                }
                 atten *= visibility;
                 lit_diff += tint * (L.intensity * atten * ndotl) * (vec3(1.0) - F0);
             } else {
@@ -330,6 +428,14 @@ void main() {
                 // the supplemental per-pixel detail by the local illumination.
                 float support = dot(baked, tint) / max(dot(tint, vec3(1.0)), 0.001);
                 atten *= smoothstep(0.008, 0.18, support);
+                if (!weapon && L.shadow_slot != 0u) {
+                    float vis = room_visibility(-to_light, Ng, L.radius, L.shadow_slot);
+                    // The guest already mixed the diffuse light into the
+                    // vertices. Remove only a bounded estimate in the
+                    // source's colour channels. Never darken the torch.
+                    blocked_room += tint * (0.50 * L.intensity * atten * ndotl * (1.0 - vis));
+                    atten *= vis;
+                }
                 vec3 direct = tint * (L.intensity * atten);
                 lit_diff += min(direct * (0.16 * ndotl), baked * 0.18);
                 if ((L.flags & LIGHT_SEGMENT) != 0u) reflectance *= 0.78;
@@ -346,6 +452,7 @@ void main() {
         // applying a second gamma curve to the game's diffuse image. A toe
         // limits the lift on almost black textures. A smooth cap on the
         // aggregate response protects seams lit by several overlapping lamps.
+        lit_diff -= min(blocked_room, 0.45 * baked);
         vec3 diffuse = albedo * lit_diff;
         vec3 floor_rgb = diffuse + 0.075;
         vec3 reflected = 0.060 * lit_spec / (0.060 + lit_spec);

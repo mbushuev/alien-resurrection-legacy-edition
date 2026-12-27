@@ -1598,7 +1598,7 @@ static void parse_args(int argc, char **argv) {
                    "  --prompt-style pc|ps|xbox|switch  action icons\n"
                    "  --modern-controls, --modern-hud, --modern-lighting (requires PGXP)\n"
                    "  --no-modern-controls, --classic-hud, --no-hd-text, --no-modern-lighting\n"
-                   "  --no-room-relight, --no-room-masks, --no-light-specular  lighting diagnostics\n"
+                   "  --no-room-relight, --no-room-masks, --no-room-shadows, --no-light-bounce, --no-light-specular  lighting diagnostics\n"
                    "  --trace-lighting, --force-flashlight, --no-flashlight-shadows  diagnostics\n"
                    "  --pgxp-cpu --pgxp-cull --pgxp-cache --pgxp-depth --no-pgxp-depth --pgxp-tolerance 0..16\n"
                    "  --msaa off|2|4|8 --downsample off|box|lanczos --true-color --dither\n"
@@ -1908,6 +1908,10 @@ static void parse_args(int argc, char **argv) {
             g_cfg.modern_lighting = true;
         } else if (!strcmp(a, "--no-modern-lighting")) {
             g_cfg.modern_lighting = false;
+        } else if (!strcmp(a, "--no-light-bounce")) {
+            g_disable_light_bounce = true;
+        } else if (!strcmp(a, "--no-room-shadows")) {
+            g_disable_room_shadows = true;
         } else if (!strcmp(a, "--no-room-masks")) {
             g_disable_room_masks = true;
         } else if (!strcmp(a, "--no-room-relight")) {

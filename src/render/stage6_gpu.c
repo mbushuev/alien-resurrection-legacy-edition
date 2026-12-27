@@ -18,6 +18,8 @@ bool g_stage6_force_flashlight = false;
 bool g_disable_lamp_shadows = false;
 bool g_disable_room_relight = false;
 bool g_disable_room_masks = false;
+bool g_disable_room_shadows = false;
+bool g_disable_light_bounce = false;
 bool g_disable_light_specular = false;
 
 typedef struct {
@@ -230,6 +232,46 @@ void stage6_extract_frame_lights(void) {
     lamp_level = fminf(1, fmaxf(0, level / peak));
 }
 
+// Budget two cubemaps for the strongest nearby point sources. Tubes
+// have no single centre of projection. Leave those on the BSP path.
+static void select_room_shadows(void) {
+    static uint32_t previous[STAGE6_ROOM_SHADOWS];
+    float ranked[STAGE6_ROOM_SHADOWS] = {0};
+    S6.room_count = 0;
+    if (g_disable_room_shadows) return;
+    for (uint32_t i = 0; i < S6.light_count; i++) {
+        Stage6GpuLight *l = &S6.lights[i];
+        if (l->flags & (STAGE6_LIGHT_SPOT | STAGE6_LIGHT_SEGMENT)) continue;
+        if (l->radius < 24.0f * S6.world_to_gte_scale) continue;
+        float range = l->radius * l->radius;
+        float d2 = vec3_dot(l->pos, l->pos);
+        if (d2 > 6.25f * range) continue;
+        float peak = fmaxf(l->color[0], fmaxf(l->color[1], l->color[2]));
+        float score = peak * l->intensity * range / (range + d2);
+        // Keep close ties from alternating on every small camera motion.
+        for (uint32_t j = 0; j < STAGE6_ROOM_SHADOWS; ++j)
+            if (l->mask && previous[j] == l->mask) score *= 1.15f;
+        uint32_t slot = 0;
+        while (slot < STAGE6_ROOM_SHADOWS && ranked[slot] >= score) ++slot;
+        if (slot == STAGE6_ROOM_SHADOWS) continue;
+        for (uint32_t j = STAGE6_ROOM_SHADOWS - 1; j > slot; --j) {
+            ranked[j] = ranked[j-1];
+            S6.room_index[j] = S6.room_index[j-1];
+        }
+        ranked[slot] = score;
+        S6.room_index[slot] = i;
+        if (S6.room_count < STAGE6_ROOM_SHADOWS) S6.room_count++;
+    }
+    memset(previous, 0, sizeof previous);
+    for (uint32_t j = 0; j < S6.room_count; ++j) {
+        Stage6GpuLight *l = &S6.lights[S6.room_index[j]];
+        l->shadow_slot = j + 1;
+        previous[j] = l->mask;
+        if (g_trace_lighting)
+            LOGI("cube", "%u %u %08x", (unsigned)g_gpu_flip_counter, j, l->mask);
+    }
+}
+
 void stage6_sync_camera_lights(void) {
     float charge = g_stage6_force_flashlight ? 1.0f : lamp_level;
     float wscale = detect_world_scale();
@@ -267,12 +309,16 @@ void stage6_sync_camera_lights(void) {
         L->color[0] = 0.86f;
         L->color[1] = 0.96f;
         L->color[2] = 1.00f;
-        L->intensity = 1.86f * charge;
+        /* Compress the guest's periodic 83-100% bulb ripple near full
+         * power. Both directions still follow the live switch ramp. */
+        float t = fminf(1, fmaxf(0, (charge - 0.12f) / 0.86f));
+        float output = charge + (1 - charge) * (t * t * (3 - 2 * t));
+        L->intensity = 2.30f * output;
         L->cos_inner = 0.974f;
         L->cos_outer = 0.825f;
         L->flags = STAGE6_LIGHT_ACTIVE | STAGE6_LIGHT_SPOT | STAGE6_LIGHT_CAST_SHADOW;
         stage6_build_spot_matrix(S6.light_view_proj, L->pos, L->dir,
-                                 1.29f, STAGE6_LAMP_NEAR * wscale, L->radius);
+                                 STAGE6_LAMP_FOV, STAGE6_LAMP_NEAR * wscale, L->radius);
         S6.has_shadow_caster = !g_disable_lamp_shadows;
     }
 
@@ -310,6 +356,7 @@ void stage6_sync_camera_lights(void) {
         }
     }
 
+    select_room_shadows();
     if (g_trace_lighting)
         LOGI("light", "%u %u %u %u %u", (unsigned)g_gpu_flip_counter,
              (unsigned)(charge * 10000.0f + 0.5f), S6.light_count, (unsigned)S6.has_shadow_caster,

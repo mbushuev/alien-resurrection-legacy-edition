@@ -12,6 +12,7 @@ layout(location = 6) in vec3 in_normal;
 layout(location = 0) out vec2 v_uv;
 layout(location = 1) flat out uvec4 v_info;
 
+layout(location = 2) flat out vec3 v_normal;
 layout(set = 1, binding = 0) uniform ShadowVertUni {
     mat4 light_view_proj;
 } u;
@@ -22,6 +23,7 @@ void main() {
     } else {
         gl_Position = u.light_view_proj * vec4(in_view_pos.xyz, 1.0);
     }
+    v_normal = in_normal;
     v_uv = in_uv;
     v_info = in_info;
 }

@@ -23,6 +23,8 @@ extern bool g_stage6_force_flashlight;
 extern bool g_disable_lamp_shadows;
 extern bool g_disable_room_relight;
 extern bool g_disable_room_masks;
+extern bool g_disable_room_shadows;
+extern bool g_disable_light_bounce;
 extern bool g_disable_light_specular;
 bool stage6_is_lamp(uint32_t p);
 
@@ -30,6 +32,7 @@ typedef struct Stage6FrameState {
     Stage6GpuLight lights[STAGE6_MAX_LIGHTS];
     uint32_t cells[STAGE6_MAX_CELLS][2]; /* SSBO tail, adjacent to lights */
     uint32_t cell_count;
+    uint32_t room_count, room_index[STAGE6_ROOM_SHADOWS];
     float view_to_world[3][4];
     uint32_t light_count;
     float ambient_rgb[3];
