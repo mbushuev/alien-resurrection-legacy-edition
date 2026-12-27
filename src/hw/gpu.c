@@ -368,6 +368,13 @@ static void draw_polygon(const uint32_t *w) {
         flags |= PRIM_WEAPON;
     else if (g_ot_slot >= WS_OVERLAY_SLOTS)
         flags |= PRIM_WORLD;
+    /* The guest draws its cursor behind the text. In Pause the opaque
+     * HD terminal covers it. Carry the cursor with the same flipped
+     * ordering table as its labels, including the shorter pause strip. */
+    if (g_hd_text_enabled && g_ot_slot == 2 && tex && quad &&
+        ((tpage == 0xbe && clut == 0x7db0 && v[2].y-v[0].y == 10) ||
+         (tpage == 0x3f && clut == 0x7ffc && v[2].y-v[0].y == 5)))
+        hd_text_menu_cursor(v[0].y - (tpage == 0x3f));
     queue_triangle(v, flags);
     if (quad)
         queue_triangle(v + 1, flags);
@@ -834,6 +841,17 @@ void gpu_display_info(DisplayInfo *d) {
     d->interlaced = interlace;
     d->pal = (D.mode >> 3) & 1;
     d->hres = hres;
+}
+
+/* The original display options move the NTSC scan window via GP1.
+ * Keep the selected offset for the 384-dot game pages only. */
+void gpu_calibration_offset(float *x, float *y) {
+    *x = *y = 0;
+    if (D.mode != 0x40 || D.h_end-D.h_start != 384*7) return;
+    if (abs(D.h_start - 539) <= 32*7 && abs(D.v_start - 16) <= 24) {
+        *x = (D.h_start - 539)/(384.0f*7.0f);
+        *y = (D.v_start - 16)/240.0f;
+    }
 }
 
 /* Active NTSC picture for the game's 384-dot double buffer. GP1(06h)

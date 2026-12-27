@@ -33,6 +33,7 @@ def report(folder, check=False):
     import statistics
 
     rows, flips, fields, pace = {}, {}, set(), {}
+    motion = {}
     with (folder / "run.log").open(encoding="utf-8", errors="replace") as stream:
         for line in stream:
             tag, sep, values = line.partition("] ")
@@ -44,6 +45,8 @@ def report(folder, check=False):
                 assert 0 < float(values[1]) < 1 and int(values[2]) > 0
                 assert f not in fields
                 fields.add(f)
+                if len(values) >= 6:
+                    motion[f] = tuple(map(int, values[3:6]))
             elif tag.rstrip() == "[I av":
                 flips[f] = int(values[1])
             elif tag.rstrip() == "[I pace":
@@ -91,10 +94,17 @@ def report(folder, check=False):
         print(f"{name} {a}..{b}  {duration:.3f}s  through update {rows[b][4]}  "
               f"guest {count/duration:.2f} + {len(extra)} redraws = {rate:.2f} fps  "
               f"median/p99 {statistics.median(intervals):.2f}/{p99:.2f} ms")
+        if extra and motion:
+            counts = [sum(motion[f][i] > 0 for f in extra) for i in range(3)]
+            print(f"  moving geometry beyond camera, fields with world/gun/effects "
+                  f"{counts[0]}/{counts[1]}/{counts[2]} of {len(extra)}")
         seen.add(name)
         if check:
             assert rate > 55, (name, rate)
             if name == "demo 9.1":
+                fight = [motion[f] for f in sorted(extra) if 3290 <= f < 3330 and f in motion]
+                assert len(fight) >= 20 and sum(w > 50 and g > 50 for w, g, _ in fight) >= 16, \
+                    "dual-pistol replay lost its independent world or weapon animation"
                 assert rows[b][4] == 714 and b-a == 1997
                 assert tuple(v // 4096 for v in rows[b][11:14]) == (1725, 54, 1188)
             if name == "demo 8.5" and b < max(rows) - 1:

@@ -27,8 +27,13 @@ def main():
     rim = "ui_design/chrome/tracker_slim.png"
     if (args.source / rim).is_file():
         files.append(rim)
+    splash = "ui_design/screens_16x9/ready/splash_dark.png"
+    override = args.source / "ui_design/screens_16x9/ready/splash_reborn.png"
+    sources = {name: args.source / name for name in files}
+    if override.is_file():
+        sources[splash] = override
     for name in files:
-        if not (args.source / name).is_file():
+        if not sources[name].is_file():
             raise SystemExit(f"Missing asset {name}")
         if (args.package / name).exists():
             raise SystemExit(f"Destination already contains {name}")
@@ -41,7 +46,7 @@ def main():
             data["host_ui"] = json.loads(ui.read_text(encoding="utf-8"))["host_ui"]
             dest.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         else:
-            shutil.copyfile(args.source / name, dest)
+            shutil.copyfile(sources[name], dest)
     print(f"Installed {len(files)} local presentation files in {args.package}")
 
 

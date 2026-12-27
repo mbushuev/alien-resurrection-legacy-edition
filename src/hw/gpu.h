@@ -92,3 +92,5 @@ extern const GpuBackend g_gpu_sw;
 extern const GpuBackend *g_gpu_backend;
 
 static inline int32_t sext11(int32_t v) { return (int32_t)((uint32_t)v << 21) >> 21; }
+
+void gpu_calibration_offset(float *x, float *y);

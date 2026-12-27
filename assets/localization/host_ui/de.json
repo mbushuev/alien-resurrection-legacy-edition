@@ -399,6 +399,15 @@
     "press...": "drücken…",
     "the file is damaged": "Die Datei ist beschädigt",
     "Game saved": "Spiel gespeichert",
-    "Game loaded": "Spiel geladen"
+    "Game loaded": "Spiel geladen",
+    "calib_title": "Bildschirm einstellen",
+    "calib_dark": "Spiele am besten in einem dunklen Raum.",
+    "calib_dim": "Stelle die Bildschirmhelligkeit auf das Minimum und erhöhe sie langsam,",
+    "calib_left": "bis die linke Silhouette gerade noch zu erkennen ist.",
+    "calib_edges": "Alle vier Ecken sollten sichtbar sein. Verschiebe das Bild mit den Richtungstasten.",
+    "menu_adjust_value": "Ändern",
+    "menu_choose_action": "Wählen",
+    "menu_go_back": "Zurück",
+    "menu_continue_action": "Fortsetzen"
   }
 }

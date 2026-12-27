@@ -46,6 +46,7 @@ void hd_text_queue(const char *utf8, int align, int x, int y,
                    int *out_final_x, int *out_final_y);
 
 /* Frame synchronization: called from gpu.c on GP1(05) display flip */
+void hd_text_menu_cursor(int y);
 void hd_text_on_flip(void);
 void hd_text_clear_all(void);
 
@@ -56,6 +57,7 @@ void hd_screen_update(const uint16_t *vram, int dx, int dy, int dw, int dh,
                       bool rgb24, bool widescreen_active);
 bool hd_screen_is_active(void);
 bool hd_text_menu_has_back(void);
+bool hd_text_calibration(void);
 bool hd_text_is_skip_screen(void);
 
 /* GPU submission from gpu_hw.c display_pass */

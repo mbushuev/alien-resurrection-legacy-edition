@@ -399,6 +399,15 @@
     "press...": "premi…",
     "the file is damaged": "Il file è danneggiato",
     "Game saved": "Partita salvata",
-    "Game loaded": "Partita caricata"
+    "Game loaded": "Partita caricata",
+    "calib_title": "Regolazione schermo",
+    "calib_dark": "Si consiglia di giocare al buio.",
+    "calib_dim": "Riduci al minimo la luminosità dello schermo, poi aumentala gradualmente",
+    "calib_left": "finché la sagoma a sinistra non è appena visibile.",
+    "calib_edges": "Verifica che i quattro angoli siano visibili. Sposta l’immagine con i tasti direzionali.",
+    "menu_adjust_value": "Modifica",
+    "menu_choose_action": "Seleziona",
+    "menu_go_back": "Indietro",
+    "menu_continue_action": "Riprendi"
   }
 }

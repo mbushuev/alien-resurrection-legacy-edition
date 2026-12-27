@@ -173,8 +173,9 @@ bool texrep_quad(const GpuState *s, const GVtx q[4], uint16_t tpage, uint16_t cl
 void texrep_new_frame(void) {
     for (int i = 0; i < g_ngroups; i++) {
         Group *g = &g_groups[i];
-        if (g->peak)
-            g->last_peak = g->peak;
+        /* A hidden title may return with a zero-alpha first layer.
+         * Do not replay the last fully lit logo across the gap. */
+        g->last_peak = g->peak;
         g->peak = 0;
         g->drawn = false;
     }

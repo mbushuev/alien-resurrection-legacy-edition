@@ -62,7 +62,7 @@ static struct {
     int npokes;
     struct {
         long frame; long len; uint16_t button;
-        bool sprint, map;
+        bool sprint, map, menu_accept, menu_back;
         bool s4_interact, s4_reload, s4_flashlight;
         bool s4_wpn_wheel, s4_itm_wheel, s4_wheel_next, s4_quick_item;
     } presses[256];
@@ -165,8 +165,11 @@ static uint64_t g_fps_flips, g_fps_fields, g_fps_ns;
 static long g_fps_frame;
 
 static bool g_wheels_enabled;
+static uint16_t menu_latched;
+static unsigned menu_held;
 
 void platform_state_loaded(void) {
+    menu_latched = menu_held = 0;
     flashlight_sfx_stop();
     g_pending_frames = 0;
     /* sound queued from before the load, the pacing clock and mouse motion
@@ -363,6 +366,39 @@ static bool map_combo(bool *pressed) {
     return latched;
 }
 
+/* Use the displayed page for navigation. The controller diagram contains
+ * a "Pause" label and the calibration image has no text commands. */
+static void menu_input(uint16_t *buttons, bool accept, bool back, bool click) {
+    uint16_t b = *buttons;
+    DisplayInfo di;
+    gpu_display_info(&di);
+    bool calibration = hd_text_calibration();
+    bool nested = calibration || hd_text_menu_has_back();
+    bool skip = !nested && (di.rgb24 || movie_inset() || mem_r32(rg(0x800A48C4u)) ||
+                            hd_screen_is_active() || (g_hd_text_enabled && hd_text_is_skip_screen()));
+    /* The HD prompts show the east button for Back. The disc expects
+     * Triangle. Retain the original binding as a second way out. */
+    if (nested && (b & PAD_CIRCLE))
+        b = (uint16_t)((b & ~PAD_CIRCLE) | PAD_TRIANGLE);
+    /* Keep a press bound to its first action until release. An empty
+     * field after Resume looks like an intro. Cross would toggle crouch
+     * as the player returns, so Escape must never synthesize Cross. */
+    enum { KEY_NONE, KEY_BACK, KEY_ACCEPT, KEY_CLICK };
+    unsigned key = back ? KEY_BACK : accept ? KEY_ACCEPT : click ? KEY_CLICK : KEY_NONE;
+    if (key != menu_held) {
+        menu_held = key;
+        if (key == KEY_BACK) menu_latched = nested ? PAD_TRIANGLE : PAD_START;
+        else if (key && skip) menu_latched = PAD_START | PAD_CROSS;
+        else if (key == KEY_ACCEPT) menu_latched = calibration ? PAD_TRIANGLE : PAD_CROSS;
+        else menu_latched = 0;
+    }
+    if (menu_latched) {
+        b &= (uint16_t)~(PAD_START | PAD_CROSS | PAD_TRIANGLE);
+        b |= menu_latched;
+    }
+    *buttons = b;
+}
+
 static void poll_input(void) {
     bool sprint = false, map = false;
     bool s4_int = false, s4_rel = false, s4_fl = false;
@@ -405,6 +441,18 @@ static void poll_input(void) {
         }
         b |= fb;
         lx = f[0], ly = f[1], rx = f[2], ry = (uint8_t)(0x60 + f[3] / 4);
+    }
+    bool menu_accept = false, menu_back = false, menu_click = false;
+    bool live = g_modern_controls && !movie_inset() && stage4_is_gameplay_live();
+    if (g_modern_controls && opt.npresses) {
+        for (int i = 0; i < opt.npresses; ++i) {
+            if (g_frame < opt.presses[i].frame || g_frame >= opt.presses[i].frame + opt.presses[i].len) continue;
+            menu_accept |= opt.presses[i].menu_accept;
+            menu_back |= opt.presses[i].menu_back;
+            /* Script the default Escape binding as well as the PC
+             * shortcut, including the live side of a pause edge. */
+            if (opt.presses[i].menu_back) b |= PAD_START;
+        }
     }
     if (!opt.headless && !opt.window_test) {
         /* keyboard, mouse buttons and controller through the bindings
@@ -456,9 +504,8 @@ static void poll_input(void) {
             s4_iw  |= kb[SDL_SCANCODE_TAB];
             for (int k = 0; k < 8; k++)
                 if (kb[SDL_SCANCODE_1 + k]) s4_direct_wpn = k + 1;
-            bool s4_live = !movie_inset() && stage4_is_gameplay_live();
             /* In live gameplay, prevent modern PC keys from simultaneously firing legacy PS1 bindings */
-            if (s4_live) {
+            if (live) {
                 if (kb[SDL_SCANCODE_E])   b &= (uint16_t)~PAD_CIRCLE;
                 if (kb[SDL_SCANCODE_R])   b &= (uint16_t)~PAD_L1;
                 if (kb[SDL_SCANCODE_Q])   b &= (uint16_t)~PAD_L2;
@@ -478,44 +525,21 @@ static void poll_input(void) {
                     }
                 }
             } else {
-                /* Detect FMV intro movies (24-bit MDEC), 2K splash screens, attract demos, or
-                 * 1-line PRESS START prompts so Space / Enter / LMB / Esc all skip immediately! */
-                DisplayInfo di;
-                gpu_display_info(&di);
-                bool in_demo = (mem_r32(rg(0x800A48C4u)) != 0u);
-                bool skip_screen = di.rgb24 || movie_inset() || hd_screen_is_active() || in_demo ||
-                                   (g_hd_text_enabled && hd_text_is_skip_screen());
-                if (skip_screen) {
-                    if (kb[SDL_SCANCODE_RETURN] || kb[SDL_SCANCODE_KP_ENTER] ||
-                        kb[SDL_SCANCODE_SPACE] || kb[SDL_SCANCODE_ESCAPE] ||
-                        (g_mouse_buttons & SDL_BUTTON_LMASK) != 0u) {
-                        b |= (uint16_t)(PAD_START | PAD_CROSS);
-                    }
-                } else {
-                    /* Intuitive PC menu navigation: ENTER/Space = Accept, ESC = Back in submenus / Resume in Pause, WASD = arrows */
-                    if (kb[SDL_SCANCODE_RETURN] || kb[SDL_SCANCODE_KP_ENTER] || kb[SDL_SCANCODE_SPACE]) {
-                        /* Strip PAD_START so older config.ini files with `start.2 = Return` never exit Pause on Enter! */
-                        b &= (uint16_t)~PAD_START;
-                        b |= PAD_CROSS;
-                    }
+                if (!g_input_hold) {
+                    menu_accept |= kb[SDL_SCANCODE_RETURN] || kb[SDL_SCANCODE_KP_ENTER] || kb[SDL_SCANCODE_SPACE];
+                    menu_back |= kb[SDL_SCANCODE_ESCAPE] || kb[SDL_SCANCODE_BACKSPACE];
+                    menu_click = (g_mouse_buttons & SDL_BUTTON_LMASK) != 0u;
                     if (kb[SDL_SCANCODE_W]) b |= PAD_UP;
                     if (kb[SDL_SCANCODE_S]) b |= PAD_DOWN;
                     if (kb[SDL_SCANCODE_A]) b |= PAD_LEFT;
                     if (kb[SDL_SCANCODE_D]) b |= PAD_RIGHT;
-                    if (kb[SDL_SCANCODE_ESCAPE]) {
-                        if (hd_text_menu_has_back()) {
-                            b &= (uint16_t)~PAD_START;
-                            b |= PAD_TRIANGLE;
-                        } else {
-                            b &= (uint16_t)~PAD_CROSS;
-                            b |= PAD_START;
-                        }
-                    }
                 }
             }
         }
     }
     if (g_modern_controls) {
+        if (live) menu_latched = menu_held = 0;
+        else menu_input(&b, menu_accept, menu_back, menu_click);
         int steps = g_s4_wheel_accum;
         g_s4_wheel_accum = 0;
         const bool *kb2 = opt.headless ? NULL : SDL_GetKeyboardState(NULL);
@@ -545,6 +569,11 @@ static void poll_input(void) {
     bool start = (b & PAD_START) != 0;
     if (g_modern_controls && start && !start_held) movie_skip_intro();
     start_held = start;
+    if (g_trace_hud_layout && g_region == REGION_USA) {
+        uint32_t p = mem_r32(0x800A49E8u) & 0x1fffffu;
+        int stance = p >= 0x10000 && p <= 0x1ffe00 ? (int)mem_r8(p + 0x171) : -1;
+        LOGI("input", "%ld %04x %d %d", g_frame, b, live, stance);
+    }
     pad_set_buttons(0, b);
     pad_set_analog(0, rx, ry, lx, ly);
     g_sprint = (g_sprint_enabled || g_modern_controls) && sprint;
@@ -2215,7 +2244,10 @@ static void parse_args(int argc, char **argv) {
                 opt.presses[opt.npresses].s4_itm_wheel = !strcmp(bn, "item_wheel");
                 opt.presses[opt.npresses].s4_wheel_next = !strcmp(bn, "wheel_next");
                 opt.presses[opt.npresses].s4_quick_item = !strcmp(bn, "quick_item");
-                bool is_host_act = opt.presses[opt.npresses].s4_quick_item ||
+                opt.presses[opt.npresses].menu_accept = !strcmp(bn, "menu_enter");
+                opt.presses[opt.npresses].menu_back = !strcmp(bn, "menu_esc");
+                bool is_host_act = opt.presses[opt.npresses].menu_accept || opt.presses[opt.npresses].menu_back ||
+                                   opt.presses[opt.npresses].s4_quick_item ||
                                    opt.presses[opt.npresses].sprint || opt.presses[opt.npresses].map ||
                                    opt.presses[opt.npresses].s4_interact || opt.presses[opt.npresses].s4_reload ||
                                    opt.presses[opt.npresses].s4_flashlight || opt.presses[opt.npresses].s4_wpn_wheel ||

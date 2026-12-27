@@ -399,6 +399,15 @@
     "press...": "pulsa…",
     "the file is damaged": "El archivo está dañado",
     "Game saved": "Partida guardada",
-    "Game loaded": "Partida cargada"
+    "Game loaded": "Partida cargada",
+    "calib_title": "Ajustes de pantalla",
+    "calib_dark": "Se recomienda jugar a oscuras.",
+    "calib_dim": "Baja el brillo de la pantalla al mínimo y súbelo poco a poco",
+    "calib_left": "hasta que apenas puedas distinguir la silueta de la izquierda.",
+    "calib_edges": "Comprueba que se ven las cuatro esquinas. Mueve la imagen con los botones de dirección.",
+    "menu_adjust_value": "Ajustar",
+    "menu_choose_action": "Elegir",
+    "menu_go_back": "Volver",
+    "menu_continue_action": "Continuar"
   }
 }

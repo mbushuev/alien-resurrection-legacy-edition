@@ -899,8 +899,21 @@ static void shadow_pass(const Stage6FrameState *s6, uint32_t at, bool room, bool
  * next scene has already been submitted to the back page during that
  * wait. Keep its geometry just until the next flip. Never replay a
  * partial frame or keep a reference across texture eviction. */
+enum { DEMO_VERTS = 16384, DEMO_BUCKETS = 8192 };
 typedef struct {
-    HwVertex verts[16384];
+    float x, y, z, sx, sy;
+    uint8_t r, g, b;
+    bool shaded;
+} DemoPoint;
+
+typedef struct {
+    HwVertex verts[DEMO_VERTS];
+    DemoPoint points[DEMO_VERTS];
+    uint16_t faces[DEMO_BUCKETS], corners[DEMO_BUCKETS];
+    uint16_t next[DEMO_VERTS], corner_next[DEMO_VERTS], root[DEMO_VERTS], source[DEMO_VERTS];
+    uint8_t layer[DEMO_VERTS];
+    float cost[DEMO_VERTS];
+    bool poses;
     DrawCmd draws[4096];
     uint32_t nv, nd;
     CameraState from, to;
@@ -909,6 +922,155 @@ typedef struct {
     bool replay;
 } DemoScene;
 static DemoScene *scene;
+
+static bool camera_delta(float m[3][4], float amount);
+
+/* The ordering table is depth sorted. Draw index is NOT a persistent
+ * identifier. Match textured faces by ordered atlas coordinates, then
+ * reject implausible motion relative to the old camera and changes of
+ * shape. All indices below are one-based (zero means no match). */
+static unsigned face_bucket(const HwVertex *v) {
+    unsigned h = (v->info[0] & 511u) ^ (v->info[1] << 9);
+    for (int k = 0; k < 3; k++) {
+        unsigned uv = (unsigned)(int)v[k].u + 257u*(unsigned)(int)v[k].v;
+        h = (h ^ uv) * 16777619u;
+    }
+    return (h ^ (h >> 16)) & (DEMO_BUCKETS - 1);
+}
+
+static float distance2(const float *a, const float *b) {
+    float x = a[0]-b[0], y = a[1]-b[1], z = a[2]-b[2];
+    return x*x + y*y + z*z;
+}
+
+static bool demo_face(const HwVertex *v) {
+    if (!(v->info[0] & (1u << 16))) return false;
+    for (int k = 0; k < 3; k++)
+        if (!v[k].view_pos[3] || v[k].view_pos[2] <= 0) return false;
+    return true;
+}
+
+static void demo_match_face(uint32_t j, RenderLayer layer, float m[3][4]) {
+    const HwVertex *v = H.verts + j;
+    if (!demo_face(v)) return;
+    bool weapon = layer == LAYER_VIEWMODEL_3D;
+    float predicted[3][3];
+    for (int k = 0; k < 3; k++) {
+        const float *q = v[k].view_pos;
+        for (int r = 0; r < 3; r++)
+            predicted[k][r] = q[r] + (weapon ? 0 :
+                m[r][0]*q[0] + m[r][1]*q[1] + m[r][2]*q[2] + m[r][3]);
+    }
+    float best = 1e30f;
+    unsigned match = 0, tries = 0;
+    for (unsigned id = scene->faces[face_bucket(v)]; id && tries++ < 48; id = scene->next[id-1]) {
+        const HwVertex *p = scene->verts + id-1;
+        if (scene->layer[id-1] != layer || ((p->info[0]^v->info[0]) & 511u) ||
+            p->info[1] != v->info[1]) continue;
+        float score = 0;
+        int k = 0;
+        for (; k < 3; k++) {
+            if (v[k].u != p[k].u || v[k].v != p[k].v) break;
+            const float *q = p[k].view_pos;
+            float limit = weapon ? 360 : SDL_min(920.0f, 160.0f + 0.18f*q[2]);
+            float error = distance2(predicted[k], q);
+            if (error > limit*limit || q[2] < 0.4f*v[k].view_pos[2]) break;
+            int n = (k+1)%3;
+            float a = distance2(predicted[k], predicted[n]);
+            float b = distance2(q, p[n].view_pos);
+            if (b > 2.25f*a + 16 || a > 2.25f*b + 16) break;
+            score += error;
+        }
+        if (k == 3 && score < best) {
+            best = score;
+            match = id;
+        }
+    }
+    if (!match) return;
+    for (int k = 0; k < 3; k++) {
+        /* Vertex illumination belongs to the face, even when two
+         * surfaces share a position. This also softens muzzle light
+         * on surrounding walls without blending the flash sprite. */
+        const HwVertex *prev = scene->verts + match-1+k;
+        DemoPoint *point = scene->points + j+k;
+        point->shaded = true;
+        point->r = prev->r;
+        point->g = prev->g;
+        point->b = prev->b;
+        unsigned root = scene->root[j+k];
+        if (!scene->source[root] || best < scene->cost[root]) {
+            scene->source[root] = match+k;
+            scene->cost[root] = best;
+        }
+    }
+}
+
+static void demo_poses(uint32_t previous_draws, int page) {
+    float m[3][4];
+    scene->poses = previous_draws && camera_delta(m, 1);
+    if (!scene->poses) return;
+    memset(scene->faces, 0, sizeof scene->faces);
+    memset(scene->corners, 0, sizeof scene->corners);
+    memset(scene->points, 0, H.nverts * sizeof scene->points[0]);
+    memset(scene->source, 0, H.nverts * sizeof scene->source[0]);
+    /* Weld identical corners across materials, UV seams and newly
+     * exposed faces. Don't pull the weapon along with the scenery. */
+    for (uint32_t j = 0; j < H.nverts; j++) {
+        const HwVertex *v = H.verts+j;
+        const float *q = v->view_pos;
+        scene->root[j] = j;
+        if (!q[3]) continue;
+        unsigned h = (unsigned)(int)q[0]*73856093u ^ (unsigned)(int)q[1]*19349663u ^
+                     (unsigned)(int)q[2]*83492791u;
+        h &= DEMO_BUCKETS-1;
+        unsigned id = scene->corners[h];
+        for (int probe = 0; id && probe < 16; probe++, id = scene->corner_next[id-1]) {
+            if (!memcmp(q, H.verts[id-1].view_pos, 3*sizeof(float)) &&
+                !((v->info[0] ^ H.verts[id-1].info[0]) & (1u << 28))) {
+                scene->root[j] = id-1;
+                break;
+            }
+        }
+        if (scene->root[j] == j) {
+            scene->corner_next[j] = scene->corners[h];
+            scene->corners[h] = j+1;
+        }
+    }
+    for (int pass = 0; pass < 2; pass++) {
+        const DrawCmd *draws = pass ? H.draws : scene->draws;
+        uint32_t nd = pass ? H.ndraws : previous_draws;
+        uint32_t end = 0;
+        for (uint32_t i = 0; i < nd; i++) {
+            const DrawCmd *d = draws+i;
+            if (d->layer >= LAYER_UI_2D) continue;
+            uint32_t start = SDL_max(end, d->first);
+            end = d->first + d->count;
+            for (uint32_t j = start; j+2 < end; j += 3) {
+                if (pass) demo_match_face(j, d->layer, m);
+                else if (demo_face(scene->verts+j)) {
+                    unsigned h = face_bucket(scene->verts+j);
+                    scene->layer[j] = d->layer;
+                    scene->next[j] = scene->faces[h];
+                    scene->faces[h] = j+1;
+                }
+            }
+        }
+    }
+    /* Retain only the old endpoint. The old draw buffers and texture
+     * handles are about to be overwritten. Project in homogeneous space
+     * so a close moving gun follows its real perspective and pivot. */
+    for (uint32_t j = 0; j < H.nverts; j++) {
+        unsigned id = scene->source[scene->root[j]];
+        DemoPoint *point = scene->points+j;
+        if (!id) continue;
+        const HwVertex *p = scene->verts + id-1;
+        point->x = p->view_pos[0];
+        point->y = p->view_pos[1];
+        point->z = p->view_pos[2];
+        point->sx = p->x + (page - scene->x);
+        point->sy = p->y;
+    }
+}
 
 static void remember_scene(void) {
     if (!H.dev || !g_legacy_demo || !g_pgxp || !g_camera.view_valid || (scene && scene->replay))
@@ -923,6 +1085,7 @@ static void remember_scene(void) {
     scene->flip = g_gpu_flip_counter;
     scene->from = scene->to;
     scene->to = g_camera;
+    uint32_t previous_draws = scene->nd;
     scene->nd = 0;
     /* Require the full 384x240 clear, followed by a single ordering table. */
     if (!consecutive || !scene->from.view_valid || scene->from.h != scene->to.h ||
@@ -936,6 +1099,7 @@ static void remember_scene(void) {
         if (d->sx < x || d->sy < 0 || d->sx + d->sw > x + 384 || d->sy + d->sh > 240)
             return;
     }
+    demo_poses(previous_draws, x);
     scene->x = x;
     scene->nv = H.nverts;
     scene->nd = H.ndraws;
@@ -1294,6 +1458,32 @@ static SDL_GPUTexture *upload_material(const uint16_t *src, int w, int h);
 
 /* Queue triangles (n vertices, multiple of 3) with PS1 semantics for the
  * semi-transparency passes. */
+static void face_normal(HwVertex *v0) {
+    HwVertex *v1 = v0+1, *v2 = v0+2;
+    if (v0->view_pos[3] > 0.5f && v1->view_pos[3] > 0.5f && v2->view_pos[3] > 0.5f) {
+        float e1x = v1->view_pos[0] - v0->view_pos[0];
+        float e1y = v1->view_pos[1] - v0->view_pos[1];
+        float e1z = v1->view_pos[2] - v0->view_pos[2];
+        float e2x = v2->view_pos[0] - v0->view_pos[0];
+        float e2y = v2->view_pos[1] - v0->view_pos[1];
+        float e2z = v2->view_pos[2] - v0->view_pos[2];
+        float nx = e1y * e2z - e1z * e2y;
+        float ny = e1z * e2x - e1x * e2z;
+        float nz = e1x * e2y - e1y * e2x;
+        float nl = sqrtf(nx * nx + ny * ny + nz * nz);
+        if (nl > 1e-4f) {
+            nx /= nl; ny /= nl; nz /= nl;
+            v0->normal[0] = v1->normal[0] = v2->normal[0] = nx;
+            v0->normal[1] = v1->normal[1] = v2->normal[1] = ny;
+            v0->normal[2] = v1->normal[2] = v2->normal[2] = nz;
+        }
+    } else {
+        /* A missing camera vertex must invalidate the entire
+         * triangle, or its shadow stretches toward the clip edge. */
+        v0->view_pos[3] = v1->view_pos[3] = v2->view_pos[3] = 0;
+    }
+}
+
 static void emit(const HwVertex *v, int n, uint32_t flags, uint16_t tpage,
                  const GpuState *s) {
     if (s->check_mask)
@@ -1343,33 +1533,8 @@ static void emit(const HwVertex *v, int n, uint32_t flags, uint16_t tpage,
     /* Stage 6: compute camera-space geometric face normals from PGXP view_pos */
     if (g_modern_lighting && (layer == LAYER_WORLD_3D || layer == LAYER_VIEWMODEL_3D ||
                               layer == LAYER_TRANSPARENT_3D)) {
-        for (int t = 0; t + 2 < n; t += 3) {
-            HwVertex *v0 = &H.verts[first + (uint32_t)t];
-            HwVertex *v1 = &H.verts[first + (uint32_t)(t + 1)];
-            HwVertex *v2 = &H.verts[first + (uint32_t)(t + 2)];
-            if (v0->view_pos[3] > 0.5f && v1->view_pos[3] > 0.5f && v2->view_pos[3] > 0.5f) {
-                float e1x = v1->view_pos[0] - v0->view_pos[0];
-                float e1y = v1->view_pos[1] - v0->view_pos[1];
-                float e1z = v1->view_pos[2] - v0->view_pos[2];
-                float e2x = v2->view_pos[0] - v0->view_pos[0];
-                float e2y = v2->view_pos[1] - v0->view_pos[1];
-                float e2z = v2->view_pos[2] - v0->view_pos[2];
-                float nx = e1y * e2z - e1z * e2y;
-                float ny = e1z * e2x - e1x * e2z;
-                float nz = e1x * e2y - e1y * e2x;
-                float nl = sqrtf(nx * nx + ny * ny + nz * nz);
-                if (nl > 1e-4f) {
-                    nx /= nl; ny /= nl; nz /= nl;
-                    v0->normal[0] = v1->normal[0] = v2->normal[0] = nx;
-                    v0->normal[1] = v1->normal[1] = v2->normal[1] = ny;
-                    v0->normal[2] = v1->normal[2] = v2->normal[2] = nz;
-                }
-            } else {
-                /* A missing camera vertex must invalidate the entire
-                 * triangle, or its shadow stretches toward the clip edge. */
-                v0->view_pos[3] = v1->view_pos[3] = v2->view_pos[3] = 0;
-            }
-        }
+        for (int t = 0; t + 2 < n; t += 3)
+            face_normal(H.verts + first + t);
     }
     if (cached) {
         for (int i = 0; i < n; i++)
@@ -2254,27 +2419,60 @@ static void demo_field(void) {
     memcpy(H.verts, scene->verts, scene->nv * sizeof *H.verts);
     memcpy(H.draws, scene->draws, scene->nd * sizeof *H.draws);
     for (uint32_t i = 0; i < scene->nv; i++) H.verts[i].x += dx;
-    uint32_t end = 0, moved = 0;
+    uint32_t end = 0, moved = 0, animated[3] = {0};
     for (uint32_t i = 0; i < scene->nd; i++) {
         DrawCmd *cmd = &H.draws[i];
         cmd->sx += dx;
-        if (cmd->layer != LAYER_WORLD_3D && cmd->layer != LAYER_TRANSPARENT_3D) continue;
+        if (cmd->layer >= LAYER_UI_2D) continue;
         /* Solid and blended passes may share the same vertices. */
         for (uint32_t j = SDL_max(cmd->first, end); j < cmd->first + cmd->count; j++) {
             HwVertex *v = &H.verts[j];
             float *q = v->view_pos;
             if (!q[3] || q[2] <= 0) continue;
-            float diff[3];
-            for (int r = 0; r < 3; r++)
-                diff[r] = m[r][0]*q[0] + m[r][1]*q[1] + m[r][2]*q[2] + m[r][3];
-            float z = q[2] + diff[2];
-            if (z <= 0.25f * q[2]) return;
-            v->x += (h*g_ws_k*diff[0] - (v->x-cx)*diff[2]) / z;
-            v->y += (h*diff[1] - (v->y-cy)*diff[2]) / z;
+            bool weapon = cmd->layer == LAYER_VIEWMODEL_3D;
+            const DemoPoint *p = scene->points+j;
+            bool matched = scene->poses && p->z > 0;
+            if (weapon && !matched) continue;
+            float diff[3] = {0};
+            if (!weapon)
+                for (int r = 0; r < 3; r++)
+                    diff[r] = m[r][0]*q[0] + m[r][1]*q[1] + m[r][2]*q[2] + m[r][3];
+            float t = 1.0f - g_demo_phase;
+            if (scene->poses && p->shaded) {
+                v->r = (uint8_t)(v->r + t*(p->r-v->r) + 0.5f);
+                v->g = (uint8_t)(v->g + t*(p->g-v->g) + 0.5f);
+                v->b = (uint8_t)(v->b + t*(p->b-v->b) + 0.5f);
+            }
+            if (matched && !weapon) {
+                /* Leave stationary architecture on the analytic camera
+                 * transform instead of blending rounding error. */
+                float residual[] = {t*(p->x-q[0]), t*(p->y-q[1]), t*(p->z-q[2])};
+                matched = distance2(diff, residual) > 4*t*t;
+            }
+            float z;
+            if (matched) {
+                diff[0] = t*(p->x-q[0]);
+                diff[1] = t*(p->y-q[1]);
+                diff[2] = t*(p->z-q[2]);
+                z = q[2] + diff[2];
+                float weight = t*p->z/z;
+                float sx = p->sx + dx - v->x, sy = p->sy - v->y;
+                v->x += weight*sx;
+                v->y += weight*sy;
+                if (sx*sx + sy*sy > 0.01f) animated[cmd->layer]++;
+            } else {
+                z = q[2] + diff[2];
+                if (z <= 0.25f * q[2]) return;
+                v->x += (h*g_ws_k*diff[0] - (v->x-cx)*diff[2]) / z;
+                v->y += (h*diff[1] - (v->y-cy)*diff[2]) / z;
+            }
             if (v->w != 1.0f) v->w *= persp_w(z) / persp_w(q[2]);
             for (int r = 0; r < 3; r++) q[r] += diff[r];
             moved++;
         }
+        if (g_modern_lighting)
+            for (uint32_t j = SDL_max(cmd->first, end); j+2 < cmd->first+cmd->count; j += 3)
+                face_normal(H.verts+j);
         end = cmd->first + cmd->count;
     }
     if (!moved) return;
@@ -2295,7 +2493,8 @@ static void demo_field(void) {
     g_camera = saved;
     g_demo_fields++;
     if (g_trace_hud_layout)
-        LOGI("field", "%llu %.3f %u", (unsigned long long)g_gpu_frame_counter, g_demo_phase, moved);
+        LOGI("field", "%llu %.3f %u %u %u %u", (unsigned long long)g_gpu_frame_counter,
+             g_demo_phase, moved, animated[0], animated[1], animated[2]);
 }
 
 static void hw_end_frame(void) {
@@ -2484,6 +2683,13 @@ static void display_pass(SDL_GPUTexture *target, SDL_GPUGraphicsPipeline *pipe,
     SDL_GPURenderPass *rp = SDL_BeginGPURenderPass(H.cmd, &ct, 1, NULL);
     if (d.enabled) {
         SDL_GPUViewport vp = {((float)tw - dw) / 2, ((float)th - dh) / 2, dw, dh, 0, 1};
+        if (g_region == REGION_USA && g_hd_text_enabled && !d.rgb24 &&
+            (hd_text_calibration() || (g_ws_wide_display && !hd_screen_is_active()))) {
+            float x, y;
+            gpu_calibration_offset(&x, &y);
+            vp.x += dw*x;
+            vp.y += dh*y;
+        }
         SDL_SetGPUViewport(rp, &vp);
         SDL_BindGPUGraphicsPipeline(rp, pipe);
         SDL_GPUTextureSamplerBinding ts[] = {

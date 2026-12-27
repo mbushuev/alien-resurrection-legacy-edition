@@ -61,7 +61,7 @@ typedef struct HdTextCmd {
 
 typedef struct HdTextQueue {
     HdTextCmd cmds[HD_MAX_CMDS];
-    int count;
+    int count, cursor_y;
 } HdTextQueue;
 
 typedef struct BakedGlyph {
@@ -1094,11 +1094,15 @@ static void text_anim_track_cmd(const HdTextCmd *c, uint32_t now_f) {
     aslot->last_seen_vb = now_f;
 }
 
+void hd_text_menu_cursor(int y) {
+    T.back.cursor_y = y;
+}
+
 void hd_text_on_flip(void) {
     T.anim_frame++;
     T.front = T.back;
     T.have_front = (T.front.count > 0);
-    T.back.count = 0;
+    T.back.count = T.back.cursor_y = 0;
     if (g_hd_text_enabled && T.have_front) {
         for (int i = 0; i < T.front.count; i++)
             text_anim_track_cmd(&T.front.cmds[i], T.anim_frame);
@@ -1106,7 +1110,7 @@ void hd_text_on_flip(void) {
 }
 
 void hd_text_clear_all(void) {
-    T.back.count = 0;
+    T.back.count = T.back.cursor_y = 0;
     T.front.count = 0;
     T.have_front = false;
     memset(T.text_anim, 0, sizeof T.text_anim);
@@ -1543,30 +1547,29 @@ bool hd_screen_is_active(void) {
     return T.active_screen != HD_SCR_NONE && T.screen_tex[T.active_screen] != NULL;
 }
 
+bool hd_text_calibration(void) {
+    return T.active_screen == HD_SCR_CALIB && hd_screen_is_active();
+}
+
+static bool menu_label(const HdTextCmd *c, uint16_t index) {
+    const char *label = T.loc ? loc_get_bank_string(T.loc, "TEXTUK.TUK", index) : NULL;
+    return label && *label && !strcmp(label, c->utf8);
+}
+
 bool hd_text_menu_has_back(void) {
-    if (!T.have_front) return false;
+    if (!g_hd_text_enabled || !T.have_front) return false;
     for (int i = 0; i < T.front.count; i++) {
         const char *s = T.front.cmds[i].utf8;
-        if (!s || !s[0]) continue;
-        if (strstr(s, "{BTN_CANCEL}") || strstr(s, "{BTN_BACK}") ||
-            strstr(s, "\xD0\x9D\xD0\x90\xD0\x97\xD0\x90\xD0\x94") || /* НАЗАД */
-            strstr(s, "BACK"))
-            return true;
+        if (strstr(s, "{BTN_CANCEL}") || strstr(s, "{BTN_BACK}")) return true;
     }
     return false;
 }
 
 bool hd_text_is_skip_screen(void) {
     if (!T.have_front || T.front.count == 0) return true;
-    if (T.front.count <= 2) {
-        for (int i = 0; i < T.front.count; i++) {
-            const char *s = T.front.cmds[i].utf8;
-            if (!s) continue;
-            if (strstr(s, "PRESS {BTN_START}") ||
-                strstr(s, "\xD0\x9D\xD0\x90\xD0\x96\xD0\x9C\xD0\x98\xD0\xA2\xD0\x95 {BTN_START}"))
-                return true;
-        }
-    }
+    if (T.front.count <= 2)
+        for (int i = 0; i < T.front.count; i++)
+            if (menu_label(&T.front.cmds[i], 110)) return true;
     return false;
 }
 
@@ -2657,6 +2660,77 @@ static void emit_stage4_hud(float vp_w, float vp_h, float dw, float dh) {
     tint_hud(first, &hud);
 }
 
+/* Menu geometry is expressed in 720-line units. Keep the game's row
+ * centres so the animated selection stripe follows the native focus. */
+static const char *menu_copy(const char *key, const char *fallback) {
+    const char *s = loc_ui(T.loc, key);
+    return s && *s && strcmp(s, key) ? s : fallback;
+}
+
+static void menu_line(const char *s, float x, float y, float height, float width, bool accent) {
+    float w = measure_ui_string_w(s, 1, height);
+    if (w > width) height *= width / w;
+    draw_ui_string_mid(s, 1, height, x, y, 2, accent ? 145 : 212, accent ? 240 : 227,
+                       accent ? 201 : 220, 255);
+}
+
+static void menu_meter(float x, float y, float u, int value, bool dim) {
+    float w = u*175, end = x + w, marker = x + w*value/8;
+    uint8_t a = dim ? 95 : 246;
+    draw_solid_rect(x-u, y-5*u, end+u, y+5*u, 2, 10, 10, 234);
+    draw_solid_rect(x, y-3*u, end, y+3*u, 51, 82, 75, a);
+    if (value) draw_grad_rect_h(x, y-3*u, marker, y+3*u, 38, 156, 125, a, 139, 255, 192, a);
+    for (int n = 0; n <= 8; n++) {
+        float t = x + w*n/8;
+        draw_solid_rect(t-u*0.6f, y+6*u, t+u*0.6f, y+(n%4 ? 9 : 11)*u,
+                        156, 194, 179, a);
+    }
+    draw_solid_rect(marker-3*u, y-8*u, marker+3*u, y+6*u, 10, 30, 26, 245);
+    draw_solid_rect(marker-2*u, y-7*u, marker+2*u, y+5*u, 197, 255, 223, a);
+    char digits[16];
+    snprintf(digits, sizeof digits, "%d/8", value);
+    draw_ui_string_mid(digits, 2, 24*u, end+13*u, y, 0, 204, 248, 224, a);
+}
+
+/* Consistent keycaps even on subpages where the original only prints
+ * Back. Only advertise Enter for rows that actually offer Accept. */
+static void menu_footer(float cx, float y, float u, float room, bool adjust,
+                        bool accept, bool back, bool resume) {
+    const char *key[3], *text[3];
+    int n = 0;
+    if (adjust) {
+        key[n] = "A / D";
+        text[n++] = menu_copy("menu_adjust_value", "Adjust");
+    }
+    if (accept) {
+        key[n] = "ENTER";
+        text[n++] = menu_copy("menu_choose_action", "Select");
+    }
+    if (resume || back) {
+        key[n] = "ESC";
+        text[n++] = resume ? menu_copy("menu_continue_action", "Resume") :
+                             menu_copy("menu_go_back", "Back");
+    }
+    if (!n) return;
+    float total = (n-1)*32.0f, cap[3], label[3];
+    for (int i = 0; i < n; ++i) {
+        cap[i] = measure_ui_string_w(key[i], 2, 18) + 22;
+        label[i] = measure_ui_string_w(text[i], 1, 23);
+        total += cap[i] + label[i] + 11;
+    }
+    u = fminf(u, room / total);
+    float x = cx - u*total*0.5f;
+    for (int i = 0; i < n; ++i) {
+        float right = x + u*cap[i];
+        draw_solid_rect(x, y-15*u, right, y+15*u, 4, 20, 17, 246);
+        draw_rect_border(x, y-15*u, right, y+15*u, fmaxf(1,1.35f*u), 94, 187, 153, 245);
+        draw_solid_rect(x+4*u, y+11*u, right-4*u, y+12*u, 63, 135, 106, 192);
+        draw_ui_string_mid(key[i], 2, 18*u, (x+right)/2, y-u, 2, 183, 255, 216, 255);
+        draw_ui_string_mid(text[i], 1, 23*u, right+11*u, y, 0, 222, 235, 226, 255);
+        x = right + (43+label[i])*u;
+    }
+}
+
 static void emit_2k_screen(float vp_w, float vp_h) {
     if (!hd_screen_is_active()) return;
     float u = vp_h / 720.0f;
@@ -2689,12 +2763,23 @@ static void emit_2k_screen(float vp_w, float vp_h) {
                   rx + box - 12.0f * u, cy + box * 0.5f - 12.0f * u,
                   0.0f, 0.0f, 1.0f, 1.0f, 132, 144, 136, 255);
 
-        const char *hint = T.loc ? loc_ui(T.loc, "splash_dark_hint") : "This game is best played in the dark.";
-        draw_ui_string_mid(hint, 1, 20.0f * u, vp_w * 0.5f, vp_h * 0.17f, 2, 218, 236, 224, 255);
-        const char *back_lbl = T.loc ? loc_ui(T.loc, "menu_back") : "Back";
-        char back_buf[96];
-        snprintf(back_buf, sizeof back_buf, "{BTN_BACK}  %s", back_lbl);
-        draw_ui_string_mid(back_buf, 1, 18.0f * u, vp_w * 0.5f, vp_h * 0.82f, 2, 216, 242, 224, 255);
+        float cx = vp_w * 0.5f, room = vp_w - 130*u;
+        menu_line(menu_copy("calib_title", "Display calibration"), cx, 86*u, 38*u, room, true);
+        menu_line(menu_copy("calib_dark", "For best results, play in a dark room."),
+                  cx, 134*u, 23*u, room, false);
+        menu_line(menu_copy("calib_dim", "Set display brightness to minimum, then slowly raise it"),
+                  cx, 199*u, 25*u, room, false);
+        menu_line(menu_copy("calib_left", "until the left silhouette is just visible."),
+                  cx, 231*u, 25*u, room, false);
+        menu_line(menu_copy("calib_edges", "Use the direction buttons to keep all four corners visible."),
+                  cx, 509*u, 23*u, room, false);
+        if (g_hd_text_plat == LOC_PLAT_PC)
+            menu_footer(cx, 613*u, u, room, false, false, true, false);
+        else {
+            char back[96];
+            snprintf(back, sizeof back, "{BTN_BACK}  %s", menu_copy("menu_back", "Back"));
+            menu_line(back, cx, 613*u, 23*u, room, true);
+        }
         return;
     }
 
@@ -2797,23 +2882,28 @@ void hd_text_prepare(SDL_GPUDevice *dev, SDL_GPUCommandBuffer *cmd,
     uint32_t now_vb = T.anim_frame;
     int text_count = (g_hd_text_enabled && T.have_front) ? T.front.count : 0;
 
-    /* Detect Mission Objectives / Pause Menu to draw authentic USM Auriga chrome frame & F2 settings hint */
-    bool is_objectives_screen = false;
-    bool is_pause_screen = false;
-    for (int ci = 0; ci < text_count; ci++) {
-        const char *s = T.front.cmds[ci].utf8;
-        if (strcmp(s, "\xD0\x9F\xD0\x90\xD0\xA3\xD0\x97\xD0\x90") == 0 || strcmp(s, "PAUSE") == 0) /* ПАУЗА */
-            is_pause_screen = true;
+    bool is_pause_screen = false, is_objectives_screen = false;
+    bool settings = false, layout = false;
+    for (int ci = 0; ci < text_count; ++ci) {
+        const HdTextCmd *c = &T.front.cmds[ci];
+        if (c->align != 2 || c->y > 56) continue;
+        is_pause_screen |= menu_label(c, 18);
+        is_objectives_screen |= menu_label(c, 151);
+        settings |= menu_label(c, 113) || menu_label(c, 114) || menu_label(c, 115) || menu_label(c, 116) ||
+                    menu_label(c, 146);
+        layout |= menu_label(c, 145);
     }
-    if (!is_pause_screen) {
-        for (int ci = 0; ci < text_count; ci++) {
-            const char *s = T.front.cmds[ci].utf8;
-            if (strstr(s, "\xD0\xA6\xD0\x95\xD0\x9B\xD0\x98 \xD0\x9C\xD0\x98\xD0\xA1\xD0\xA1\xD0\x98\xD0\x98") || /* ЦЕЛИ МИССИИ */
-                strstr(s, "MISSION OBJECTIVES")) {
-                is_objectives_screen = true;
-                break;
-            }
-        }
+    bool actions = false, go_back = false;
+    bool pc = g_hd_text_plat == LOC_PLAT_PC && g_modern_controls;
+    float unit = vp_h / 720.0f;
+    if (settings || layout) {
+        /* A muted glass backing keeps the lettering legible when the
+         * attract camera flies past a lamp. Preserve the selection glow. */
+        float edge = 0.12f*vp_w;
+        float y0 = 59*scale_y, y1 = 183*scale_y;
+        draw_grad_rect_h(0, y0, edge, y1, 1, 9, 8, 0, 1, 9, 8, 118);
+        draw_solid_rect(edge, y0, vp_w-edge, y1, 1, 9, 8, 118);
+        draw_grad_rect_h(vp_w-edge, y0, vp_w, y1, 1, 9, 8, 118, 1, 9, 8, 0);
     }
     if (is_pause_screen || is_objectives_screen) {
         /* Frame Pause / Mission Objectives terminal cleanly with our 2K riveted USM Auriga titanium bezel */
@@ -2831,8 +2921,30 @@ void hd_text_prepare(SDL_GPUDevice *dev, SDL_GPUCommandBuffer *cmd,
                         68, 165, 102, 165);
     }
 
+    /* Keep a visible focus even against the brightest menu scenery.
+     * Only value rows respond to Left/Right. A submenu uses Select. */
+    bool adjust = false;
+    if ((settings || layout || is_pause_screen) && T.front.cursor_y > 0) {
+        for (int i = 0; i < text_count; i++) {
+            const HdTextCmd *c = &T.front.cmds[i];
+            if (c->y != T.front.cursor_y || !c->align) continue;
+            adjust = c->align == 1;
+            float y = (c->y+4.5f)*scale_y;
+            float l = ox + 32*scale_x, r = vp_w-l;
+            float top = y-5.3f*scale_y, bottom = y+5.3f*scale_y;
+            draw_grad_rect_h(l, top, vp_w/2, bottom, 33, 155, 109, 50, 37, 171, 106, 92);
+            draw_grad_rect_h(vp_w/2, top, r, bottom, 37, 171, 106, 92, 33, 155, 109, 50);
+            draw_solid_rect(l, top, l+3*unit, bottom, 132, 255, 195, 244);
+            draw_solid_rect(r-3*unit, top, r, bottom, 132, 255, 195, 244);
+            break;
+        }
+    }
+
     for (int ci = 0; ci < text_count; ci++) {
         const HdTextCmd *c = &T.front.cmds[ci];
+        if (g_hd_text_trace && c->align == 2)
+            LOGI("label", "%llu %d %d %d %d %06x %s", (unsigned long long)g_gpu_frame_counter,
+                 c->x,c->y,c->align,c->font_id,c->psx_rgb,c->utf8);
         /* PS1 GPU color is 0x00BBGGRR with 0x80 = full 1.0 brightness */
         int pr = (int)(c->psx_rgb & 0xFFu);
         int pg = (int)((c->psx_rgb >> 8) & 0xFFu);
@@ -2843,6 +2955,40 @@ void hd_text_prepare(SDL_GPUDevice *dev, SDL_GPUCommandBuffer *cmd,
         /* Avoid completely invisible dark colors if brightness is tiny */
         if (cr == 0 && cg == 0 && cb == 0) continue;
 
+        if (pc && c->align == 2 && c->y >= 179) {
+            if (is_pause_screen && menu_label(c, 320)) continue;
+            if (menu_label(c, 130) || menu_label(c, 131) || menu_label(c, 132)) {
+                actions |= strstr(c->utf8, "{BTN_ACCEPT}") != NULL;
+                go_back |= strstr(c->utf8, "{BTN_BACK}") != NULL;
+                continue;
+            }
+        }
+        /* The guest emits no glyph at volume zero. Use the label as the
+         * row anchor and look up its adjacent 0x1B string, even if absent. */
+        if ((settings || is_pause_screen) && c->align == 1 &&
+            (menu_label(c,119) || menu_label(c,120) || menu_label(c,141) || menu_label(c,142) ||
+             menu_label(c,143) || menu_label(c,144) || menu_label(c,149) || menu_label(c,150))) {
+            int value = 0;
+            for (int k = 0; k < text_count; k++) {
+                const HdTextCmd *ticks = &T.front.cmds[k];
+                if (ticks->y == c->y && ticks->x == 240)
+                    value = (int)strspn(ticks->utf8, "\x1b");
+            }
+            menu_meter(ox + 240*scale_x, (c->y + 4.5f)*scale_y, unit, SDL_min(value,8), cr < 96);
+        }
+        if ((settings || is_pause_screen) && c->x == 240 && c->utf8[0] == '\x1b') continue;
+        if (settings && c->align == 0 && (menu_label(c, 107) || menu_label(c, 108))) {
+            float x = ox + (c->x == 240 ? 240 : 287)*scale_x;
+            float y = (c->y + 4.5f)*scale_y, w = 43*scale_x;
+            bool on = cr > 100;
+            draw_solid_rect(x, y-13*unit, x+w, y+13*unit, 7, on ? 56 : 23, on ? 42 : 22, 216);
+            if (on) draw_solid_rect(x, y+12*unit, x+w, y+14*unit, 95, 233, 167, 224);
+            float h = 25*unit;
+            float tw = measure_ui_string_w(c->utf8, 1, h);
+            if (tw > w - 8*unit) h *= (w - 8*unit)/tw;
+            draw_ui_string_mid(c->utf8, 1, h, x+w/2, y, 2, on ? 165 : 129, on ? 255 : 153, on ? 209 : 146, 255);
+            continue;
+        }
         TextAnimSlot *aslot = text_anim_find(c->x, c->y, c->font_id);
 
         LocSegment segs[64];
@@ -2850,6 +2996,7 @@ void hd_text_prepare(SDL_GPUDevice *dev, SDL_GPUCommandBuffer *cmd,
         int fi = choose_font_index(c->utf8, c->font_id);
         const BakedFont *bf = &T.fonts[fi];
         float vpx = virtual_font_px(c->font_id);
+        if ((settings || is_pause_screen) && c->y > 56 && !c->font_id) vpx = 11.0f;
         float px_h = vpx * scale_y;
         float glyph_scale = (bf->px_height > 0.0f) ? (px_h / bf->px_height) : 1.0f;
         float line_h = virtual_line_height(c->font_id) * scale_y;
@@ -2864,6 +3011,8 @@ void hd_text_prepare(SDL_GPUDevice *dev, SDL_GPUCommandBuffer *cmd,
             float line_w_virt = measure_line_virtual(segs, line_start, s, fi, vpx);
             float line_w_px = line_w_virt * scale_y; /* preserve 1:1 glyph aspect */
             float anchor_x = ox + (float)c->x * scale_x;
+            if (c->align == 2 && c->x == 192 && (is_pause_screen || settings || layout))
+                anchor_x = vp_w * 0.5f;
             float cur_x = anchor_x;
             if (c->align == 2) cur_x = anchor_x - line_w_px * 0.5f;
             else if (c->align == 1) cur_x = anchor_x - line_w_px;
@@ -2919,18 +3068,13 @@ void hd_text_prepare(SDL_GPUDevice *dev, SDL_GPUCommandBuffer *cmd,
                     int id = segs[k].icon_id;
                     float mid_y = top_y + px_h * 0.50f;
                     if (id == -2) {
-                        /* Authentic USM Auriga glowing emerald volume/sensitivity slider pip (PS1 0x1B) */
-                        float pw = px_h * 0.58f;
-                        float ph = px_h * 0.64f;
-                        float sx0 = cur_x + px_h * 0.08f;
-                        float sy0 = mid_y - ph * 0.5f;
-                        float p1 = fmaxf(1.0f, scale_y * 0.35f);
-                        draw_solid_rect(sx0 - p1, sy0 - p1, sx0 + pw + p1, sy0 + ph + p1, 6, 14, 10, 235);
-                        draw_grad_rect_v(sx0, sy0, sx0 + pw, sy0 + ph,
-                                         168, 255, 202, 250, 38, 198, 96, 240);
-                        draw_solid_rect(sx0, sy0 + ph * 0.16f, sx0 + pw, sy0 + ph * 0.30f,
-                                        235, 255, 245, 95);
-                        cur_x += px_h * 0.80f;
+                        int count = 1;
+                        while (k+1 < s && segs[k+1].kind == LOC_SEG_ICON && segs[k+1].icon_id == -2) {
+                            k++;
+                            count++;
+                        }
+                        menu_meter(cur_x, mid_y, unit, SDL_min(count,8), cr < 96);
+                        cur_x += px_h * 0.80f * count;
                     } else if (id == -3 || id == -4) {
                         /* Crisp inline PC keycap badge: [ENTER] (-3) or [G] (-4) */
                         const char *lbl = (id == -3) ? "ENTER" : "G";
@@ -2961,6 +3105,10 @@ void hd_text_prepare(SDL_GPUDevice *dev, SDL_GPUCommandBuffer *cmd,
         }
     }
 
+    if (pc && (actions || go_back || is_pause_screen)) {
+        menu_footer(vp_w/2, (is_pause_screen ? 195 : 209)*scale_y, unit, safe_w*0.88f,
+                    adjust, actions && !adjust, go_back, is_pause_screen);
+    }
     if (is_pause_screen) {
         float u_p = vp_h / 720.0f;
         bool is_ru_p = (strcmp(g_hd_text_lang, "ru") == 0);

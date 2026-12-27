@@ -399,6 +399,15 @@
     "press...": "appuyez…",
     "the file is damaged": "Le fichier est endommagé",
     "Game saved": "Partie sauvegardée",
-    "Game loaded": "Partie chargée"
+    "Game loaded": "Partie chargée",
+    "calib_title": "Réglage de l’écran",
+    "calib_dark": "Pour un meilleur résultat, jouez dans le noir.",
+    "calib_dim": "Réduisez la luminosité de l’écran au minimum, puis augmentez-la",
+    "calib_left": "lentement jusqu’à distinguer à peine la silhouette de gauche.",
+    "calib_edges": "Les quatre coins doivent être visibles. Déplacez l’image avec les touches de direction.",
+    "menu_adjust_value": "Modifier",
+    "menu_choose_action": "Choisir",
+    "menu_go_back": "Retour",
+    "menu_continue_action": "Reprendre"
   }
 }

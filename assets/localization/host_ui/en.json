@@ -399,6 +399,15 @@
     "press...": "press...",
     "the file is damaged": "the file is damaged",
     "Game saved": "Game saved",
-    "Game loaded": "Game loaded"
+    "Game loaded": "Game loaded",
+    "calib_title": "Display calibration",
+    "calib_dark": "For best results, play in a dark room.",
+    "calib_dim": "Set your display brightness to minimum, then slowly raise it",
+    "calib_left": "until the left silhouette is just visible.",
+    "calib_edges": "Check that all four corners are visible. Adjust the image position with the direction buttons.",
+    "menu_adjust_value": "Adjust",
+    "menu_choose_action": "Select",
+    "menu_go_back": "Back",
+    "menu_continue_action": "Resume"
   }
 }
