@@ -43,11 +43,16 @@ game data look like `0x000A63FC` rather than `0x800A63FC`.
 ## Level collision (`MAP` chunk)
 
 A Quake-style BSP. In RAM the pointer is at `0x800A4758` and the offsets of the
-file's header are pointers. Header: `+0x10` planes, `+0x14`, `+0x18`, `+0x1C` the
-node arrays of three hulls (the first two hold the level's detail, the third has
-only a few nodes), `+0x20` rooms, `+0x32` u16 room count (31 at most on the disc).
-* Room, 40 bytes: `+0x0C`, `+0x10`, `+0x14` u16 first node of each hull, each
-  followed by a u16 node count; `+0x1C` six s16: box min x, y, z, max x, y, z.
+file's header are pointers. The header has planes at `+0x10`, BSP nodes at
+`+0x14` and `+0x18`, directed portals at `+0x1C` and rooms at `+0x20`. The u16
+counts at `+0x30` and `+0x32` reach 78 portals and 31 rooms on the US disc.
+* Each 40-byte room has u16 first node and count pairs at `+0x0C` and `+0x10`,
+  a first portal and count pair at `+0x14`, and six s16 bounds at `+0x1C`
+  (min x, y, z, max x, y, z).
+* Each 32-byte portal has four s16 XYZ corners at eight-byte intervals.
+  The destination is at `+6` and the closed flag at `+0x0E`. See the
+  [door and portal observations](research/2026-12-27-sound-paths-and-video.md)
+  for references to the original runtime and the sliding door state.
 * Node, 8 bytes: u32 `type | value << 2`, s16 child if negative, s16 child if not
   (`0x800269D8`). Type 0, 1, 2: x, y or z + value. Type 3: value indexes the
   planes, 12 bytes `{s16 nx, ny, nz, pad; s32 d}` with 1.0 = 4096, as nx x + ny y
