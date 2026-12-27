@@ -9,12 +9,13 @@ vec2 tile_uv(int id, vec3 w) {
 // Intersect the actual opaque triangles, including a coarse cutout test.
 // The interval is shortened after each hit. Escape indices skip subtrees
 // without a private per-pixel traversal stack.
-vec3 cast_tree(vec3 origin, vec3 dir, inout float range, out vec3 hit_normal, out vec3 albedo) {
+vec3 cast_tree(vec3 origin, vec3 dir, inout float range, out vec3 hit_normal, out vec3 albedo, out uint kind) {
     vec3 inv=1.0/mix(vec3(1e-7),dir,greaterThan(abs(dir),vec3(1e-7)));
     int id=-1;
     vec3 bary=vec3(0);
     hit_normal=vec3(0);
     albedo=vec3(0);
+    kind=0u;
     int end=int(NODE_COUNT);
     int node=0;
     while (node<end) {
@@ -44,7 +45,11 @@ vec3 cast_tree(vec3 origin, vec3 dir, inout float range, out vec3 hit_normal, ou
             float t=dot(q,f)/det;
             if (t<=0.35 || t>=range) continue;
             vec3 w=vec3(1.0-x-y,x,y);
-            if (face_texel(k,ivec2(tile_uv(k,w)+0.5)).a<0.45) continue;
+            vec4 st=tree.faces[k].uv01;
+            vec2 uv=st.xy*w.x+st.zw*x+tree.faces[k].uv2.xy*y;
+            ivec2 ij=ivec2(clamp(uv*16.0,0.0,15.99));
+            int bit=ij.y*16+ij.x;
+            if ((tree.faces[k].cut[bit>>7][(bit>>5)&3]&(1u<<(bit&31)))==0u) continue;
             id=k;
             range=t;
             bary=w;
@@ -62,6 +67,45 @@ vec3 cast_tree(vec3 origin, vec3 dir, inout float range, out vec3 hit_normal, ou
              modulation(tree.faces[id].ab.w)*bary.y+
              modulation(tree.faces[id].ac.w)*bary.z;
     albedo=c;
+    kind=uint(tree.faces[id].a.w)>>24;
     vec3 colour=min(c*lit,vec3(1.5));
     return colour*colour;
+}
+
+// Early binary visibility. Use the same triangle tests for local and
+// section meshes and preserve the opening in punched metal at 16x16.
+bool blocked_tree(vec3 origin,vec3 dir,float reach) {
+    vec3 inv=1.0/mix(vec3(1e-7),dir,greaterThan(abs(dir),vec3(1e-7)));
+    int end=int(NODE_COUNT), node=0;
+    while(node<end) {
+        Box b=tree.nodes[node++];
+        vec3 a=(b.lo.xyz-origin)*inv, h=(b.hi.xyz-origin)*inv;
+        vec3 l=min(a,h), r=max(a,h);
+        if (max(0.18,max(l.x,max(l.y,l.z)))>min(reach,min(r.x,min(r.y,r.z)))) {
+            if (b.lo.w>0.0) node=int(b.lo.w);
+            continue;
+        }
+        int count=int(-b.lo.w);
+        for(int j=0;j<count;++j) {
+            int k=int(b.hi.w)-1+j;
+            vec3 e=tree.faces[k].ab.xyz,f=tree.faces[k].ac.xyz;
+            vec3 p=cross(dir,f);
+            float det=dot(p,e);
+            if(abs(det)<1e-6) continue;
+            vec3 offset=origin-tree.faces[k].a.xyz;
+            float x=dot(offset,p)/det;
+            if(x<0.0 || x>1.0) continue;
+            vec3 q=cross(offset,e);
+            float y=dot(q,dir)/det;
+            if(y<0.0 || x+y>1.0) continue;
+            float t=dot(q,f)/det;
+            if(t<=0.18 || t>=reach) continue;
+            vec4 st=tree.faces[k].uv01;
+            vec2 uv=st.xy*(1.0-x-y)+st.zw*x+tree.faces[k].uv2.xy*y;
+            ivec2 ij=ivec2(clamp(uv*16.0,0.0,15.99));
+            int bit=ij.y*16+ij.x;
+            if((tree.faces[k].cut[bit>>7][(bit>>5)&3]&(1u<<(bit&31)))!=0u) return true;
+        }
+    }
+    return false;
 }

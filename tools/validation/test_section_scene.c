@@ -43,9 +43,60 @@ static unsigned visit(SectionTree *tree, SectionStats *s, unsigned id, unsigned 
     }
     return id+1;
 }
+// Restore, translate, animate and remove objects only in our private
+// copy of guest RAM. Comparing the complete indexed tree catches stale
+// leaves as well as a lost update hidden by an unchanged face count.
+static unsigned read_ptr(const unsigned char *p) {
+    uint32_t v;
+    memcpy(&v,p,4);
+    return v&0x1fffff;
+}
+
+static void exercise(unsigned char *m, RayTree *base, unsigned nodes,
+                     const DynamicStats *initial, unsigned generation) {
+    RayTree *trial=calloc(1,sizeof *trial);
+    assert(trial);
+    float eye[3]={0};
+    DynamicStats s;
+    unsigned tested=0;
+    for (unsigned j=0;j<96;j++) {
+        if (!initial->faces[j]) continue;
+        unsigned char *obj=m+0x10d1d0+388*j;
+        unsigned pose=read_ptr(obj+96);
+        bool door=obj[322]==245;
+        unsigned flag=door ? 2 : pose ? 1 : 4;
+        if (tested&flag) continue;
+        tested|=flag;
+        unsigned char active=obj[384];
+        obj[384]=0;
+        dynamic_scene(m,vram,trial,eye,generation,&s);
+        assert(!s.faces[j] && s.total+initial->faces[j]==initial->total);
+        obj[384]=active;
+        obj[50]^=4; // move X by 64 world units
+        dynamic_scene(m,vram,trial,eye,generation,&s);
+        assert(s.total==initial->total && memcmp(base->face,trial->face,s.total*sizeof(RayFace)));
+        obj[50]^=4;
+        unsigned char *parameter=door ? m+read_ptr(obj+100)+6 :
+                                  pose ? m+pose+0x290+10 : obj+62;
+        unsigned char old[2];
+        memcpy(old,parameter,2);
+        if (door) { parameter[0]=0; parameter[1]=8; } // half travel
+        else parameter[1]^=4; // quarter turn
+        dynamic_scene(m,vram,trial,eye,generation,&s);
+        assert(s.faces[j] && (s.total!=initial->total ||
+               memcmp(base->face,trial->face,s.total*sizeof(RayFace))));
+        memcpy(parameter,old,2);
+        assert(dynamic_scene(m,vram,trial,eye,generation,&s)==nodes);
+        assert(!memcmp(base->node,trial->node,nodes*sizeof(RayNode)));
+        assert(!memcmp(base->face,trial->face,s.total*sizeof(RayFace)));
+    }
+    assert(tested==((initial->actors?1u:0)|(initial->doors?2u:0)|(initial->props?4u:0)));
+    free(trial);
+}
+
 int main(int argc, char **argv) {
     assert(argc>1);
-    puts("fixture,rooms,triangles,quads,faces,nodes,materials,emitter_candidates");
+    puts("fixture,rooms,triangles,quads,faces,nodes,materials,emitter_candidates,actors,doors,props,skipped,live_faces");
     for (int i=1;i<argc;i++) {
         FILE *file=fopen(argv[i],"rb");
         assert(file);
@@ -62,7 +113,15 @@ int main(int argc, char **argv) {
         assert(tree && s.faces==s.triangles+2*s.quads);
         unsigned total=0;
         assert(visit(tree,&s,0,&total)==s.nodes && total==s.faces);
-        printf("%d,%u,%u,%u,%u,%u,%u,%u\n",i-1,s.rooms,s.triangles,s.quads,s.faces,s.nodes,s.materials,lamps);
+        RayTree *live=calloc(1,sizeof *live);
+        DynamicStats moving;
+        float eye[3]={0};
+        unsigned nodes=dynamic_scene(m,vram,live,eye,i,&moving);
+        assert(nodes && moving.total<=RAY_LIMIT);
+        exercise(m,live,nodes,&moving,i);
+        printf("%d,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u\n",i-1,s.rooms,s.triangles,s.quads,s.faces,s.nodes,s.materials,lamps,
+               moving.actors,moving.doors,moving.props,moving.skipped,moving.total);
+        free(live);
         free(tree);
         // Reject a bad word index even if the table itself is in RAM.
         if (s.triangles) {

@@ -29,6 +29,7 @@ extern bool g_disable_room_shadows;
 extern bool g_disable_light_bounce;
 extern bool g_disable_light_specular;
 extern bool g_disable_path_rear;
+extern unsigned g_disable_dynamic_rear;
 extern bool g_disable_reflections, g_color_grading, g_ray_tracing, g_path_tracing;
 bool stage6_is_lamp(uint32_t p);
 void stage6_reset_history(void);

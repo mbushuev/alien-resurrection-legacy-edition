@@ -19,15 +19,15 @@ float edge(vec2 p) {
     return smoothstep(0.0, 0.045, min(d.x, d.y));
 }
 
+#include "receiver_tap.glsl"
+
 vec4 receiver(vec2 p) {
     vec2 page = u.rect.xy + u.rect.zw * p;
-    vec2 uv = page / vec2(384,240);
-    vec4 r = textureLod(surface,uv,0.0);
+    vec2 d;
+    vec4 r=receiver_tap(page,u.cam.zw,d);
     // The nearest depth belongs to the centre of its own texel. Evaluate
     // that plane at this tap, or grazing coplanar samples cast horizontal
     // bands of contact shadow as the projected grid passes a row.
-    vec2 samples = vec2(textureSize(surface,0)) / vec2(384,240);
-    vec2 d = (0.5-fract(page*samples))/(samples*u.cam.zw);
     float plane = dot(r.xyz,vec3((page-u.cam.xy)/u.cam.zw,1));
     if (abs(plane)>0.001) r.w *= 1.0+clamp(dot(r.xy,d)/plane,-0.05,0.05);
     return r;
@@ -114,12 +114,12 @@ float flare() {
     float energy = 0.0;
     for (int i = -8; i <= 8; ++i) {
         float t = float(i) / 8.0;
-        vec2 p = v_uv + vec2(t*0.10,0.0);
+        vec2 p = v_uv + vec2(t*0.145,0.0);
         float envelope = (1.0-abs(t)) * (1.0-abs(t));
         vec2 source = textureLod(streaks, p, 0.0).rg;
         energy += (source.r * 0.18 + source.g * 0.08) * envelope * edge(p);
     }
-    return energy / (1.0 + energy * 10.0);
+    return energy / (1.0 + energy * 2.6);
 }
 
 void main() {

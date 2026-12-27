@@ -2147,6 +2147,14 @@ static void parse_args(int argc, char **argv) {
             g_cfg.color_grading = true;
         } else if (!strcmp(a, "--no-color-grading")) {
             g_cfg.color_grading = false;
+        } else if (!strcmp(a, "--no-dynamic-rear")) {
+            g_disable_dynamic_rear = 7;
+        } else if (!strcmp(a, "--no-actor-rear")) {
+            g_disable_dynamic_rear |= 1;
+        } else if (!strcmp(a, "--no-door-rear")) {
+            g_disable_dynamic_rear |= 2;
+        } else if (!strcmp(a, "--no-prop-rear")) {
+            g_disable_dynamic_rear |= 4;
         } else if (!strcmp(a, "--no-path-rear")) {
             g_disable_path_rear = true;
         } else if (!strcmp(a, "--path-tracing")) {

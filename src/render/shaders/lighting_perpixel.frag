@@ -271,6 +271,26 @@ vec3 local_bounce(vec4 sc, vec3 normal, vec3 ray, vec3 axis) {
 
 // Six 90 degree views in +X,-X,+Y,-Y,+Z,-Z order. The vertical
 // faces use +X for "up", matching stage6_build_spot_matrix.
+// The camera-space pass packs 22 exact visibility bits per fp32 channel.
+// Gather only when this receiver actually needs a light, and reject
+// neighbouring depth layers before filtering its emitter visibility.
+float traced_visibility(vec2 uv, float depth, uint id) {
+    vec2 grid=vec2(textureSize(room_map,0));
+    vec2 st=uv*grid-0.5;
+    ivec2 base=ivec2(floor(st));
+    vec2 f=fract(st);
+    float blocked=0.0, sum=0.0;
+    for(int k=0;k<4;k++) {
+        ivec2 tap=ivec2(k&1,k>>1);
+        vec4 v=texelFetch(room_map,clamp(base+tap,ivec2(0),ivec2(grid)-1),0);
+        vec2 d=mix(1.0-f,f,vec2(tap));
+        float w=d.x*d.y*(1.0-smoothstep(0.012,0.07,abs(v.w-depth)/max(depth,1.0)));
+        blocked+=w*float((uint(v[id/22u])>>(id%22u))&1u);
+        sum+=w;
+    }
+    return 1.0-blocked/max(sum,0.001);
+}
+
 float room_visibility(vec3 ray, vec3 N, float radius, uint slot) {
     mat3 basis = transpose(mat3(u.cube_axis[0].xyz, u.cube_axis[1].xyz, u.cube_axis[2].xyz));
     ray = basis * ray;
@@ -512,6 +532,16 @@ void main() {
             lit_diff *= mix(vec3(0.96,0.99,1.025), vec3(1), max(exposed,1.0-neutral));
             lit_diff += baked * cavity * (0.43 * support * (1.0 - smoothstep(0.75, 1.6, power)));
         }
+        bool traced=(u.flags&256u)!=0u;
+        vec2 screen=gl_FragCoord.xy/max(u.scale,1.0);
+        screen=vec2(mod(screen.x,384.0),screen.y)/vec2(384,240);
+        vec2 soft=vec2(1);
+        if (traced) {
+            vec4 r=textureLod(shadow_map,screen,0.0);
+            float match=1.0-smoothstep(0.025,0.10,abs(r.w-pos.z)/max(1.0,pos.z));
+            soft=mix(soft,r.xy,match);
+            lit_diff*=soft.y;
+        }
         uint cell_lights = 0u;
         bool have_cell = false;
 
@@ -580,14 +610,14 @@ void main() {
                 }
                 tint *= mix(vec3(0.965, 0.985, 1.0), vec3(1.075, 1.015, 0.98), core);
                 if (weapon) atten *= 0.26;
-                float visibility = ((u.flags & F_ENABLE_SHADOWS) != 0u)
+                float visibility = traced ? soft.x : ((u.flags & F_ENABLE_SHADOWS) != 0u)
                     ? sample_flashlight_shadow(v_shadow_coord, Ng, -to_light, L.dir, trim) : 1.0;
                 if (!marking && (u.flags & F_ENABLE_BOUNCE) != 0u && atten > 0.005 && v_shadow_coord.w > 0.01) {
                     vec3 indirect = local_bounce(v_shadow_coord, Ng, -to_light, L.dir);
                     lit_diff += tint * indirect * (L.intensity * atten);
                 }
                 atten *= visibility;
-                lit_diff += tint * (L.intensity * atten * ndotl) * (vec3(1.0) - F0);
+                lit_diff += tint * (L.intensity * atten * ndotl * cavity * cavity) * (vec3(1.0) - F0);
             } else {
                 // The native wall already includes its diffuse light. Bound
                 // the supplemental per-pixel detail by the local illumination.
@@ -602,8 +632,8 @@ void main() {
                 } else {
                     atten *= smoothstep(0.008, 0.18, support);
                 }
-                if (!weapon && L.shadow_slot != 0u) {
-                    float vis = room_visibility(-to_light, Ng, L.radius, L.shadow_slot);
+                if (!weapon && (traced || L.shadow_slot != 0u)) {
+                    float vis = traced ? traced_visibility(screen,pos.z,i) : room_visibility(-to_light, Ng, L.radius, L.shadow_slot);
                     // The guest already mixed the diffuse light into the
                     // vertices. Remove only a bounded estimate in the
                     // source's colour channels. Never darken the torch.
@@ -674,9 +704,13 @@ void main() {
         // aggregate response protects seams lit by several overlapping lamps.
         lit_diff -= min(blocked_room, contrast ? 0.77 * room_base : 0.45 * baked);
         if (contrast) lit_spec *= cavity * cavity;
-        vec3 diffuse = albedo * lit_diff;
+        // Derive emission before adding the flashlight and highlights.
+        // Only a bright, already luminous texel can qualify.
+        vec3 painted=albedo*baked;
+        float radiant=contrast && !weapon ? smoothstep(0.66,1.0,max(painted.r,max(painted.g,painted.b))) : 0.0;
+        vec3 diffuse = albedo * lit_diff+painted*(radiant*radiant*0.25*LAB_EMISSIVE);
         vec3 floor_rgb = diffuse + 0.075;
-        float limit = contrast && !weapon && !marking ? 0.110 : 0.060;
+        float limit = contrast && !weapon && !marking ? 0.32 : 0.060;
         vec3 reflected = limit * lit_spec / (limit + lit_spec);
         vec3 combined = sqrt(floor_rgb * floor_rgb + reflected) - 0.075;
         combined += air / (1.0 + 5.0 * air);

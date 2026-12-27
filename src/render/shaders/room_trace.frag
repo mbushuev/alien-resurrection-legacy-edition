@@ -42,17 +42,19 @@ vec3 indirect(vec3 pos,vec3 normal) {
     }
     return fade*sum/max(total,0.14);
 }
+#include "receiver_tap.glsl"
+
 void main() {
     o_col=vec4(0);
     vec2 page=u.rect.xy+v_uv*u.rect.zw;
     vec2 uv=page/vec2(384,240);
-    vec4 s=textureLod(surface,uv,0.0);
+    vec2 correction;
+    vec4 s=receiver_tap(page,u.cam.zw,correction);
     float finish=length(s.xyz);
     if (finish<0.1 || s.w<=0.0) return;
     vec3 eye=vec3((page-u.cam.xy)/u.cam.zw,1);
     vec3 n=s.xyz/finish;
     if (dot(n,eye)>0.0) n=-n;
-    vec2 correction=(0.5-fract(uv*vec2(textureSize(surface,0))))/(2.0*u.cam.zw);
     float z=s.w*(1.0+clamp(dot(n.xy,correction)/min(-0.002,dot(n,eye)),-0.05,0.05));
     vec3 pos=pivot()+world_vec(eye*z);
     vec3 dir=normalize(world_vec(eye*z-vec3(0,0,u.options.y)));

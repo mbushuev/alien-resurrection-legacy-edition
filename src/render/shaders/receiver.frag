@@ -1,6 +1,7 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 layout(set = 2, binding = 0) uniform sampler2D source_tex;
+layout(set = 2, binding = 1) uniform sampler2D material_map;
 layout(location = 2) flat in vec3 v_normal;
 layout(location = 3) in float v_depth;
 layout(location = 4) noperspective in vec3 v_color;
@@ -12,6 +13,7 @@ void main() {
     // Also retain the guest's vertex-lit surface behind the gun. This
     // avoids a second full multisample resolve of the entire VRAM atlas.
     vec3 base = shadow_surface();
+    float finish_scale=1.0;
     uint flags = v_info.x >> 16;
     vec3 shade = (flags & 2u) != 0u ? vec3(1.0) : v_color * (255.0 / 128.0);
     o_scene = vec4((flags & 1u) != 0u ? base * shade : v_color, 1.0);
@@ -29,6 +31,13 @@ void main() {
         vec4 material = mix(textureLod(source_tex,uv,lod+1.25),
                             textureLod(source_tex,uv,lod+2.55),0.68);
         base = material.rgb / max(material.a, 0.001);
+        if ((flags & 512u)!=0u) {
+            // Integrate small normal deviations into the GGX cone on
+            // this footprint. Do not bend the plane used by visibility.
+            vec4 m=textureLod(material_map,uv,1.0);
+            vec2 slope=(m.rg*255.0-128.0)/128.0;
+            finish_scale=m.a*m.a*mix(0.87,1.0,m.b)/(1.0+0.32*dot(slope,slope));
+        }
     }
     // Keep a low-frequency reflectance estimate separate from the
     // vertex-lit RGB. A dark patch of steel can be lit by a new lamp
@@ -44,5 +53,5 @@ void main() {
     // Thin overlapping painted strips cannot resolve a reliable
     // normal at this scale. Keep their depth for occlusion only.
     bool marking = (flags & (1024u | 2048u)) != 0u;
-    o_col = vec4(marking ? vec3(0) : v_normal * (0.25 + 0.75 * metal), v_depth);
+    o_col = vec4(marking ? vec3(0) : v_normal * (0.25 + 0.75 * metal * finish_scale), v_depth);
 }

@@ -133,10 +133,13 @@ vec3 environment_light(float z, float coat) {
     return sum/max(0.001,total);
 }
 
+#include "receiver_tap.glsl"
+
 void main() {
     o_col = vec4(0);
     vec2 page = u.rect.xy + v_uv * u.rect.zw;
-    vec4 s = textureLod(surface, page / vec2(384,240), 0.0);
+    vec2 offset;
+    vec4 s=receiver_tap(page,u.cam.zw,offset);
     float finish = length(s.xyz);
     if (s.w <= 0.0 || finish < 0.1) return;
     vec3 n = s.xyz / finish;
@@ -148,8 +151,6 @@ void main() {
     float valid = (1.0 - smoothstep(1.6,4.0,range)) * smoothstep(0.015,0.06,nv);
     if (valid <= 0.0) return;
 
-    vec2 samples = vec2(textureSize(surface,0)) / vec2(384.0,240.0);
-    vec2 offset = (0.5 - fract(page * samples)) / (samples * u.cam.zw);
     float z = s.w * (1.0 + clamp(dot(n.xy,offset) / dot(n,eye), -0.05, 0.05));
     vec3 pos = eye*z;
     // Reconstruct depth in the raster basis first. Undo pixel aspect

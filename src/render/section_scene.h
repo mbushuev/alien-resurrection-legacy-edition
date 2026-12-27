@@ -12,3 +12,7 @@ typedef struct {
 typedef void (*SectionEmitter)(const RayFace *face, const PanelSeed *light, int reverse);
 SectionTree *section_build(const uint8_t *ram, const uint16_t *vram,
                            SectionStats *stats, SectionEmitter emit);
+
+typedef struct { unsigned actors, doors, props, skipped, total, faces[96]; } DynamicStats;
+unsigned dynamic_scene(const uint8_t *ram,const uint16_t *vram,RayTree *dest,
+                       const float eye[3],unsigned generation,DynamicStats *stats);

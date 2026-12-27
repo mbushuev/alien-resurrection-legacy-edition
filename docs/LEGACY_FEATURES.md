@@ -80,19 +80,21 @@ fade, including after loading a save. Its mechanical switch has separate
 on and off sounds. A rejected toggle stays silent. The control sound
 is synthesized locally, with no external sample or music.
 
-The 2048² lamp shadow uses opaque and cutout geometry submitted to the
-renderer. Alpha-blended particles, HUD sprites and the weapon do not
-cast world shadows. The USA renderer reads native visibility masks for
-point and line lights and can shadow up to four local sources.
+With either tracing mode, a visibility ray tests the flashlight disk and
+each contributing point or line light in the live list (up to 64 lights
+including the flashlight). Short rays darken junctions. Painted panels
+keep their own shadow atlas. Without tracing the renderer uses a 2048²
+lamp shadow map and up to four local shadow cubes. Alpha-blended
+particles, HUD sprites and the weapon do not cast world shadows.
 
 **High-contrast lighting** adds contact shading, diffuse fill and a wider
 falloff for native lights. The flashlight beam scatters along the line of
 sight. The renderer locates painted fixtures on their original triangles
 and remembers nearby stationary shadow casters when they leave the view.
 
-The launcher and F2 expose three switches under high-contrast lighting.
-They default to on in Modern. To save GPU time, try turning off ray
-tracing first. The settings file keeps them under `[legacy]`.
+The launcher and F2 expose four switches under high-contrast lighting.
+The first three default to on in Modern. For lower GPU load, turn off
+path tracing first, then local ray tracing. The settings file keeps them under `[legacy]`.
 
 - **Reflections** (`reflections`) controls the reflected images of light
   sources and the room. Direct diffuse light, small material highlights,
@@ -113,10 +115,13 @@ tracing first. The settings file keeps them under `[legacy]`.
   hardware renderer, PGXP, texture cache, modern and high-contrast lighting.
   Use **Reflections** independently to keep diffuse bounce lighting alone.
   The setting in F2 is shared with the launcher.
-  The primary view and direct lights still use rasterization. Secondary
-  paths use a smaller light buffer, up to three further hits and temporal
-  filtering. Texture detail, glass and moving objects outside the current
-  draw list are approximate. Other sections on disc are outside the scene.
+  The primary view uses rasterization. Secondary rays can hit the MAP
+  or a separate live mesh of enemies, sliding doors and solid objects
+  outside the camera view. They use up to three hits, alternating samples
+  and a 480×270 temporal reconstruction. Reflected texture detail, glass
+  and custom object effects are approximate. Only active objects in the
+  loaded section are available. The moving mesh holds 4096 triangles,
+  preferring nearby whole objects if the scene exceeds this limit.
   On an unsupported map the renderer falls back to local tracing.
 
 **Blue lens flares** adds horizontal blue streaks near bright lights.

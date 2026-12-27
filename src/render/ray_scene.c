@@ -7,7 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-_Static_assert(sizeof(RayNode)==32 && sizeof(RayFace)==336, "ray SSBO layout");
+_Static_assert(sizeof(RayNode)==32 && sizeof(RayFace)==368, "ray SSBO layout");
 
 enum { SETS = 2048, WAYS = 4 };
 typedef struct {
@@ -79,6 +79,7 @@ void ray_scene_add(const RayFace *f) {
             if (p->repeats<255) p->repeats++;
             p->face.a[3]=f->a[3]; p->face.ab[3]=f->ab[3]; p->face.ac[3]=f->ac[3];
             memcpy(p->face.uv,f->uv,sizeof f->uv);
+            memcpy(p->face.cut,f->cut,sizeof f->cut);
             memcpy(p->face.mask,f->mask,sizeof f->mask);
             memcpy(p->face.texel,f->texel,sizeof f->texel);
             p->seen=R.frame;
@@ -100,7 +101,65 @@ typedef struct {
     RayFace *face;
     Record **active;
     unsigned used;
+    bool immutable;
 } Builder;
+
+// The static level is built only once. Prefer separating walls and
+// floors to cutting through long thin corridors at their midpoint.
+// Dynamic geometry keeps the cheap linear partition.
+typedef struct { float lo[3], hi[3]; unsigned n; } Bin;
+static void merge(Bin *b, const Bin *a) {
+    if (!a->n) return;
+    if (!b->n) { *b=*a; return; }
+    for (int k=0;k<3;k++) {
+        if (a->lo[k]<b->lo[k]) b->lo[k]=a->lo[k];
+        if (a->hi[k]>b->hi[k]) b->hi[k]=a->hi[k];
+    }
+    b->n+=a->n;
+}
+static float cost(const Bin *b) {
+    float x=b->hi[0]-b->lo[0], y=b->hi[1]-b->lo[1], z=b->hi[2]-b->lo[2];
+    return (x*y+x*z+y*z)*b->n;
+}
+static void partition_plane(Record **r,unsigned n,const float *lo,const float *hi,
+                            int *axis, float *pivot) {
+    enum { BINS=8 };
+    Bin bins[3][BINS]={0};
+    float best=1e30f, scale[3];
+    for (int j=0;j<3;j++)
+        scale[j]=hi[j]>lo[j] ? BINS/(hi[j]-lo[j]) : 0;
+    for (unsigned i=0;i<n;i++) {
+        const RayFace *f=&r[i]->face;
+        Bin box={.n=1};
+        for (int j=0;j<3;j++) {
+            float a=f->a[j], b=a+f->ab[j], c=a+f->ac[j];
+            box.lo[j]=fminf(a,fminf(b,c));
+            box.hi[j]=fmaxf(a,fmaxf(b,c));
+        }
+        for (int j=0;j<3;j++) {
+            unsigned k=(unsigned)((r[i]->center[j]-lo[j])*scale[j]);
+            merge(&bins[j][k<BINS ? k : BINS-1],&box);
+        }
+    }
+    for (int j=0;j<3;j++) {
+        if (!scale[j]) continue;
+        Bin left={0}, right={0};
+        float suffix[BINS];
+        for (int i=BINS-1;i>0;i--) {
+            merge(&right,&bins[j][i]);
+            suffix[i]=cost(&right);
+        }
+        for (int i=1;i<BINS;i++) {
+            merge(&left,&bins[j][i-1]);
+            float v=cost(&left)+suffix[i];
+            if (v<best && left.n && left.n<n) {
+                best=v;
+                *axis=j;
+                *pivot=lo[j]+i/scale[j];
+            }
+        }
+    }
+}
 
 static unsigned split(Builder *dst, unsigned first, unsigned end, unsigned depth) {
     unsigned id=dst->used++;
@@ -131,6 +190,8 @@ static unsigned split(Builder *dst, unsigned first, unsigned end, unsigned depth
     for (int j=1;j<3;++j) if (hi[j]-lo[j]>hi[axis]-lo[axis]) axis=j;
     unsigned mid=first;
     float pivot=0.5f*(lo[axis]+hi[axis]);
+    if (dst->immutable && end-first>=8)
+        partition_plane(dst->active+first,end-first,lo,hi,&axis,&pivot);
     for (unsigned i=first;i<end;++i) {
         Record *r=dst->active[i];
         if (r->center[axis]<pivot) { dst->active[i]=dst->active[mid]; dst->active[mid++]=r; }
@@ -147,11 +208,14 @@ static unsigned split(Builder *dst, unsigned first, unsigned end, unsigned depth
     return id;
 }
 
-unsigned ray_scene_index(RayNode *nodes, RayFace *dst, const RayFace *faces, unsigned count) {
+unsigned ray_scene_index(RayNode *nodes, RayFace *dst, const RayFace *faces, unsigned count, bool immutable) {
     if (!count || count > SECTION_LIMIT) return 0;
-    Record *records=malloc(count*sizeof *records);
-    Record **active=malloc(count*sizeof *active);
-    if (!records || !active) {
+    // Keep hot per-frame work out of the system allocator.
+    static Record moving[RAY_LIMIT];
+    if (!immutable && count>RAY_LIMIT) return 0;
+    Record *records=immutable ? malloc(count*sizeof *records) : moving;
+    Record **active=immutable ? malloc(count*sizeof *active) : R.active;
+    if (immutable && (!records || !active)) {
         free(records);
         free(active);
         return 0;
@@ -162,15 +226,14 @@ unsigned ray_scene_index(RayNode *nodes, RayFace *dst, const RayFace *faces, uns
         for (int j=0;j<3;++j)
             records[i].center[j]=faces[i].a[j]+(faces[i].ab[j]+faces[i].ac[j])/3;
     }
-    Builder builder={nodes,dst,active,0};
+    Builder builder={nodes,dst,active,0,immutable};
     split(&builder,0,count,0);
-    free(records);
-    free(active);
+    if (immutable) { free(records); free(active); }
     return builder.used;
 }
 
 size_t ray_scene_build(RayTree *dst, unsigned *nodes, unsigned *retained) {
-    Builder builder={dst->node,dst->face,R.active,0};
+    Builder builder={dst->node,dst->face,R.active,0,false};
     unsigned count=0;
     for (unsigned i=0; i<SETS; ++i)
         for (unsigned j=0; j<WAYS; ++j) {

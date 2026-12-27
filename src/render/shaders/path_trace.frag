@@ -1,10 +1,9 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #define SECTION_PATH
-#define RAY_BINDING 3
+#define RAY_BINDING 2
 layout(set=2,binding=0) uniform sampler2D surface;
 layout(set=2,binding=1) uniform sampler2D scene_tex;
-layout(set=2,binding=2) uniform sampler2D history_tex;
 #include "room_ray.glsl"
 layout(location=0) in vec2 v_uv;
 layout(location=0) out vec4 o_col;
@@ -50,9 +49,8 @@ vec3 direct_sample(vec3 x,vec3 n,float r) {
     }
     if (total<=0.0) return vec3(0);
     float limit=distance_to_light-1.0;
-    vec3 ignore_n,ignore_c;
-    section_hit(x,toward,limit,ignore_n,ignore_c);
-    return limit<distance_to_light-1.0 ? vec3(0) : incoming*min(total,1.6);
+    if ((u.options.x>0.0 && blocked_local(x,toward,limit)) || blocked_section(x,toward,limit)) return vec3(0);
+    return incoming*min(total,1.6);
 }
 
 // The guest's baked vertex irradiance and luminous textures provide
@@ -64,14 +62,15 @@ vec3 transport(vec3 org, vec3 dir, vec2 xi, bool glossy) {
         bool from_map=true;
         float t=abs(u.path.w);
         vec3 n, pigment;
-        vec3 incoming=section_hit(org,dir,t,n,pigment);
-        // Composite closer dynamic meshes from the current display page.
+        uint kind;
+        vec3 incoming=section_hit(org,dir,t,n,pigment,kind);
+        // Composite the live actor, door and prop tree for this page.
         // Leave nearly coincident section geometry on the stable index.
-        if (bounce==0 && glossy && u.options.x>0.0 && t>1.5) {
-            float limit=t-1.0;
+        if (u.options.x>0.0 && t>0.35) {
+            float limit=t;
             vec3 ln, lc;
-            vec3 local=local_hit(org,dir,limit,ln,lc);
-            if (limit<t-1.0) {
+            vec3 local=local_hit(org,dir,limit,ln,lc,kind);
+            if (limit<t) {
                 from_map=false;
                 t=limit;
                 n=ln;
@@ -80,8 +79,8 @@ vec3 transport(vec3 org, vec3 dir, vec2 xi, bool glossy) {
             }
         }
         if (t>=abs(u.path.w)) break;
-        // Test control: suppress only first static MAP mirror hits behind the eye.
-        if (u.path.w<0 && from_map && glossy && bounce==0) {
+        // Test control: isolate first mirror hits behind the eye by class.
+        if (glossy && bounce==0 && ((u.path.w<0 && from_map) || ((uint(u.reuse.y)&kind)!=0u && !from_map))) {
             vec3 forward=world_vec(vec3(0,0,1));
             if (dot(org+dir*t-pivot()-forward*u.options.y,forward)<0.0) break;
         }
@@ -92,7 +91,7 @@ vec3 transport(vec3 org, vec3 dir, vec2 xi, bool glossy) {
             incoming+=pigment*pigment*direct_sample(x,n,fract(xi.x*3.0+xi.y*7.0))*0.72;
         }
         float fog=1.0/(1.0+t*t*(1.0/11000000.0));
-        energy+=throughput*fog*min(incoming,vec3(glossy && bounce==0 ? 1.6 : 0.19));
+        energy+=throughput*fog*min(incoming,vec3(glossy && bounce==0 ? 1.6 : 0.69));
         throughput*=fog*min(pigment*pigment*0.68,vec3(0.65));
         if (bounce==2 || u.options.w<=0.0 || max(throughput.x,max(throughput.y,throughput.z))<0.008) break;
         org+=dir*t+0.65*n;
@@ -102,38 +101,24 @@ vec3 transport(vec3 org, vec3 dir, vec2 xi, bool glossy) {
     return energy;
 }
 
-vec3 accumulate(vec3 pos,vec3 current) {
-    if (u.path.z<=0.0) return current;
-    vec4 world_pos=vec4(pos,1);
-    vec3 q=vec3(dot(u.old_view[0],world_pos),dot(u.old_view[1],world_pos),
-                dot(u.old_view[2],world_pos));
-    if (q.z<1.0) return current;
-    vec2 uv=(u.old_cam.xy+u.old_cam.zw*q.xy/q.z-u.old_rect.xy)/u.old_rect.zw;
-    if (any(lessThan(uv,vec2(0))) || any(greaterThan(uv,vec2(1)))) return current;
-    vec4 last=textureLod(history_tex,uv,0.0);
-    float valid=1.0-smoothstep(0.003,0.025,abs(last.w-q.z)/q.z);
-    float motion=length(uv-v_uv);
-    // Do not drag a mirror highlight across a moving camera. Reprojection
-    // tracks the receiver, not the reflected point beyond it.
-    float weight=min(u.path.z,mix(0.94,0.34,smoothstep(0.0004,0.028,motion)));
-    float diff=length(last.rgb-current);
-    weight*=1.0-0.8*smoothstep(0.09,0.21,diff);
-    return mix(current,last.rgb,weight*valid);
-}
+#include "receiver_tap.glsl"
 
 void main() {
     o_col=vec4(0);
     // Primary visibility comes from the original raster, including
     // animated meshes, masks, the wide view and PSX texture coordinates.
-    vec2 page=u.rect.xy+v_uv*u.rect.zw;
+    vec2 sample_uv=v_uv;
+    float half_texel=0.5/480.0;
+    sample_uv.x+=((int(gl_FragCoord.y)+int(u.path.y))&1)==0 ? -half_texel : half_texel;
+    vec2 page=u.rect.xy+sample_uv*u.rect.zw;
     vec2 uv=page/vec2(384,240);
-    vec4 s=textureLod(surface,uv,0.0);
+    vec2 correction;
+    vec4 s=receiver_tap(page,u.cam.zw,correction);
     float finish=length(s.xyz);
     if (finish<0.1 || s.w<=0.0) return;
     vec3 eye=vec3((page-u.cam.xy)/u.cam.zw,1);
     vec3 n=s.xyz/finish;
     if (dot(n,eye)>0.0) n=-n;
-    vec2 correction=(0.5-fract(uv*vec2(textureSize(surface,0))))/(2.0*u.cam.zw);
     float z=s.w*(1.0+clamp(dot(n.xy,correction)/min(-0.002,dot(n,eye)),-0.05,0.05));
     vec3 pos=pivot()+world_vec(eye*z);
     vec3 dir=normalize(world_vec(eye*z-vec3(0,0,u.options.y)));
@@ -156,11 +141,19 @@ void main() {
     // metal. Reduce the coherent image on the former, especially
     // across shallow bevels. Leave the broad diffuse path intact.
     float polish=coat*coat;
-    float weight=coat*(mix(0.048,0.145,polish)+0.65*pow(1.0-nv,5.0));
+    float weight=coat*(mix(0.061,0.225,polish)+0.65*pow(1.0-nv,5.0));
     if (u.options.z>0 && weight>0.004 && nv>0.012) {
-        vec3 ray=reflect(dir,N);
+        // Truncated GGX microfacet sampling. Limit the long tail at one
+        // sample per pixel, and preserve grazing energy on polished steel.
+        float rough=mix(0.34,0.12,polish);
+        float phi=6.2831853*xi.y;
+        vec3 tangent=normalize(cross(N,abs(N.z)<0.95 ? vec3(0,0,1) : vec3(0,1,0)));
+        float spread=rough*rough*sqrt(xi.x/max(0.12,1.0-xi.x));
+        vec3 h=normalize(N+spread*(cos(phi)*tangent+sin(phi)*cross(N,tangent)));
+        vec3 ray=reflect(dir,h);
+        if(dot(ray,N)<0.02) ray=reflect(dir,N);
         vec3 li=transport(start,ray,fract(xi+0.5),true);
-        radiance+=weight*smoothstep(0.004,0.008,weight)*li/(mix(0.235,0.12,polish)+li);
+        radiance+=weight*smoothstep(0.004,0.008,weight)*li/(mix(0.188,0.092,polish)+li);
     }
-    o_col=vec4(accumulate(pos,radiance),z);
+    o_col=vec4(radiance,z);
 }

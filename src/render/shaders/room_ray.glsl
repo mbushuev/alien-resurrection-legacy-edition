@@ -32,16 +32,19 @@ vec3 modulation(float rgb) {
 }
 
 #define NODE_COUNT u.options.x
+#define blocked_tree blocked_local
 #define cast_tree local_hit
 #include "trace_tree.glsl"
 #undef NODE_COUNT
+#undef blocked_tree
 #undef cast_tree
 vec3 cast_room(vec3 org, vec3 dir, inout float reach, out vec3 normal) {
     vec3 albedo;
-    return local_hit(org,dir,reach,normal,albedo);
+    uint kind;
+    return local_hit(org,dir,reach,normal,albedo,kind);
 }
 #ifdef SECTION_PATH
-layout(set=2,binding=4,std430) readonly buffer Section {
+layout(set=2,binding=RAY_BINDING+1,std430) readonly buffer Section {
     Box nodes[65536];
     Face faces[];
 } section_tree;
@@ -49,9 +52,11 @@ layout(set=2,binding=4,std430) readonly buffer Section {
 #define face_texel section_tile
 #define tile_uv section_uv
 #define NODE_COUNT u.path.x
+#define blocked_tree blocked_section
 #define cast_tree section_hit
 #include "trace_tree.glsl"
 #undef NODE_COUNT
+#undef blocked_tree
 #undef cast_tree
 #undef tile_uv
 #undef face_texel

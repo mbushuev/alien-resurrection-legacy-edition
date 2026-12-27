@@ -46,12 +46,13 @@ void main() {
                 vec3 c = texture(src, p / size).rgb;
                 // Continue the world through the viewmodel. Never blur a
                 // black cutout or turn the gun itself into a light source.
-                float covered = 0.0;
+                float covered = 0.0, prelit = 1.0;
                 if (u.page.z > 0.0) {
-                    vec2 q = (u.page.xy + (p-u.rect.xy) * u.page.zw / u.rect.zw) / vec2(384.0,240.0);
-                    covered = textureLod(surface, q, 0.0).r;
+                    vec2 q = (u.page.xy + (p-u.rect.xy) * abs(u.page.zw) / u.rect.zw) / vec2(384.0,240.0);
+                    if (u.page.w>0.0) covered = textureLod(surface, q, 0.0).r;
+                    vec4 world = textureLod(world_color, q, 0.0);
+                    if (world.a>0.0) prelit=smoothstep(0.36,0.68,dot(world.rgb,vec3(0.32,0.56,0.12)));
                     if (covered > 0.0) {
-                        vec4 world = textureLod(world_color, q, 0.0);
                         // Alpha now stores pigment in [0.5,1] on valid surfaces.
                         c = mix(c, world.rgb, covered * min(1.0,2.0*world.a));
                     }
@@ -60,8 +61,8 @@ void main() {
                 // The blue coating catches hot luminous cores, not all
                 // saturated paint. Preserve this signal through the pyramid.
                 float energy = dot(c, vec3(0.32, 0.56, 0.12));
-                float neutral = 1.0 - smoothstep(0.025, 0.105, max(c.r, c.g) - c.b);
-                float core = smoothstep(0.78, 0.96, energy) * smoothstep(0.84, 0.98, peak) * neutral * (1.0 - covered);
+                float neutral = 1.0 - smoothstep(0.13, 0.32, max(c.r, c.g) - c.b);
+                float core = smoothstep(0.68, 0.90, energy) * smoothstep(0.74, 0.94, peak) * neutral * prelit * (1.0 - covered);
                 sum += vec4(c * smoothstep(0.20, 0.77, peak), core);
             }
         sum /= 9.0;

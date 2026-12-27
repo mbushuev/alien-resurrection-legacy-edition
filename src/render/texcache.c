@@ -279,6 +279,11 @@ PanelSeed texcache_proxy(const uint16_t *decoded, int w, int h, int u, int v) {
         if (n) panel.tile[j*8+i]=(r*255/(31*n)) | ((g*255/(31*n))<<8) |
             ((b*255/(31*n))<<16) | ((n*255/all)<<24);
     }
+    for (int y=0;y<16;y++) for (int x=0;x<16;x++) {
+        int k=16*y+x;
+        if (decoded[((2*y+1)*h/32)*w+(2*x+1)*w/32])
+            panel.cut[k>>5]|=1u<<(k&31);
+    }
     return panel;
 }
 

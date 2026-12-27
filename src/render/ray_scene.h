@@ -1,5 +1,6 @@
 #pragma once
 #include <stddef.h>
+#include <stdbool.h>
 #include <stdint.h>
 
 // GPU layout shared with room_ray.glsl. No pointers to live texture tiles.
@@ -8,6 +9,7 @@ typedef struct {
     float a[4], ab[4], ac[4];  // world vertices, packed modulation in w
     float uv[3][2];
     uint32_t mask[2];
+    uint32_t cut[8];          // 16 x 16 binary coverage
     uint32_t texel[64];         // filtered RGBA8 copy of the source tile
 } RayFace;
 typedef struct { float lo[4], hi[4]; } RayNode;
@@ -27,4 +29,4 @@ typedef struct {
     RayNode node[SECTION_NODES];
     RayFace face[];
 } SectionTree;
-unsigned ray_scene_index(RayNode *nodes, RayFace *dst, const RayFace *faces, unsigned count);
+unsigned ray_scene_index(RayNode *nodes, RayFace *dst, const RayFace *faces, unsigned count, bool immutable);

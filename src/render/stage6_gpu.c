@@ -23,6 +23,7 @@ bool g_disable_room_masks = false;
 bool g_disable_room_shadows = false;
 bool g_disable_light_bounce = false;
 bool g_disable_light_specular = false;
+unsigned g_disable_dynamic_rear = 0;
 bool g_disable_path_rear = false;
 bool g_disable_reflections = false, g_color_grading = true, g_ray_tracing = false, g_path_tracing = false;
 
@@ -469,9 +470,9 @@ void stage6_sync_camera_lights(void) {
     if (charge > 0) {
         Stage6GpuLight *L = &S6.lights[S6.light_count++];
         memset(L, 0, sizeof *L);
-        L->pos[0] = 9.0f * wscale;
-        L->pos[1] = 7.0f * wscale;
-        L->pos[2] = 1.0f * wscale;
+        L->pos[0] = 16.0f * wscale;
+        L->pos[1] = 12.0f * wscale;
+        L->pos[2] = 2.0f * wscale;
         L->dir[0] = -0.020f;
         L->dir[1] = -0.015f;
         L->dir[2] = 1.0f;
