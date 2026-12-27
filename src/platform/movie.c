@@ -56,6 +56,7 @@ void movie_init(void) {
 bool movie_wide(void) {
     return current == 1 || current == 2 || current == 3 || current == 30 || current == 40;
 }
+bool movie_inset(void) { return current == 20; }
 bool movie_external(void) { return player.active; }
 
 static bool read_bytes(SDL_IOStream *s, void *dst, size_t count) {
@@ -126,6 +127,19 @@ done:
     SDL_free(yuv);
     SDL_SetAtomicInt(&player.eof,1);
     return 0;
+}
+
+static void close_clip(void);
+
+/* The loader ignores START before its minimum logo duration. Request its
+ * normal exit path (SLUS GP+64) on a fresh PC skip, only in that player. */
+void movie_skip_intro(void) {
+    const Module *m = module_current();
+    if (g_region != REGION_USA || current < 0 || current > 2 || !m ||
+        strcmp(m->name,"SLUS_006.33") || mem_r32(0x11684)!=0xa3820064u) return;
+    mem_w8(0x205cc,1);
+    LOGI("movie","skip %d",current);
+    if (player.active) close_clip();
 }
 
 static void end_decoder(SDL_Process *proc) {
@@ -273,12 +287,13 @@ static bool submit(void) {
     return true;
 }
 
-void movie_tick(SDL_GPUDevice *dev, SDL_AudioStream *audio, bool enabled, bool turbo) {
+void movie_tick(SDL_GPUDevice *dev, SDL_AudioStream *audio, bool enabled, bool inset, bool turbo) {
     if (!ready || !dev || !enabled) { movie_stop(); return; }
+    if (current >= 0 && movie_inset() != inset) movie_stop();
     Uint32 sector = cdrom_last_sector();
     for (size_t i=0; i<SDL_arraysize(clips); ++i) {
         Uint32 offset = sector-clips[i].start;
-        if (offset >= clips[i].count) continue;
+        if (offset >= clips[i].count || (clips[i].id==20) != inset) continue;
         if (current != clips[i].id) {
             movie_stop();
             current = clips[i].id;
@@ -313,10 +328,19 @@ bool movie_present(SDL_GPUCommandBuffer *cmd, SDL_GPUTexture *target, int width,
     if (!player.active || !player.frames) return false;
     int w = SDL_min(width,height*player.w/player.h);
     int h = SDL_min(height,width*player.h/player.w);
+    bool inset = movie_inset();
+    int sw=player.w, sh=player.h;
+    if (inset) {
+        /* Accept both native and centered pillarboxed scan files. */
+        sw=SDL_min(player.w,player.h*6/5);
+        sh=SDL_min(player.h,player.w*5/6);
+        h=SDL_min(height,width*3/4)*2/3;
+        w=h*6/5;
+    }
     SDL_GPUBlitInfo blit = {
-        .source={.texture=player.texture,.w=player.w,.h=player.h},
+        .source={.texture=player.texture,.x=(player.w-sw)/2,.y=(player.h-sh)/2,.w=sw,.h=sh},
         .destination={.texture=target,.x=(width-w)/2,.y=(height-h)/2,.w=w,.h=h},
-        .load_op=SDL_GPU_LOADOP_CLEAR,.clear_color={0,0,0,1},.filter=SDL_GPU_FILTER_LINEAR};
+        .load_op=inset?SDL_GPU_LOADOP_LOAD:SDL_GPU_LOADOP_CLEAR,.clear_color={0,0,0,1},.filter=SDL_GPU_FILTER_LINEAR};
     SDL_BlitGPUTexture(cmd,&blit);
     return true;
 }

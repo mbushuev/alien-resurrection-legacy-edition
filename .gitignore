@@ -28,6 +28,9 @@ out/
 !packaging/icon/*.png
 !assets/textures/*.png
 *.wav
+/movies/
+*.STR
+*.str
 saves/
 
 # OS / editor / tool caches

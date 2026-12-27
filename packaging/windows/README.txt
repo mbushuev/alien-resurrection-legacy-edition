@@ -29,6 +29,14 @@ a preset. Both presets keep the original damage and ammo settings.
   HD text, HUD and wheels require the separate presentation pack.
 - Vanilla for the original 4:3 presentation, controls and timing.
 
+On first launch Reborn imports AlienResurrectionLE to a new profile if
+needed. The old profile stays available. Settings > Text language selects
+English, Russian, German, French, Spanish or Italian. Settings > Audio
+offers Classic PS1, Enhanced and 3D Binaural (headphones). Vanilla uses PS1.
+Optional personal clips go in movies/<id>.mp4 or movies/<id>.mkv next to
+the EXE. The local decoder is tools/ffmpeg.exe or REBORN_FFMPEG.
+Without a working replacement the original disc plays.
+
 F2 opens the host menu. F11 toggles fullscreen.
 Use F2 > Save game or Load game for Quicksave and nine manual slots.
 Select a slot for its picture and date. Use Left or Right on Load game

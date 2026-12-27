@@ -234,6 +234,12 @@ static const char *tr(const char *text) {
         for (;;) {
             a = strchr(a, '%'); b = strchr(b, '%');
             if (!a || !b) return a == b ? value : text;
+            // A literal percentage in help text may move next to punctuation.
+            if (a > text && a[-1] >= '0' && a[-1] <= '9' && a[1] == ' ' &&
+                (b[1] == ' ' || b[1] == '.' || b[1] == ',' || !b[1])) {
+                ++a; ++b;
+                continue;
+            }
             size_t n = strspn(a+1, "0123456789.") + 1;
             if (strncmp(a, b, n+1)) return text;
             if (!a[n]) return value;

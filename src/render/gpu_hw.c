@@ -90,7 +90,16 @@ typedef struct {
     unsigned order;
 } GridPlane;
 
+/* The immutable state depends on attachment sample count, not scale.
+ * Cache only the variants used in this session. In particular switching
+ * back on D3D12 should not compile all the lighting shaders a second time. */
+typedef struct {
+    SDL_GPUGraphicsPipeline *draw_pipe[2][5], *s6_pipe[2][5];
+    SDL_GPUGraphicsPipeline *image_pipe, *blit_pipe;
+} PipelineSet;
+
 static struct {
+    PipelineSet variants[SDL_GPU_SAMPLECOUNT_8+1];
     GridPlane planes[GRID_PLANES];
     uint64_t plane_frame;
     unsigned plane_count;
@@ -111,8 +120,6 @@ static struct {
     int off_w, off_h;
     SDL_GPUBuffer *vbuf;
     SDL_GPUTransferBuffer *vtb, *tex_tb, *dl_tb;
-    SDL_GPUGraphicsPipeline *draw_pipe[2][5]; /* none, mode0..3 */
-    SDL_GPUGraphicsPipeline *s6_pipe[2][5];   /* Stage 6 per-pixel lighting */
     SDL_GPUGraphicsPipeline *shadow_pipe;     /* Stage 6 2048x2048 flashlight depth pass */
     SDL_GPUTexture *shadow_depth, *room_depth, *surface_map;
     SDL_GPUGraphicsPipeline *flux_pipe;
@@ -120,11 +127,9 @@ static struct {
     SDL_GPUTransferBuffer *light_tb;
     bool shadow_clear;
     uint64_t shadow_frame;
-    SDL_GPUGraphicsPipeline *blit_pipe;
     SDL_GPUGraphicsPipeline *disp_pipe, *disp_off_pipe, *glow_pipe;
     SDL_GPUTexture *glow[4];
     SDL_GPUSampler *nearest, *linear, *image_sampler, *texture_sampler;
-    SDL_GPUGraphicsPipeline *image_pipe;
     SDL_GPUTexture *images[MAX_IMAGES];
     int nimages;
     SDL_GPUCommandBuffer *cmd;
@@ -519,7 +524,7 @@ static void init_lighting_pipelines(void) {
     SDL_GPUShader *s6fs = make_shader_ex(&k_lighting_perpixel_frag, SDL_GPU_SHADERSTAGE_FRAGMENT, 6, 1, 1);
     for (int z = 0; z <= (H.depth != NULL); z++)
         for (int m = -1; m < 4; m++)
-            H.s6_pipe[z][m + 1] = make_stage6_pipeline(s6vs, s6fs, blend_state(m), z != 0, m == -1);
+            H.variants[H.samples].s6_pipe[z][m + 1] = make_stage6_pipeline(s6vs, s6fs, blend_state(m), z != 0, m == -1);
     SDL_ReleaseGPUShader(H.dev, s6vs);
     SDL_ReleaseGPUShader(H.dev, s6fs);
 }
@@ -695,7 +700,7 @@ static void flush_draws(void) {
         H.nverts = 0;
         return;
     }
-    if (g_modern_lighting && !H.s6_pipe[0][0]) init_lighting();
+    if (g_modern_lighting && !H.variants[H.samples].s6_pipe[0][0]) init_lighting();
     ensure_cmd();
     remember_scene();
     H.draw_count += H.ndraws;
@@ -711,7 +716,7 @@ static void flush_draws(void) {
     SDL_UploadToGPUBuffer(cp, &src, &dst, cycle);
     bool use_s6_any = false;
     bool has_world_3d = false;
-    if (g_modern_lighting && H.light_ssbo && H.light_tb && H.s6_pipe[0][0]) {
+    if (g_modern_lighting && H.light_ssbo && H.light_tb && H.variants[H.samples].s6_pipe[0][0]) {
         for (uint32_t i = 0; i < H.ndraws; i++) {
             DrawCmd *d = &H.draws[i];
             if (!d->image && ((d->layer == LAYER_WORLD_3D) || d->layer == LAYER_VIEWMODEL_3D)) {
@@ -809,7 +814,7 @@ static void flush_draws(void) {
             weapon_range = weapon;
         }
         if (d->image) {
-            SDL_BindGPUGraphicsPipeline(rp, H.image_pipe);
+            SDL_BindGPUGraphicsPipeline(rp, H.variants[H.samples].image_pipe);
             SDL_PushGPUVertexUniformData(H.cmd, 0, vuni, sizeof vuni);
             SDL_GPUTextureSamplerBinding is = {H.images[d->image - 1], H.image_sampler};
             SDL_BindGPUFragmentSamplers(rp, 0, &is, 1);
@@ -867,8 +872,8 @@ static void flush_draws(void) {
         if (d->blend != cur_blend || d->depth != cur_depth) {
             cur_depth = d->depth;
             SDL_GPUGraphicsPipeline *pipe = want_s6
-                ? H.s6_pipe[cur_depth][d->blend + 1]
-                : H.draw_pipe[cur_depth][d->blend + 1];
+                ? H.variants[H.samples].s6_pipe[cur_depth][d->blend + 1]
+                : H.variants[H.samples].draw_pipe[cur_depth][d->blend + 1];
             SDL_BindGPUGraphicsPipeline(rp, pipe);
             if (d->blend == 0) {
                 SDL_FColor k = {0.5f, 0.5f, 0.5f, 0.5f};
@@ -1597,7 +1602,7 @@ static void blit_upload(int x, int y, int w, int h, bool setmask, bool from_copy
 
     SDL_GPUColorTargetInfo ct = vram_target();
     SDL_GPURenderPass *rp = SDL_BeginGPURenderPass(H.cmd, &ct, 1, NULL);
-    SDL_BindGPUGraphicsPipeline(rp, H.blit_pipe);
+    SDL_BindGPUGraphicsPipeline(rp, H.variants[H.samples].blit_pipe);
     SDL_GPUBufferBinding vb = {H.vbuf, at};
     SDL_BindGPUVertexBuffers(rp, 0, &vb, 1);
     SDL_GPUTextureSamplerBinding ts = {from_copy ? H.tmp : H.upload, H.nearest};
@@ -2168,10 +2173,24 @@ static void display_pass(SDL_GPUTexture *target, SDL_GPUGraphicsPipeline *pipe,
             {dw, dh, gain, 0}};
         SDL_PushGPUFragmentUniformData(H.cmd, 0, &u, sizeof u);
         SDL_DrawGPUPrimitives(rp, 3, 1, 0, 0);
+        if (movie_inset() && g_ws_enabled && !movie_external()) {
+            /* Autodoc writes 192x160 into a 368x240 scene. Correct only the
+             * scanner, keeping the surrounding live view and weapon. */
+            float h = dh*2.f/3.f, w = h*1.2f;
+            vp = (SDL_GPUViewport){(tw-w)*.5f,(th-h)*.5f,w,h,0,1};
+            SDL_SetGPUViewport(rp,&vp);
+            u.rect[0]+=96; u.rect[1]+=40;
+            u.rect[2]=192; u.rect[3]=160;
+            u.size[0]=w; u.size[1]=h;
+            u.filter=H.cfg.video.fmv_scaler;
+            SDL_PushGPUFragmentUniformData(H.cmd,0,&u,sizeof u);
+            SDL_DrawGPUPrimitives(rp,3,1,0,0);
+        }
         if (hd_ready)
             hd_text_draw(rp, H.cmd, dw, dh, pipe == H.disp_off_pipe);
     }
     SDL_EndGPURenderPass(rp);
+    if (movie_inset() && movie_external()) movie_present(H.cmd,target,tw,th);
 }
 
 static void upload_full_vram(void) {
@@ -2418,13 +2437,13 @@ static void init_draw_pipelines(void) {
     SDL_GPUShader *fs = make_shader(&k_draw_frag, SDL_GPU_SHADERSTAGE_FRAGMENT, 2, 1);
     for (int z = 0; z <= (H.depth != NULL); z++)
         for (int m = -1; m < 4; m++)
-            H.draw_pipe[z][m + 1] = make_draw_pipeline(vs, fs, blend_state(m), z != 0, m == -1);
+            H.variants[H.samples].draw_pipe[z][m + 1] = make_draw_pipeline(vs, fs, blend_state(m), z != 0, m == -1);
     SDL_ReleaseGPUShader(H.dev, fs);
     fs = make_shader(&k_hd_frag, SDL_GPU_SHADERSTAGE_FRAGMENT, 1, 0);
-    H.image_pipe = make_draw_pipeline(vs, fs, image_blend_state(), false, false);
+    H.variants[H.samples].image_pipe = make_draw_pipeline(vs, fs, image_blend_state(), false, false);
     SDL_ReleaseGPUShader(H.dev, vs);
     SDL_ReleaseGPUShader(H.dev, fs);
-    H.blit_pipe = make_blit_pipeline();
+    H.variants[H.samples].blit_pipe = make_blit_pipeline();
 }
 
 static bool replace_targets(int scale, int requested) {
@@ -2514,17 +2533,6 @@ bool render_live_video(const VideoOptions *v, bool vsync) {
     return true;
 }
 
-static void drop_pipelines(void) {
-    for (int z = 0; z < 2; z++)
-        for (int m = 0; m < 5; m++) {
-            if (H.draw_pipe[z][m]) SDL_ReleaseGPUGraphicsPipeline(H.dev, H.draw_pipe[z][m]);
-            if (H.s6_pipe[z][m]) SDL_ReleaseGPUGraphicsPipeline(H.dev, H.s6_pipe[z][m]);
-            H.draw_pipe[z][m] = H.s6_pipe[z][m] = NULL;
-        }
-    SDL_ReleaseGPUGraphicsPipeline(H.dev, H.image_pipe);
-    SDL_ReleaseGPUGraphicsPipeline(H.dev, H.blit_pipe);
-}
-
 /* No device or window rebuild. Keep the ImGui, font, shadow and HD image
  * resources alive. Allocate the replacement attachments before retiring
  * the old ones, so allocation failure can resume the same game. */
@@ -2547,9 +2555,8 @@ bool render_reconfigure(int scale, const VideoOptions *v) {
         hw_vram_sync(0, 0, VRAM_W, VRAM_H);
         if (!replace_targets(scale, v->msaa)) return false;
         if (old_count != H.samples) {
-            drop_pipelines();
-            init_draw_pipelines();
-            if (H.light_ssbo) init_lighting_pipelines();
+            if (!H.variants[H.samples].blit_pipe) init_draw_pipelines();
+            if (H.light_ssbo && !H.variants[H.samples].s6_pipe[0][0]) init_lighting_pipelines();
         }
         hw_vram_reload();
         SDL_SubmitGPUCommandBuffer(H.cmd);
@@ -2691,9 +2698,16 @@ void render_shutdown(void) {
     if (H.light_ssbo) SDL_ReleaseGPUBuffer(H.dev, H.light_ssbo);
     if (H.light_tb) SDL_ReleaseGPUTransferBuffer(H.dev, H.light_tb);
     if (H.shadow_pipe) SDL_ReleaseGPUGraphicsPipeline(H.dev, H.shadow_pipe);
-    for (int z = 0; z < 2; z++)
-        for (int m = 0; m < 5; m++)
-            if (H.s6_pipe[z][m]) SDL_ReleaseGPUGraphicsPipeline(H.dev, H.s6_pipe[z][m]);
+    for (unsigned i=0; i<SDL_arraysize(H.variants); ++i) {
+        PipelineSet *set = &H.variants[i];
+        for (int z=0; z<2; ++z)
+            for (int m=0; m<5; ++m) {
+                if (set->draw_pipe[z][m]) SDL_ReleaseGPUGraphicsPipeline(H.dev,set->draw_pipe[z][m]);
+                if (set->s6_pipe[z][m]) SDL_ReleaseGPUGraphicsPipeline(H.dev,set->s6_pipe[z][m]);
+            }
+        if (set->image_pipe) SDL_ReleaseGPUGraphicsPipeline(H.dev,set->image_pipe);
+        if (set->blit_pipe) SDL_ReleaseGPUGraphicsPipeline(H.dev,set->blit_pipe);
+    }
     SDL_DestroyGPUDevice(H.dev);
     H.dev = NULL;
 }

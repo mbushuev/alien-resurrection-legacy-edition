@@ -5,7 +5,7 @@ selects 16:9, 2× rendering, filtered textures with mipmaps, high contrast
 lighting, mouse look, HD features and the [USA gameplay clock](LEGACY.md).
 Vanilla restores 4:3 and the original timing.
 
-For a one-time run, pass `--profile modern` for current Reborn or
+For a one-time run, pass `--profile reborn` (also `--profile modern`) for current Reborn or
 `--profile vanilla` for Vanilla before other switches. The older
 `--profile legacy` command reproduces the Stage 3 comparison without
 the newer interface, mouse look, widescreen or lighting. Add
@@ -14,6 +14,16 @@ A manual change outside a preset produces a Custom configuration. Extras are
 excluded unless explicitly enabled. Older modifier values are read but stay
 inactive until the Extras switch is turned on. A command-line modifier such as
 `--automap` enables that option for the run.
+
+## Changing settings while playing
+
+The hardware renderer applies VSync, display and movie scaling, downsampling,
+colour depth, dithering and PGXP depth options immediately. Resolution, MSAA,
+texture filter, nearest texture cache, mipmaps and anisotropy apply together
+when you close F2. The renderer waits for pending GPU work, preserves both
+display pages and reloads the 16-bit VRAM image. The first use of a new
+sample count may pause the game to compile graphics pipelines. Each sample
+count is cached until exit. Graphics API and Skip intro movies apply at the next launch.
 
 ## Choosing a configuration
 

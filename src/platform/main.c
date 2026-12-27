@@ -454,7 +454,7 @@ static void poll_input(void) {
             s4_iw  |= kb[SDL_SCANCODE_TAB];
             for (int k = 0; k < 8; k++)
                 if (kb[SDL_SCANCODE_1 + k]) s4_direct_wpn = k + 1;
-            bool s4_live = stage4_is_gameplay_live();
+            bool s4_live = !movie_inset() && stage4_is_gameplay_live();
             /* In live gameplay, prevent modern PC keys from simultaneously firing legacy PS1 bindings */
             if (s4_live) {
                 if (kb[SDL_SCANCODE_E])   b &= (uint16_t)~PAD_CIRCLE;
@@ -481,7 +481,7 @@ static void poll_input(void) {
                 DisplayInfo di;
                 gpu_display_info(&di);
                 bool in_demo = (mem_r32(rg(0x800A48C4u)) != 0u);
-                bool skip_screen = di.rgb24 || hd_screen_is_active() || in_demo ||
+                bool skip_screen = di.rgb24 || movie_inset() || hd_screen_is_active() || in_demo ||
                                    (g_hd_text_enabled && hd_text_is_skip_screen());
                 if (skip_screen) {
                     if (kb[SDL_SCANCODE_RETURN] || kb[SDL_SCANCODE_KP_ENTER] ||
@@ -539,6 +539,10 @@ static void poll_input(void) {
     }
     if (g_mouse_look || g_scripted_mouse)
         mouse_look(mdx, mdy);
+    static bool start_held;
+    bool start = (b & PAD_START) != 0;
+    if (g_modern_controls && start && !start_held) movie_skip_intro();
+    start_held = start;
     pad_set_buttons(0, b);
     pad_set_analog(0, rx, ry, lx, ly);
     g_sprint = (g_sprint_enabled || g_modern_controls) && sprint;
@@ -1444,8 +1448,10 @@ void platform_vblank(void) {
     if (g_gpu_ok && g_region == REGION_USA) {
         DisplayInfo d;
         gpu_display_info(&d);
-        movie_tick(render_gpu_device(),g_audio,d.enabled && d.rgb24 &&
-                   settings_profile(&g_cfg) != PRESET_VANILLA,g_turbo);
+        bool inset = !d.rgb24 && d.w == 368 && d.h == 240 &&
+                     mem_r16(0xa4610)==2 && mem_r8(0xa47a8)==1;
+        movie_tick(render_gpu_device(),g_audio,d.enabled && (d.rgb24 || inset) &&
+                   settings_profile(&g_cfg) != PRESET_VANILLA,inset,g_turbo);
     }
     if (opt.show_fps)
         fps_tick();

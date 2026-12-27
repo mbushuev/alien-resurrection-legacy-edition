@@ -27,13 +27,16 @@ This independent, open-source fan port builds on [Diego de Dios’ AlienReRecomp
 | Timing | Targets 60 FPS in USA gameplay. Original movie and menu timing | Original CPU budget and gameplay timing |
 | Controls | Mouse look, separate use and reload, sprint | Original stick response and button scheme |
 | Light and interface | Per-pixel light and flashlight shadows. Optional HD interface and radial menus | Original lighting, HUD and text |
+| Sound | Enhanced stereo, optional 3D headphone rendering | Classic PS1 |
 | Save options | F2 slots and F5/F9 shortcuts | F2 slots. Shortcuts off by default |
 
 Choose **Play mode** in the launcher to switch. Existing profiles keep their settings. **Custom** means your selection differs from the presets. Choosing a preset replaces those options and keeps the disc, language, bindings and saves. Both presets turn off experimental **Extras** and the optional **Reborn balance** changes.
 
-For Russian menus, select **Settings → Text language → Русский (RU)** in the launcher or F2. Both menus switch immediately. The language is saved even in Vanilla and works without the HD pack.
+On first launch the PC build copies the previous `AlienResurrectionLE` profile, including its memory card, snapshots and configuration, if `AlienResurrectionReborn` does not exist. The two profiles then remain independent.
 
-The [HD text, translated screens, HUD and wheels](docs/LEGACY_FEATURES.md) need a separate presentation pack. Without it, the original text and HUD remain. [Modern lighting](docs/GRAPHICS.md) requires hardware rendering and PGXP. Some changes take effect after restart.
+Use **Settings → Text language** in the launcher or F2 for English, Russian, German, French, Spanish or Italian. Both menus switch immediately, including in Vanilla. The host translations ship independently of the HD pack.
+
+The [HD text, translated screens, HUD and wheels](docs/LEGACY_FEATURES.md) need a separate presentation pack. Without it, the original text and HUD remain. [Modern lighting](docs/GRAPHICS.md) requires hardware rendering and PGXP. Only Graphics API and Skip intro movies require a restart. Resolution, MSAA and texture sampling apply when you close F2. See [live graphics settings](docs/GRAPHICS.md) and [sound and optional local movies](docs/REBORN_MEDIA.md).
 
 This preview has known [combat and timing differences](docs/STAGE3.md). The [60 FPS target and optional balance changes](docs/LEGACY.md) are separate settings. Full campaign and PAL parity are still under review. See the [roadmap](docs/PROJECT.md) and [validation plan](docs/VANILLA.md).
 

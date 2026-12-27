@@ -160,6 +160,7 @@ def check(folder, case, end, movies, destination, driver="vulkan"):
                len(l.split()) >= 7 and l.split()[5].isdigit()}
     for movie in movies:
         assert MOVIES[movie] in sectors, (case, movie, "no disc read")
+        assert f"[I movie] {movie} sector " in log, (case, movie, "unrecognized presentation")
     live = intervals(hud, lambda h: h[-1])
     rgb = intervals(hud, lambda h: h[8])
     status = "pass"
