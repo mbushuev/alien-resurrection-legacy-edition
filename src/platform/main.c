@@ -711,8 +711,7 @@ static void fps_tick(void) {
     if (!opt.headless && !g_fps_ns) {
         g_fps_ns = now;
         g_fps_flips = g_gpu_flip_counter;
-        movie_stop();
-    g_fps_fields = g_demo_fields;
+        g_fps_fields = g_demo_fields;
         g_fps_frame = g_frame;
         return;
     }
@@ -723,7 +722,6 @@ static void fps_tick(void) {
     double extra = (double)(g_demo_fields - g_fps_fields) / seconds;
     g_fps_ns = now;
     g_fps_flips = g_gpu_flip_counter;
-    movie_stop();
     g_fps_fields = g_demo_fields;
     g_fps_frame = g_frame;
     if (opt.headless) {
