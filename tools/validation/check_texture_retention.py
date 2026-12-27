@@ -20,7 +20,7 @@ def main():
     keys = ",WAIT22,".join(f"F2,WAIT4,{token},WAIT4,Escape" for token in actions)
     cmd = [args.exe.resolve(strict=True), "--disc", args.cue.resolve(strict=True),
            "--save-dir", ".", "--renderer", "hw", "--gpu-driver", args.driver,
-           "--window-test", "--skip-intro", "--profile", "reborn", "--scale", "3",
+           "--window-test", "--profile", "reborn", "--skip-intro", "--scale", "3",
            "--msaa", "4", "--texture-cache", "--texture-filter", "mmpx4",
            "--mipmaps", "--anisotropy", "16", "--pgxp-cpu", "--pgxp-cull",
            "--true-color", "--pgxp-depth", "--trace-perf", "--trace-av",

@@ -5,6 +5,7 @@ Both installations should have matching presentation assets.
 """
 import argparse
 import csv
+import json
 import hashlib
 import math
 from pathlib import Path
@@ -58,6 +59,7 @@ def measure(folder, end, clip):
 
 def compare(before, after, out):
     out.mkdir()
+    metrics = {}
     with (out/"audio.csv").open("x", newline="") as stream:
         writer = csv.writer(stream)
         writer.writerow(["scene", "version", "mode", "wet_dry_db", "late_dry_db", "rms_dbfs",
@@ -74,6 +76,8 @@ def compare(before, after, out):
                     name = f"{scene}-{label}-{mode}.wav"
                     line = measure(folder, end, out/name if mode or label == "old" else None)
                     writer.writerow([scene, label, mode, *line])
+                    if mode or label == "old":
+                        metrics[Path(name).stem] = [line[0], line[2]]
                     if not mode:
                         if classic and line[-1] != classic:
                             raise ValueError(f"{scene} Classic WAV changed")
@@ -81,6 +85,9 @@ def compare(before, after, out):
                     elif line[6] >= 32767:
                         raise ValueError(f"{name} clipping")
                     print(scene, label, mode, *line[:5])
+    template = Path(__file__).with_name("audio_compare.html").read_text(encoding="utf-8")
+    (out/"compare.html").write_text(
+        template.replace("__MEASUREMENTS__", json.dumps(metrics)), encoding="utf-8")
 
 
 def main():

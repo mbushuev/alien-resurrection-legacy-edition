@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Reborn · Сравнение звука</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;color:#e5efee;background:#0a1012;font:16px/1.5 system-ui,sans-serif;color-scheme:dark}
+main{width:min(760px,94%);margin:7vh auto}
+header,footer,.row{display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between}
+header{color:#8ddccc;font:600 13px monospace;letter-spacing:2px}
+h1{font-size:clamp(28px,5vw,42px);line-height:1.15;letter-spacing:-.03em;margin:24px 0 12px}
+p,small,footer{color:#a7baba}
+section{margin:26px 0 15px;padding:clamp(14px,4vw,27px);background:#121d20;border:1px solid #293b40;border-radius:16px}
+select,button{padding:10px 12px;color:inherit;background:#18292e;border:1px solid #385057;border-radius:8px;font:inherit;cursor:pointer}
+select{max-width:100%}
+button{text-align:left;display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap}
+button:hover,select:hover{border-color:#81cfbf}
+button[aria-pressed=true]{background:#aff3db;color:#0c2921;border-color:#aff3db}
+button span{font:14px monospace;opacity:.86}
+button:focus-visible,select:focus-visible{outline:2px solid #f6ba75;outline-offset:3px}
+#versions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}
+button:first-child{grid-column:span 2}
+audio{width:100%;margin:22px 0 8px;display:block}
+small{display:block;font-size:14px;margin:12px 0 0}
+a{color:#a2e8dd}
+footer{font-size:14px}
+label{cursor:pointer}
+</style>
+<main>
+<header><span>ALIEN RESURRECTION · REBORN</span><span>A / B</span></header>
+<h1>Как звучит корабль</h1>
+<p>Запустите запись и переключайте варианты на том же месте. Уровень громкости у записей исходный. Для 3D Binaural используйте наушники.</p>
+<section>
+<div class="row"><select id="scene" aria-label="Сцена">
+<option value="907">7.9 · Атака со спины</option>
+<option value="807">7.8 · Выстрелы и солдат</option>
+<option value="101">1.1 · Шаги в коридоре</option>
+</select>
+<label><input type="checkbox" id="loop" checked> Повторять</label></div>
+<audio id="sound" controls loop preload="auto"></audio>
+<div id="versions"></div>
+<small>На кнопках указано отношение отражённого звука к прямому. Чем ближе значение к нулю, тем сильнее слышно помещение.</small>
+</section>
+<footer><span id="level" aria-live="polite"></span><a id="open" href="#">Открыть WAV</a><a href="audio.csv">Все замеры</a></footer>
+</main>
+<script>
+const data = __MEASUREMENTS__;
+const byId = id => document.getElementById(id);
+const scene = byId('scene'), audio = byId('sound');
+const entries = [['old-0','Classic PS1'],['old-1','Enhanced · до'],['new-1','Enhanced · после'],
+                 ['old-2','3D Binaural · до'],['new-2','3D Binaural · после']];
+let mode = 'new-1';
+const db = n => n.toFixed(2).replace('.',',').replace('-','−');
+function select(key, reset) {
+  const pos = reset || audio.ended ? 0 : audio.currentTime;
+  const resume = !audio.paused;
+  mode = key;
+  const prefix = scene.value + '-';
+  const file = prefix + key + '.wav';
+  byId('open').href = file;
+  byId('level').textContent = 'Громкость RMS ' + db(data[prefix+key][1]) + ' дБFS';
+  for (const [k,label] of entries) {
+    const button = byId(k);
+    button.setAttribute('aria-pressed',String(k === key));
+    button.textContent = label;
+    const value = document.createElement('span');
+    value.textContent = db(data[prefix+k][0]) + ' дБ';
+    button.append(value);
+  }
+  audio.src = file;
+  audio.currentTime = pos;
+  if (resume) audio.play().catch(() => {});
+}
+for (const [key,label] of entries) {
+  const button = document.createElement('button');
+  button.id = key;
+  button.onclick = () => { if (key !== mode) select(key, false); };
+  byId('versions').append(button);
+}
+scene.onchange = () => select(mode,true);
+byId('loop').onchange = e => { audio.loop = e.target.checked; };
+select(mode,true);
+</script>
+</html>
