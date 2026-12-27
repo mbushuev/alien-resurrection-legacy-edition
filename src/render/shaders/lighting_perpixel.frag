@@ -9,6 +9,7 @@ layout(location = 3) in vec4 v_view_pos;
 layout(location = 4) in vec3 v_normal;
 layout(location = 5) in vec4 v_shadow_coord;
 layout(location = 6) in vec3 v_world_pos;
+layout(location = 7) flat in vec4 v_lamp_eye;
 
 layout(location = 0) out vec4 o_col;
 
@@ -161,6 +162,32 @@ float sample_flashlight_shadow(vec4 sc, vec3 Ng, vec3 ray, vec3 axis, bool trim)
     vec2 st = uv / u.shadow_texel_size - 0.5;
     vec4 gap = blockers(beam_depths(st), st, vec2(0), z, slope);
     float center = filtered_visibility(gap, st);
+    bool soft = (u.flags & F_CONTRAST) != 0u && !trim;
+    if (soft) {
+        // Estimate light size on BOTH sides of a silhouette. Bilinear
+        // weighting keeps the radius continuous across shadow texels.
+        float sum = 0.0;
+        for (int i=0; i<4; ++i) {
+            vec2 off = vec2((i&1)!=0 ? 1.65 : -1.65, (i&2)!=0 ? 1.65 : -1.65);
+            vec4 g = blockers(beam_depths(st+off),st,off,z,slope);
+            vec4 rel = clamp(g/q,vec4(0),vec4(0.42));
+            vec2 f = fract(st+off);
+            sum += mix(mix(rel.w,rel.z,f.x),mix(rel.x,rel.y,f.x),f.y);
+        }
+        float width = smoothstep(0.004,0.225,0.25*sum);
+        // Fixed interleaved rings avoid frame noise and stay inside the
+        // shadow map even at the edge of the light's usable projection.
+        float r = 0.42 + 3.65 * width;
+        vec2 a = r * vec2(0.48,0.18);
+        vec2 b = vec2(-a.y,a.x);
+        vec2 c = r * vec2(0.42,0.89);
+        vec2 d = vec2(-c.y,c.x);
+        float inner = beam_tap(st,a,z,slope) + beam_tap(st,-a,z,slope)
+                    + beam_tap(st,b,z,slope) + beam_tap(st,-b,z,slope);
+        float outer = beam_tap(st,c,z,slope) + beam_tap(st,-c,z,slope)
+                    + beam_tap(st,d,z,slope) + beam_tap(st,-d,z,slope);
+        return center * 0.12 + inner * 0.13 + outer * 0.09;
+    }
     // Relative blocker separation (receiverZ / blockerZ - 1). Keep
     // contact edges tight, widen only behind a genuinely closer blocker.
     float separation = dot(max(gap, vec4(0.0)), vec4(0.25)) / q;
@@ -172,6 +199,28 @@ float sample_flashlight_shadow(vec4 sc, vec3 Ng, vec3 ray, vec3 axis, bool trim)
     float edges = beam_tap(st, dx, z, slope) + beam_tap(st, -dx, z, slope)
                 + beam_tap(st, dy, z, slope) + beam_tap(st, -dy, z, slope);
     return 0.24 * center + 0.19 * edges;
+}
+
+// Integrate an optically thin medium over the visible part of the ray.
+// Interpolate in homogeneous light space, before the perspective divide.
+// Use the same light depth as the receiver, so a grille can cut the beam.
+float beam_air(vec4 end, float path) {
+    if (path < 0.008) return 0.0;
+    float sum = 0.0;
+    for (int i=0; i<5; ++i) {
+        vec4 sc = mix(v_lamp_eye, end, (float(i)+0.5)*0.20);
+        if (sc.w <= 0.0) continue;
+        vec3 p = sc.xyz/sc.w;
+        float falloff = 1.0 - smoothstep(0.01,0.42,dot(p.xy,p.xy));
+        if (falloff <= 0.0 || p.z <= 0.0 || p.z >= 1.0) continue;
+        vec2 uv = vec2(0.5) + p.xy * vec2(0.5,-0.5);
+        if ((u.flags & F_ENABLE_SHADOWS) != 0u) {
+            float depth = textureLod(shadow_map,uv,0.0).r;
+            falloff *= 1.0 - smoothstep(0.0,0.035,(depth-p.z)/(p.z+u.shadow_near_ratio));
+        }
+        sum += falloff;
+    }
+    return sum * 0.2 * (1.0-exp2(-6.0*path));
 }
 
 // Sample a small reflective shadow map around the receiver. Reconstruct
@@ -215,7 +264,7 @@ vec3 local_bounce(vec4 sc, vec3 normal, vec3 ray, vec3 axis) {
                                  vec2(-0.024,-0.009),vec2(0.009,-0.024));
     for (int i = 0; i < 4; ++i)
         sum += indirect_sample(uv, taps[i], q, ray / sc.w, normal, right, down);
-    return sum * 0.125;
+    return sum * ((u.flags & F_CONTRAST) != 0u ? 0.22 : 0.125);
 }
 
 // Six 90 degree views in +X,-X,+Y,-Y,+Z,-Z order. The vertical
@@ -245,7 +294,16 @@ float room_visibility(vec3 ray, vec3 N, float radius, uint slot) {
     vec2 tc = clamp(st, vec2(0), vec2(size - 1.001));
     vec4 depths = textureGather(room_map, (origin + floor(tc) + 1.0) / atlas);
     vec4 gap = blockers(depths, st, tc - st, receiver, slope);
-    return filtered_visibility(gap, tc);
+    float visibility = filtered_visibility(gap, tc);
+    if ((u.flags & F_CONTRAST) == 0u) return visibility;
+    // Keep room-light filtering in the same cubemap face.
+    for (int i=0; i<4; ++i) {
+        vec2 off = vec2((i&1)!=0 ? 0.73 : -0.73, (i&2)!=0 ? 0.73 : -0.73);
+        vec2 p = clamp(st + off,vec2(0.0),vec2(size-1.001));
+        vec4 z4 = textureGather(room_map,(origin + floor(p) + 1.0)/atlas);
+        visibility += filtered_visibility(blockers(z4,st,p-st,receiver,slope),p);
+    }
+    return visibility * 0.2;
 }
 
 // Mikkelsen screen-space derivative micro-normal from texture luminance gradient
@@ -324,6 +382,7 @@ void main() {
 
     bool contrast = (u.flags & F_CONTRAST) != 0u;
     bool trim = (pflags & 1024u) != 0u;
+    bool marking = trim || (pflags & 2048u) != 0u;
     bool mapped = contrast && (pflags & 512u) != 0u;
     vec4 material = vec4(128.0/255.0,128.0/255.0,0.0,1.0);
     vec3 dpdx = dFdx(v_view_pos.xyz), dpdy = dFdy(v_view_pos.xyz);
@@ -422,28 +481,34 @@ void main() {
         // Leave headroom for local light instead of brightening every wall.
         if (contrast && !weapon) {
             float peak = max(baked.r, max(baked.g, baked.b));
-            float indirect = mix(0.64, 1.0, smoothstep(0.16, 0.92, peak));
+            float indirect = marking ? mix(0.64, 1.0, smoothstep(0.16, 0.92, peak))
+                                     : mix(0.52, 1.08, smoothstep(0.18, 0.90, peak));
             lit_diff *= mix(indirect, 1.0, smoothstep(0.09,0.36,chroma)) * cavity;
         }
         vec3 room_base = lit_diff;
         vec3 lit_spec = vec3(0.0);
+        vec3 air = vec3(0);
         vec3 blocked_room = vec3(0.0);
         // Much of the ship has vertex lighting only. Use its local colour
         // and energy for diffuse fill and a broad view-dependent reflection
         // of the deck/ceiling. Black rooms stay black. No invented point
         // lights, and hence no extra light crossing partitions.
-        if (contrast && !weapon && textured && !semi && !trim && (pflags & 2048u) == 0u) {
+        if (contrast && !weapon && textured && !semi && !marking) {
             float power = max(baked.r, max(baked.g, baked.b));
             float support = smoothstep(0.025, 0.62, power);
-            lit_diff += baked * cavity * (0.32 * support * (1.0 - smoothstep(0.75, 1.6, power)));
+            // Cool the unlit steel just enough to separate it from warm
+            // lamps, retaining the native hue of painted panels and alarms.
+            float exposed = smoothstep(0.06,0.65,power);
+            lit_diff *= mix(vec3(0.84,0.96,1.10), vec3(1), max(exposed,1.0-neutral));
+            lit_diff += baked * cavity * (0.43 * support * (1.0 - smoothstep(0.75, 1.6, power)));
             if ((u.flags & F_ENABLE_SPECULAR) != 0u) {
                 vec3 ray = reflect(-V, N);
                 float pole = abs(dot(ray, u.cube_axis[1].xyz));
                 float area = smoothstep(0.18, 0.86, pole);
                 float edge_light = 1.0 - clamp(dot(N, V), 0.0, 1.0);
-                float sheen = 0.05 + 1.16 * area + 0.95 * edge_light * edge_light;
+                float sheen = 0.045 + 1.20 * area + 1.74 * edge_light * edge_light;
                 float coat = (1.0 - roughness) * (1.0 - roughness);
-                lit_spec += baked * (support * sheen * coat * 0.18 * u.specular_strength);
+                lit_spec += baked * (support * sheen * coat * 0.57 * u.specular_strength);
             }
         }
         uint cell_lights = 0u;
@@ -464,6 +529,8 @@ void main() {
             float d2 = dot(to_light, to_light);
             if (d2 >= L.radius * L.radius || d2 < 1e-6) continue;
             bool beam = (L.flags & LIGHT_CAST_SHADOW) != 0u;
+            if (beam && contrast && !weapon && !marking)
+                air += L.color * (0.050 * L.intensity * beam_air(v_shadow_coord, cam_dist / L.radius));
             if (!beam && L.mask != 0u && u.cell_count != 0u) {
                 if (!have_cell) {
                     cell_lights = room_light_set(v_world_pos);
@@ -493,8 +560,9 @@ void main() {
                 if (contrast && !weapon) {
                     // Focused centre, short shoulder, retaining a dim spill.
                     float lens = smoothstep(0.927, 0.994, cosine);
-                    atten *= spill * (0.19 + 0.96 * lens);
-                    reflectance *= 1.20;
+                    // Keep the original colour response on safety paint.
+                    atten *= spill * (marking ? 0.19 + 0.96 * lens : 0.23 + 1.02 * lens);
+                    reflectance *= marking ? 1.20 : 1.86;
                 } else {
                     atten *= spill * (0.34 + 0.66 * core);
                 }
@@ -502,7 +570,7 @@ void main() {
                 if (weapon) atten *= 0.26;
                 float visibility = ((u.flags & F_ENABLE_SHADOWS) != 0u)
                     ? sample_flashlight_shadow(v_shadow_coord, Ng, -to_light, L.dir, trim) : 1.0;
-                if ((u.flags & F_ENABLE_BOUNCE) != 0u && atten > 0.005 && v_shadow_coord.w > 0.01) {
+                if (!marking && (u.flags & F_ENABLE_BOUNCE) != 0u && atten > 0.005 && v_shadow_coord.w > 0.01) {
                     vec3 indirect = local_bounce(v_shadow_coord, Ng, -to_light, L.dir);
                     lit_diff += tint * indirect * (L.intensity * atten);
                 }
@@ -518,7 +586,7 @@ void main() {
                     float falloff = 1.0 - r2 * r2;
                     atten = 1.30 * falloff * falloff / (1.0 + 2.0 * r2);
                     atten *= smoothstep(0.006, 0.135, support);
-                    reflectance *= 1.48;
+                    reflectance *= 2.45;
                 } else {
                     atten *= smoothstep(0.008, 0.18, support);
                 }
@@ -532,10 +600,12 @@ void main() {
                     atten *= vis;
                 }
                 vec3 direct = tint * (L.intensity * atten);
-                if (contrast && !weapon)
-                    lit_diff += min(direct * (0.96 * ndotl), baked * 1.60);
-                else
+                if (contrast && !weapon) {
+                    air += direct * (0.063 * min(1.0,cam_dist/L.radius));
+                    lit_diff += min(direct * (1.17 * ndotl), baked * 1.90);
+                } else {
                     lit_diff += min(direct * (0.16 * ndotl), baked * 0.18);
+                }
                 if ((L.flags & LIGHT_SEGMENT) != 0u) reflectance *= 0.78;
             }
 
@@ -554,14 +624,21 @@ void main() {
         if (contrast) lit_spec *= cavity * cavity;
         vec3 diffuse = albedo * lit_diff;
         vec3 floor_rgb = diffuse + 0.075;
-        vec3 reflected = 0.060 * lit_spec / (0.060 + lit_spec);
+        float limit = contrast && !weapon && !marking ? 0.110 : 0.060;
+        vec3 reflected = limit * lit_spec / (limit + lit_spec);
         vec3 combined = sqrt(floor_rgb * floor_rgb + reflected) - 0.075;
+        combined += air / (1.0 + 5.0 * air);
         vec3 high = max(combined - 0.60, vec3(0.0));
         vec3 film = min(combined, vec3(0.60)) + 0.40 * high / (high + 0.40);
         // Keep some of the original hue in bright painted signage and beacons.
         float peak = max(combined.r, max(combined.g, combined.b));
         float mapped_peak = max(film.r, max(film.g, film.b));
-        rgb = mix(film, combined * (mapped_peak / max(peak, 1e-5)), 0.35);
+        // A per-channel shoulder pulls illuminated warning paint towards
+        // white. Compress more of that signal with a common RGB ratio.
+        float preserve = 0.35;
+        if (contrast && (pflags & 2048u) != 0u)
+            preserve += 0.30 * smoothstep(0.10,0.30,chroma);
+        rgb = mix(film, combined * (mapped_peak / max(peak, 1e-5)), preserve);
     }
 
     if (v_view_pos.w > 0.5 && (u.flags & F_ENABLE_FOG) != 0u && u.fog_end > u.fog_start) {

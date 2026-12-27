@@ -15,6 +15,7 @@ layout(location = 3) out vec4 v_view_pos;
 layout(location = 4) out vec3 v_normal;
 layout(location = 5) out vec4 v_shadow_coord;
 layout(location = 6) out vec3 v_world_pos;
+layout(location = 7) flat out vec4 v_lamp_eye;
 
 layout(set = 1, binding = 0) uniform Stage6VertUni {
     mat4 view_proj;
@@ -45,5 +46,6 @@ void main() {
                        dot(u.view_to_world[1], probe),
                        dot(u.view_to_world[2], probe));
 
+    v_lamp_eye = u.light_view_proj[3];
     v_shadow_coord = u.light_view_proj * vec4(pos, 1.0);
 }

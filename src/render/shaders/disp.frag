@@ -5,10 +5,11 @@ layout(location = 0) out vec4 o_col;
 layout(set = 2, binding = 0) uniform sampler2D vram;
 layout(set = 2, binding = 1) uniform sampler2D glow_near;
 layout(set = 2, binding = 2) uniform sampler2D glow_wide;
+layout(set = 2, binding = 3) uniform sampler2D optics;
 layout(set = 3, binding = 0) uniform DUni {
     vec4 rect;
     float scale; uint rgb24; uint filter_id; uint downsample;
-    vec2 output_size; float glow; float pad;
+    vec2 output_size; float glow; float has_optics;
 } u;
 #include "common.glsl"
 
@@ -85,13 +86,20 @@ void resolve_scene() {
 
 void main() {
     resolve_scene();
-    if (u.glow > 0.0) {
-        vec3 halo = 0.27 * texture(glow_near, v_uv).rgb + 0.49 * texture(glow_wide, v_uv).rgb;
+    if (u.has_optics > 0.0) {
+        vec4 lens = texture(optics, v_uv);
+        vec3 halo = 0.39 * texture(glow_near, v_uv).rgb + 0.81 * texture(glow_wide, v_uv).rgb;
         // Keep the original hue of high-chroma safety paint and beacons.
         vec3 c = o_col.rgb;
         float peak = max(c.r, max(c.g, c.b));
         float sat = peak - min(c.r, min(c.g, c.b));
         float mask = 1.0 - 0.97 * smoothstep(0.10, 0.40, sat);
-        o_col.rgb += (1.0 - peak) * halo * (mask * u.glow);
+        // Keep the receiver's high-frequency detail through the low-res
+        // reflection, including edges of deck gratings and recessed seams.
+        float relief = mix(0.13, 1.0, smoothstep(0.015, 0.26, peak));
+        vec3 indirect = lens.rgb - 64.0/255.0;
+        vec3 light = halo * u.glow + indirect * relief;
+        vec3 streak = vec3(0.12, 0.49, 1.0) * lens.a;
+        o_col.rgb += (1.0 - peak) * mask * light + (1.0 - c) * streak * mask;
     }
 }

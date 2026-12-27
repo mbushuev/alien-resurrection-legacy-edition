@@ -1143,6 +1143,9 @@ void draw_settings(ImDrawList *dl) {
                "Deeper shadows, a focused beam, soft glow around lights and textured highlights. "
                "Material detail uses the decoded texture cache. Turn off to restore the softer lighting."))
         mark(&c->contrast_lighting);
+    if (toggle("Blue lens flares", &c->lens_flares,
+               "Horizontal blue streaks from bright lights. Independent of high-contrast lighting."))
+        mark(&c->lens_flares);
     ImGui::EndDisabled();
     ImGui::EndDisabled();
     section("AUDIO");

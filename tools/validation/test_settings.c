@@ -40,10 +40,13 @@ int main(int argc, char **argv) {
     s.quick_save = true;
     assert(settings_profile(&s) == PRESET_LEGACY && s.pgxp_cpu && !s.extras);
     assert(s.legacy_60 && !s.legacy_balance && s.pgxp_world);
-    assert(s.modern_lighting && s.contrast_lighting && s.crosshair == 1);
+    assert(s.modern_lighting && s.contrast_lighting && s.lens_flares && s.crosshair == 1);
     s.contrast_lighting = false;
     assert(settings_profile(&s) == PRESET_CUSTOM);
     s.contrast_lighting = true;
+    s.lens_flares = false;
+    assert(settings_profile(&s) == PRESET_CUSTOM);
+    s.lens_flares = true;
     s.pgxp_world = false;
     assert(settings_profile(&s) == PRESET_CUSTOM);
     s.pgxp_world = true;
@@ -57,6 +60,7 @@ int main(int argc, char **argv) {
     assert(s.audio_mode == 1);
     s.audio_mode = 2;
     s.crosshair = 3;
+    s.lens_flares = false;
     s.contrast_lighting = false;
     s.video.msaa = 4;
     s.video.anisotropy = 16;
@@ -70,7 +74,7 @@ int main(int argc, char **argv) {
     assert(t.legacy_60 && t.legacy_balance);
     assert(t.mouse_look && t.quick_save && t.widescreen && !strcmp(t.loc_lang,"ru"));
     assert(t.audio_mode == 2);
-    assert(t.modern_lighting && !t.contrast_lighting && t.crosshair == 3);
+    assert(t.modern_lighting && !t.contrast_lighting && !t.lens_flares && t.crosshair == 3);
     char text[64];
     assert(!strcmp(action_label(&t,ACT_RELOAD,0,SDL_GAMEPAD_TYPE_UNKNOWN,text,sizeof text),"Wheel Up"));
     assert(!strcmp(action_label(&t,ACT_INTERACT,2,SDL_GAMEPAD_TYPE_XBOXONE,text,sizeof text),"A"));

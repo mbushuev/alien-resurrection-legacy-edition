@@ -14,6 +14,7 @@ _Static_assert(sizeof(Stage6GpuLight) == 64, "light storage stride");
 
 bool g_modern_lighting = false;
 bool g_contrast_lighting = false;
+bool g_lens_flares = false;
 bool g_trace_lighting = false;
 bool g_stage6_force_flashlight = false;
 bool g_disable_lamp_shadows = false;

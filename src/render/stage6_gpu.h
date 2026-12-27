@@ -19,6 +19,7 @@ extern "C" {
 
 extern bool g_modern_lighting;
 extern bool g_contrast_lighting;
+extern bool g_lens_flares;
 extern bool g_trace_lighting;
 extern bool g_stage6_force_flashlight;
 extern bool g_disable_lamp_shadows;

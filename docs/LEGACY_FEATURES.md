@@ -84,11 +84,18 @@ renderer. Alpha-blended particles, HUD sprites and the weapon do not
 cast world shadows. The USA renderer reads native visibility masks for
 point and line lights and can shadow up to four local sources.
 
-**High-contrast lighting** adds a wider falloff for native lights,
-a material response to baked vertex colours and a soft glow from bright
-pixels before the HD overlay. Where only baked colours exist, the sheen
-is a local estimate. It cannot recover missing lamp positions, geometry
-or light transport through glass.
+**High-contrast lighting** adds contact shading, diffuse fill, soft
+reflections from visible lights and a wider falloff for native lights.
+The flashlight beam scatters along the line of sight. Shadow edges soften
+with distance from the caster. Reflections follow the camera and can fade
+when an object leaves the screen. Panels painted into textures still lack
+a physical light position.
+
+**Blue lens flares** adds horizontal blue streaks near bright lights.
+Toggle them in the launcher or F2 under Settings. They default to on
+with modern lighting and work with either contrast setting. To turn
+them off from a configuration file, set `lens_flares = false` under
+`[legacy]`. Vanilla bypasses both effects.
 
 ## Command line
 
@@ -98,6 +105,7 @@ or light transport through glass.
 - `--loc ru --prompt-style pc` selects Russian HD text and keyboard prompts.
 - `--crosshair 0..5` selects PS1, aperture (default), dot, broken ring, fine cross or hidden.
 - `--no-modern-lighting` restores original lighting.
+- `--no-lens-flares` hides blue streaks. `--lens-flares` enables them.
 - `--no-contrast-lighting` keeps modern shadows with the softer light preset.
 - `--no-flashlight-shadows` keeps the new beam but skips its shadow pass.
 - `--force-flashlight` tests rendering at full brightness and bypasses the
