@@ -813,15 +813,15 @@ void ALIEN_80033A9C(CPU *c) {
         automap_game_frame();
     if (mem_r32(DEMO_PLAYBACK) == 0 && mem_r32(rg(0x800A48CCu)) == 0) {
         stage4_mark_hud_frame(c->r[4], c->r[5]);
-        if (g_modern_hud)
-            return; /* Suppressed: unified FATHER HD HUD replaces old PS1 panels */
+        if (stage4_hide_native_hud())
+            return;
     }
     draw_at_edges(c, ALIEN_80033A9C__orig, 0);
 }
 
 void ALIEN_800343FC__orig(CPU *c);
 void ALIEN_800343FC(CPU *c) {
-    if (!g_modern_hud || mem_r32(DEMO_PLAYBACK) != 0) {
+    if (mem_r32(DEMO_PLAYBACK) != 0 || !stage4_hide_native_hud()) {
         draw_at_edges(c, ALIEN_800343FC__orig, TRACKER_DOWN);
         return;
     }
@@ -1214,8 +1214,9 @@ bool native_enabled(uint32_t addr) {
     case 0x80032530: return g_stick_direct || g_modern_controls;
     case 0x8005ECBC: return g_stick_direct || g_mouse_look || g_scripted_mouse || g_modern_controls;
     case 0x8001EEC0: case 0x80020848: return g_camera.fov_deg > 0 || g_modern_lighting || g_trace_lighting;
-    case 0x80033A9C: return g_ws_enabled || g_automap_enabled || g_modern_hud;
-    case 0x800343FC: case 0x80034A50: return g_ws_enabled;
+    case 0x80033A9C: return g_ws_enabled || g_automap_enabled || g_modern_hud || g_modern_controls;
+    case 0x800343FC: return g_ws_enabled || g_modern_hud || g_modern_controls;
+    case 0x80034A50: return g_ws_enabled;
     default: return false;
     }
 }

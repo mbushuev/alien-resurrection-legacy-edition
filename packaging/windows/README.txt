@@ -7,8 +7,8 @@ The original PlayStation game was developed by Argonaut Games.
 There is no official affiliation or endorsement.
 
 Use your own legally obtained Alien Resurrection disc image.
-Keep the CUE and its BIN files together. Public builds contain no game
-code or assets. Initial validation targets the USA release SLUS-00633.
+Keep the CUE and its BIN files together. No game code or assets are
+included. Initial validation targets the USA release SLUS-00633.
 
 Requirements
 ------------

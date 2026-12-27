@@ -143,6 +143,12 @@ static bool hud_scene(void) {
     return (mem_r32(rg(0x8010C550u)) & 0xffffffu) != 0;
 }
 
+/* Legacy may use the original panels if fonts are unavailable or the
+ * player turns off the HD overlay. Apply the same scene gate there. */
+bool stage4_hide_native_hud(void) {
+    return g_modern_hud || (g_modern_controls && !hud_scene());
+}
+
 void stage4_mark_hud_frame(uint32_t wpn_list_ptr, uint32_t itm_list_ptr) {
     uint32_t vb = mem_r32(rg(0x800A86A8u));
     int16_t hud_slide = (int16_t)mem_r16(rg(0x8010C550u) + 0x22u);

@@ -3,6 +3,26 @@ import argparse
 from pathlib import Path
 import subprocess
 
+from PIL import Image
+
+
+def check_pixels(folder):
+    # The fallback PS1 panel can still draw even when the HD overlay is off.
+    # Count saturated green in the top-left panel at our fixed 16:9 points.
+    counts = []
+    for frame in ("menu", "scene", "play"):
+        with Image.open(folder / (frame + ".png")) as im:
+            assert im.size == (853, 480), im.size
+            px = im.convert("RGB").load()
+            count = 0
+            for y in range(10, 60):
+                for x in range(14, 175):
+                    r, g, b = px[x, y]
+                    count += g > r + 15 and g > b + 12
+            counts.append(count)
+    print("Green pixels (menu, scene, play):", counts)
+    assert max(counts[:2]) < 20 and counts[2] > 45, counts
+
 
 def check(args, name, first, second, end, lower_bound):
     folder = args.out / name
@@ -22,6 +42,8 @@ def check(args, name, first, second, end, lower_bound):
     rows = [tuple(map(int, line.split("] ", 1)[1].split()))
             for line in report.splitlines() if line.startswith("[I hud")]
     assert [r[0] for r in rows] == list(range(1, end + 1)), "incomplete trace"
+    if name == "skip":
+        check_pixels(folder)
     if name == "full":
         assert any(r[8] for r in rows), "no RGB24 movie"
     # Check actual eligibility, even while the native HUD may be hidden.
