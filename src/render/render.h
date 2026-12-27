@@ -22,6 +22,9 @@ SDL_GPUDevice *render_create_device(void);
 void render_require_shaders(const ShaderBlob *const *blobs, const SDL_GPUShaderStage *stages, int n);
 SDL_GPUShader *render_create_shader(SDL_GPUDevice *dev, const ShaderBlob *b,
                                     SDL_GPUShaderStage stage, int samplers, int uniforms);
+SDL_GPUShader *render_create_shader_ex(SDL_GPUDevice *dev, const ShaderBlob *b,
+                                       SDL_GPUShaderStage stage, int samplers,
+                                       int storage_buffers, int uniforms);
 /* HLSL -> DXBC for Direct3D 12 (Windows: d3dcompiler_47.dll); result is
  * freed with SDL_free */
 bool render_hlsl_available(void);

@@ -13,7 +13,7 @@
 #define CYCLES_PER_SAMPLE 768
 #define BATCH 32
 
-void platform_audio_push(const int16_t *stereo, int frames);
+void platform_audio_push(int16_t *stereo, int frames);
 
 static uint8_t g_sram[SPU_RAM_SIZE];
 

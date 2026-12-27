@@ -52,7 +52,10 @@ static void test_grid(unsigned cells) {
     assert(fabsf(out.w-400.f/3) < .001f);
     assert(fabsf(out.x/out.w - (10.25f + cells*4)) < .001f);
     assert(fabsf(out.y/out.w - (20.5f + cells*4)) < .001f);
-    assert(!out.view_pos[3]);
+    /* Subdivision must preserve the same perspective-correct camera
+     * surface for both lighting and the shadow caster. */
+    assert(out.view_pos[3] && fabsf(out.view_pos[0]-1.f) < .001f);
+    assert(fabsf(out.view_pos[1]-2.f) < .001f && fabsf(out.view_pos[2]-out.w) < .001f);
     assert(out.grid_raw == (cells*8 | (cells*8 << 8)));
     assert(fabsf(out.u - cells*16.f/3) < .001f);
     assert(fabsf(out.v - cells*8.f) < .001f);
@@ -62,6 +65,10 @@ static void test_grid(unsigned cells) {
     assert(neighbor.x == out.x && neighbor.y == out.y && neighbor.w == out.w);
     assert(pgxp_lookup(base+52*(cells*cells-1)+44, corners[3].raw, &out));
     assert(out.view_pos[3]);
+    corners[3].view_pos[3] = 0;
+    pgxp_gt4_grid(base, cells, corners);
+    assert(pgxp_lookup(center+8, raw, &out));
+    assert(!out.view_pos[3]); /* Do not invent a position from three corners. */
     pgxp_reset();
 }
 

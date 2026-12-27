@@ -13,6 +13,9 @@
 #include "savestate.h"
 #include "automap.h"
 #include "widescreen.h"
+#include "../render/hd_text.h"
+#include "../render/stage6_gpu.h"
+#include "controls_stage4.h"
 
 /* libetc VSync's wait helper: v_wait(target, n) spins until the vblank
  * counter reaches `target`, giving up after n<<15 loop iterations. That
@@ -338,10 +341,18 @@ int g_sprint_pct = 100;
 void ALIEN_8005E8E8__orig(CPU *c);
 void ALIEN_8005E8E8(CPU *c) {
     uint32_t obj = c->r[4];
-    if (g_sprint_enabled && g_sprint && g_sprint_pct != 100 && obj && obj == mem_r32(PLAYER_OBJ_PTR) &&
-        mem_r8(obj + 0x171) == 0 && mem_r32(DEMO_PLAYBACK) == 0) {
-        c->r[6] = (uint32_t)((int64_t)(int32_t)c->r[6] * g_sprint_pct / 100);
-        c->r[7] = (uint32_t)((int64_t)(int32_t)c->r[7] * g_sprint_pct / 100);
+    if (obj && obj == mem_r32(PLAYER_OBJ_PTR) && mem_r32(DEMO_PLAYBACK) == 0) {
+        int fs = (int)(int32_t)mem_r32(rg(0x800A86A4u)); /* FRAME_STEP */
+        if (fs < 1) fs = 1;
+        bool moving = ((int32_t)c->r[6] != 0);
+        bool can_sprint = g_modern_controls
+            ? stage4_sprint_allow(obj, g_sprint, moving, fs)
+            : (g_sprint_enabled && g_sprint && mem_r8(obj + 0x171) == 0);
+        int pct = (g_sprint_pct > 100) ? g_sprint_pct : (g_modern_controls ? 185 : 100);
+        if (can_sprint && pct != 100) {
+            c->r[6] = (uint32_t)((int64_t)(int32_t)c->r[6] * pct / 100);
+            c->r[7] = (uint32_t)((int64_t)(int32_t)c->r[7] * pct / 100);
+        }
     }
     ALIEN_8005E8E8__orig(c);
 }
@@ -616,6 +627,8 @@ void ALIEN_80032530(CPU *c) {
     if (g_stick_direct && player_input_live())
         movement_stick();
     ALIEN_80032530__orig(c);
+    if (g_modern_controls)
+        stage4_on_cmd_block();
 }
 
 /* command value that changes the game's (cmd * rate) >> 12 by exactly
@@ -657,14 +670,30 @@ static void camera_mouse(uint32_t player) {
 void ALIEN_8005ECBC__orig(CPU *c);
 void ALIEN_8005ECBC(CPU *c) {
     uint32_t obj = c->r[4];
-    if ((g_stick_direct || g_mouse_look || g_scripted_mouse) && obj &&
-        obj == mem_r32(PLAYER_OBJ_PTR) && mem_r32(DEMO_PLAYBACK) == 0) {
+    bool is_live_player = (obj && obj == mem_r32(PLAYER_OBJ_PTR) && mem_r32(DEMO_PLAYBACK) == 0);
+    if (is_live_player && (g_stick_direct || g_mouse_look || g_scripted_mouse)) {
         if (g_stick_direct)
             camera_stick();
         if (g_mouse_look || g_scripted_mouse)
             camera_mouse(obj);
     }
+    if (is_live_player && g_modern_controls)
+        stage4_on_player_update(c, obj);
     ALIEN_8005ECBC__orig(c);
+}
+
+/* Stage 4: weapon_update (0x80062F04) — split ACT_INTERACT vs ACT_RELOAD */
+void ALIEN_80062F04__orig(CPU *c);
+void ALIEN_80062F04(CPU *c) {
+    if (!g_modern_controls || mem_r32(DEMO_PLAYBACK) != 0) {
+        ALIEN_80062F04__orig(c);
+        return;
+    }
+    uint32_t saved_cur = 0, saved_prev = 0;
+    uint16_t saved_int = 0;
+    stage4_weapon_update_enter(&saved_cur, &saved_prev, &saved_int);
+    ALIEN_80062F04__orig(c);
+    stage4_weapon_update_exit(saved_cur, saved_prev, saved_int);
 }
 
 /* Field of view. In game the frame's camera setup (0x8001EEC0) sets the
@@ -782,11 +811,70 @@ void ALIEN_80033A9C__orig(CPU *c);
 void ALIEN_80033A9C(CPU *c) {
     if (g_automap_enabled)
         automap_game_frame();
+    if (mem_r32(DEMO_PLAYBACK) == 0 && mem_r32(rg(0x800A48CCu)) == 0) {
+        stage4_mark_hud_frame(c->r[4], c->r[5]);
+        if (g_modern_hud)
+            return; /* Suppressed: unified FATHER HD HUD replaces old PS1 panels */
+    }
     draw_at_edges(c, ALIEN_80033A9C__orig, 0);
 }
 
 void ALIEN_800343FC__orig(CPU *c);
-void ALIEN_800343FC(CPU *c) { draw_at_edges(c, ALIEN_800343FC__orig, TRACKER_DOWN); }
+void ALIEN_800343FC(CPU *c) {
+    if (!g_modern_hud || mem_r32(DEMO_PLAYBACK) != 0) {
+        draw_at_edges(c, ALIEN_800343FC__orig, TRACKER_DOWN);
+        return;
+    }
+    /* Run original radar + ping SFX logic, capture exact live enemy blips, and suppress pixelated PS1 tracker quads */
+    uint32_t from = mem_r32(PACKET_PTR);
+    ALIEN_800343FC__orig(c);
+    uint32_t to = mem_r32(PACKET_PTR);
+
+    int cx = -1, cy = -1;
+    int bx[16], by[16], nb = 0;
+    for (uint32_t p = from; p < to; p += ((mem_r32(p) >> 24) + 1) * 4) {
+        uint32_t cmd = (mem_r32(p + 4) >> 24) & 0xFC;
+        if (cmd != POLY_FT4 && cmd != LINE_F2)
+            continue;
+        if (cmd == POLY_FT4) {
+            int x0 = (int16_t)(mem_r32(p + 8) & 0xFFFFu);
+            int y0 = (int16_t)(mem_r32(p + 8) >> 16);
+            int x1 = (int16_t)(mem_r32(p + 16) & 0xFFFFu);
+            int y2 = (int16_t)(mem_r32(p + 24) >> 16);
+            int w = x1 - x0;
+            int h = y2 - y0;
+            if (w == 2 && h == 2) {
+                cx = x0;
+                cy = y0;
+            } else if (w == 7 && h == 7 && nb < 16) {
+                bx[nb] = x0 + 3;
+                by[nb] = y0 + 3;
+                nb++;
+            }
+            /* Collapse PS1 tracker packet vertices so our 2K Motion Tracker replaces it cleanly */
+            for (int i = 0; i < 4; i++)
+                mem_w32(p + 8 + (uint32_t)i * 8, 0u);
+        } else {
+            mem_w32(p + 8, 0u);
+            mem_w32(p + 12, 0u);
+        }
+    }
+    if (cx >= 0 && cy >= 0) {
+        Stage4TrackerBlip blips[16];
+        for (int i = 0; i < nb; i++) {
+            float nx = (float)(bx[i] - cx) / 26.0f;
+            float ny = (float)(by[i] - cy) / 20.0f;
+            if (nx < -1.0f) nx = -1.0f;
+            if (nx > 1.0f)  nx = 1.0f;
+            if (ny < -1.0f) ny = -1.0f;
+            if (ny > 1.0f)  ny = 1.0f;
+            blips[i].nx = nx;
+            blips[i].ny = ny;
+        }
+        float sweep = (float)mem_r32(c->r[28] + 0x01C0u) / 43.0f;
+        stage4_mark_tracker_frame(sweep, blips, nb);
+    }
+}
 
 /* The crosshair is at a GTE projection, already wide, so only its shape may be
  * squashed: the shift cancels what the squash does to its position. */
@@ -983,25 +1071,145 @@ void ALIEN_80080FE4(CPU *c) {
         mem_w32(FRAME_STEP, 1);
 }
 
+/* ------------------------------------------------------------------ */
+/* Stage 5: Localization (.TUK fixup, HD UTF-8 draw & width hooks)     */
+
+static const char *guest_read_cstr(uint32_t addr, char *buf, size_t cap) {
+    if (!buf || cap == 0) return "";
+    size_t n = 0;
+    while (n + 1 < cap) {
+        uint8_t ch = mem_r8(addr + (uint32_t)n);
+        if (ch == 0) break;
+        buf[n++] = (char)ch;
+    }
+    buf[n] = '\0';
+    return buf;
+}
+
+static void register_tuk_from_ram(uint32_t base) {
+    if (!base || (base & 0x1FFFFFFFu) >= 0x1F0000u) return;
+    uint16_t count = mem_r16(base);
+    if (count == 0 || count > 512) return;
+    uint32_t ptrs[512];
+    for (uint16_t i = 0; i < count; i++) {
+        uint32_t p = mem_r32(base + 4u + (uint32_t)i * 4u);
+        if ((p & 0x1FFFFFFFu) < (base & 0x1FFFFFFFu) || (p & 0x1FFFFFFFu) >= 0x200000u)
+            return; /* not yet fixed up */
+        ptrs[i] = p;
+    }
+    hd_text_on_tuk_fixup(base, count, ptrs, guest_read_cstr);
+}
+
+void hd_text_scan_loaded_banks(void) {
+    if (!g_hd_text_enabled) return;
+    register_tuk_from_ram(rg(0x800BC1B0u)); /* TEXTUK.TUK */
+    uint32_t lvl_tbl = mem_r32(rg(0x800A46D4u));
+    if (lvl_tbl > 4u && (lvl_tbl - 4u) != rg(0x800BC1B0u))
+        register_tuk_from_ram(lvl_tbl - 4u); /* active LEVnnUK.TUK */
+}
+
+void ALIEN_80030134__orig(CPU *c);
+void ALIEN_80030134(CPU *c) {
+    uint32_t base = mem_r32(rg(0x800A46D4u));
+    ALIEN_80030134__orig(c);
+    if (!g_hd_text_enabled) return;
+    uint16_t count = mem_r16(rg(0x800A46D2u));
+    if (count > 0 && count <= 512) {
+        uint32_t ptrs[512];
+        for (uint16_t i = 0; i < count; i++)
+            ptrs[i] = mem_r32(base + 4u + (uint32_t)i * 4u);
+        hd_text_on_tuk_fixup(base, count, ptrs, guest_read_cstr);
+    }
+}
+
+void ALIEN_8002F364__orig(CPU *c);
+void ALIEN_8002F364(CPU *c) {
+    if (!g_hd_text_enabled) {
+        ALIEN_8002F364__orig(c);
+        return;
+    }
+    uint32_t str_ptr = c->r[4];
+    int align        = (int)(int32_t)c->r[5];
+    int x            = (int)(int32_t)c->r[6];
+    int y            = (int)(int32_t)c->r[7];
+    uint32_t sp      = c->r[29];
+    int font_id      = (int)(int32_t)mem_r32(sp + 0x10u);
+    int blend_mode   = (int)(int32_t)mem_r32(sp + 0x14u);
+    uint32_t rgb     = mem_r32(sp + 0x18u);
+
+    char raw_buf[256];
+    const char *utf8 = hd_text_resolve_guest(str_ptr, raw_buf, sizeof raw_buf);
+    if (g_hd_text_trace) {
+        static int trace_n = 0;
+        if (trace_n < 40) {
+            LOGI("loc_trace", "#%d ptr=0x%08X align=%d pos=(%d,%d) font=%d blend=%d rgb=0x%06X -> \"%s\"",
+                 trace_n++, str_ptr, align, x, y, font_id, blend_mode, rgb & 0xFFFFFFu, utf8);
+        }
+    }
+    int final_x = x, final_y = y;
+    hd_text_queue(utf8, align, x, y, font_id, blend_mode, rgb, &final_x, &final_y);
+    mem_w32(rg(0x800A8710u), (uint32_t)final_y);
+    c->r[2] = (uint32_t)final_x;
+}
+
+void ALIEN_8002F2E4__orig(CPU *c);
+void ALIEN_8002F2E4(CPU *c) {
+    if (!g_hd_text_enabled) {
+        ALIEN_8002F2E4__orig(c);
+        return;
+    }
+    uint32_t str_ptr = c->r[4];
+    int font_id      = (int)(int32_t)c->r[5];
+    char raw_buf[256];
+    const char *utf8 = hd_text_resolve_guest(str_ptr, raw_buf, sizeof raw_buf);
+    c->r[2] = (uint32_t)hd_text_measure_virtual(utf8, font_id);
+}
+
+/* ------------------------------------------------------------------ */
+/* Stage 6: Active DynLight Extraction & CPU Vertex Light Suppression  */
+
+void ALIEN_8001DB54__orig(CPU *c);
+void ALIEN_8001DB54(CPU *c) {
+    ALIEN_8001DB54__orig(c);
+    if (!g_modern_lighting && !g_trace_lighting) return;
+    stage6_extract_frame_lights();
+}
+
+void ALIEN_8001D544__orig(CPU *c);
+void ALIEN_8001D544(CPU *c) {
+    if (!g_modern_lighting) {
+        ALIEN_8001D544__orig(c);
+        return;
+    }
+    stage6_mask_lamps(true);
+    ALIEN_8001D544__orig(c);
+    stage6_mask_lamps(false);
+}
+
 /* Use canonical addresses here. cpu.c translates the selected entries for
  * the disc region only after matching the option to its original wrapper. */
 bool native_enabled(uint32_t addr) {
     bool boost = g_base_scale < NO_BOOST_SCALE || g_legacy_60;
     switch (addr) {
     case 0x80082C4C: case 0x800163D4: case 0x80082AD4: return true;
+    case 0x80030134: return true;
+    case 0x8002F364: case 0x8002F2E4: return g_hd_text_enabled;
+    case 0x8001DB54: return g_modern_lighting || g_trace_lighting;
+    case 0x8001D544: return g_modern_lighting;
     case 0x80030E68: return boost || g_legacy_balance;
     case 0x8003DA88: return g_legacy_60;
     case 0x80050730: return boost;
     case 0x80080FE4: return boost || g_limit_flashes;
     case 0x800A81BC: return g_pgxp;
-    case 0x8005E8E8: return g_sprint_enabled;
+    case 0x8005E8E8: return g_sprint_enabled || g_modern_controls;
+    case 0x80062F04: return g_modern_controls;
     case 0x800625CC: return g_infinite_flashlight;
     case 0x800524F0: return g_extra_ammo;
     case 0x8004DEA8: case 0x800519D0: return damage_enabled();
-    case 0x80032530: return g_stick_direct;
-    case 0x8005ECBC: return g_stick_direct || g_mouse_look || g_scripted_mouse;
-    case 0x8001EEC0: case 0x80020848: return g_camera.fov_deg > 0;
-    case 0x80033A9C: return g_ws_enabled || g_automap_enabled;
+    case 0x80032530: return g_stick_direct || g_modern_controls;
+    case 0x8005ECBC: return g_stick_direct || g_mouse_look || g_scripted_mouse || g_modern_controls;
+    case 0x8001EEC0: case 0x80020848: return g_camera.fov_deg > 0 || g_modern_lighting || g_trace_lighting;
+    case 0x80033A9C: return g_ws_enabled || g_automap_enabled || g_modern_hud;
     case 0x800343FC: case 0x80034A50: return g_ws_enabled;
     default: return false;
     }

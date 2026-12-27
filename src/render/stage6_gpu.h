@@ -1,0 +1,56 @@
+/*
+ * Stage 6: Modern Per-Pixel Lighting & 2048x2048 Flashlight Shadow Map Manager.
+ *
+ * Bridges ALIEN.BIN's 56-byte PsxDynLight list (0x800A45E8) + room ambient/fog
+ * ([0x800A4A00]+0x20..22) + GTE CameraState into SDL3 GPU storage/uniform buffers
+ * and light-space shadow projection matrices.
+ */
+#pragma once
+
+#include <SDL3/SDL.h>
+#include <stdbool.h>
+#include <stdint.h>
+
+#include "stage6_lighting_types.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+extern bool g_modern_lighting;
+extern bool g_trace_lighting;
+extern bool g_stage6_force_flashlight;
+extern bool g_disable_lamp_shadows;
+void stage6_mask_lamps(bool mask);
+
+typedef struct Stage6FrameState {
+    Stage6GpuLight lights[STAGE6_MAX_LIGHTS];
+    uint32_t light_count;
+    float ambient_rgb[3];
+    float fog_rgb[3];
+    float fog_start;
+    float fog_end;
+    float light_view_proj[16]; /* column-major mat4 for GLSL */
+    bool has_shadow_caster;
+    float world_to_gte_scale;
+} Stage6FrameState;
+
+/* Called from ALIEN_8001DB54 (lights_update) to snapshot active lights */
+void stage6_extract_frame_lights(void);
+
+/* Called right before 3D GPU flush when g_camera.view is fresh for the current frame,
+ * transforming world-space lights into exact current camera space (zero 1-frame lag). */
+void stage6_sync_camera_lights(void);
+
+/* Access latest frame state for gpu_hw.c */
+const Stage6FrameState *stage6_get_frame(void);
+
+/* Build a standard right/left-handed GTE camera-space shadow projection matrix
+ * for a spotlight at cam-space `eye`, looking along `dir` (unit vector). */
+void stage6_build_spot_matrix(float out_col_major[16],
+                              const float eye[3], const float dir[3],
+                              float fov_rad, float near_z, float far_z);
+
+#ifdef __cplusplus
+}
+#endif

@@ -7,6 +7,7 @@
 
 #include "gpu.h"
 #include "pgxp.h"
+#include "../render/hd_text.h"
 #include "psx.h"
 #include "savestate.h"
 #include "texrep.h"
@@ -694,8 +695,10 @@ void gpu_write_gp1(uint32_t v) {
         break;
     case 0x05: {
         int nx = (int)(v & 0x3FE), ny = (int)((v >> 10) & 0x1FF);
-        if (nx != D.disp_x || ny != D.disp_y)
+        if (nx != D.disp_x || ny != D.disp_y) {
             g_gpu_flip_counter++;
+            hd_text_on_flip();
+        }
         D.disp_x = nx;
         D.disp_y = ny;
         break;
@@ -862,8 +865,10 @@ void gpu_state(StateIO *s) {
     STATE(s, g_ot_n);
     STATE(s, g_gpu_frame_counter);
     STATE(s, g_gpu_flip_counter);
-    if (s->loading && !s->error && g_gpu_backend->vram_reload)
+    if (s->loading && !s->error && g_gpu_backend->vram_reload) {
+        hd_text_clear_all();
         g_gpu_backend->vram_reload();
+    }
 }
 
 void gpu_vblank(void) {

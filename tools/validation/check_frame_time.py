@@ -15,6 +15,10 @@ def launch(args, options):
            "--scale", "5", "--msaa", "4", "--texture-cache", "--texture-filter", "mmpx4",
            "--mipmaps", "--anisotropy", "16", "--scaler", "lanczos", "--fmv-scaler", "lanczos",
            "--hd-textures", "--pgxp-cpu", "--pgxp-cull", "--true-color", "--textures", args.textures]
+    if getattr(args, "modern", False):
+        cmd.extend(["--modern-controls", "--loc", "ru", "--modern-lighting"])
+    if getattr(args, "torch", False):
+        cmd.append("--force-flashlight")
     if getattr(args, "full_depth", False):
         cmd.append("--pgxp-depth")
     path = args.out / "run.log"
@@ -188,6 +192,8 @@ def main():
     parser.add_argument("route", choices=("arrow", "sweep", "blood", "1.1", "7.8", "7.9", "8.4"))
     parser.add_argument("--state", type=Path, help="19799 for ladder, 41536 for blood or 2170 from a matching section")
     parser.add_argument("--full-depth", action="store_true", help="Enable full PGXP depth alongside world depth")
+    parser.add_argument("--modern", action="store_true", help="Enable modern controls, HUD, Russian text and lighting")
+    parser.add_argument("--torch", action="store_true", help="Force full light with shadows for repeatable rendering load")
     parser.add_argument("--window", action="store_true",
                         help="Measure the actual Vulkan swapchain and silent SDL output stream")
     parser.add_argument("--save-lead", action="store_true", help="Save a private lead-in for repeated tests")

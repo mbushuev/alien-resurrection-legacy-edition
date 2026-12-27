@@ -254,6 +254,7 @@ void pad_set_buttons(int port, uint16_t pressed);
 void pad_set_analog(int port, uint8_t rx, uint8_t ry, uint8_t lx, uint8_t ly);
 /* the sticks as last set by the frontend (0x80 = centre) */
 void pad_get_sticks(int port, uint8_t *rx, uint8_t *ry, uint8_t *lx, uint8_t *ly);
+void pad_get_motors(int port, uint8_t *small_motor, uint8_t *large_motor);
 
 /* ---- game enhancements (native.c) ---- */
 extern bool g_extra_ammo;

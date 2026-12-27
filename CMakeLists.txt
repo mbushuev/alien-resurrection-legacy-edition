@@ -117,6 +117,8 @@ set(RUNTIME_SRC
   src/runtime/automap.c
   src/runtime/native.c
   src/runtime/legacy.c
+  src/runtime/loc_engine.c
+  src/runtime/controls_stage4.c
   src/runtime/region.c
   src/runtime/pgxp.c
   src/runtime/disc.c
@@ -133,9 +135,12 @@ set(RUNTIME_SRC
   src/hw/mdec.c
   src/render/gpu_hw.c
   src/render/gpu_device.c
+  src/render/hd_text.c
+  src/render/stage6_gpu.c
   src/render/texpack.c
   src/render/texcache.c
   src/platform/main.c
+  src/platform/flashlight_sfx.c
   src/platform/settings.c
   src/platform/discinfo.c
   src/platform/launcher.cpp

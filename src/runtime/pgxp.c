@@ -239,6 +239,8 @@ void pgxp_gt4_grid(uint32_t packet, unsigned cells, const PgxpVtx corners[4]) {
             float a = (float)i / (float)cells, b = (float)j / (float)cells;
             float weights[4] = {(1-a)*(1-b), a*(1-b), (1-a)*b, a*b};
             float x = 0, y = 0, inv = 0, u = 0, vtex = 0;
+            float vp0 = 0, vp1 = 0, vp2 = 0;
+            bool vp_ok = true;
             PgxpVtx v = {0};
             for (unsigned k = 0; k < 4; k++) {
                 if (!weights[k])
@@ -252,12 +254,25 @@ void pgxp_gt4_grid(uint32_t packet, unsigned cells, const PgxpVtx corners[4]) {
                 u += r * us[k];
                 vtex += r * vs[k];
                 inv += r;
+                if (corners[k].view_pos[3] > 0.5f) {
+                    vp0 += r * corners[k].view_pos[0];
+                    vp1 += r * corners[k].view_pos[1];
+                    vp2 += r * corners[k].view_pos[2];
+                } else {
+                    vp_ok = false;
+                }
                 v.weapon |= corners[k].weapon;
                 v.saturated |= corners[k].saturated;
             }
             v.w = 1.0f / inv;
             v.x = x * v.w;
             v.y = y * v.w;
+            if (vp_ok) {
+                v.view_pos[0] = vp0 * v.w;
+                v.view_pos[1] = vp1 * v.w;
+                v.view_pos[2] = vp2 * v.w;
+                v.view_pos[3] = 1.0f;
+            }
             v.raw = raw[j][i];
             if ((i == 0 || i == cells) && (j == 0 || j == cells))
                 v = corners[(i == cells) + 2*(j == cells)];

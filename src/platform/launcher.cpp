@@ -801,15 +801,60 @@ void draw_settings(ImDrawList *dl) {
 
     if (!ig) {
         section("PLAY PROFILE");
-        static const char *const modes[] = {"Vanilla", "Legacy preview", "Custom"};
+        static const char *const modes[] = {"Vanilla", "Legacy Edition", "Custom"};
         int mode = settings_profile(c);
         if (choice("Preset", &mode, modes, mode == PRESET_CUSTOM ? 3 : 2,
-                   "Vanilla restores the reference. Legacy targets 60 FPS in USA gameplay. Both reset Extras and balance.")) {
+                   "Vanilla restores the original PS1 experience. Legacy Edition enables 60 FPS, "
+                   "modern controls, HD HUD, HD text, and per-pixel lighting.")) {
             settings_preset(c, mode);
             settings_preset(L.saved, mode);
             L.dirty = true;
         }
     }
+    section("LEGACY EDITION");
+    ImGui::BeginDisabled(hw_only);
+    hw_only_tag();
+    if (toggle("HD text & localization", &c->hd_text,
+               "Render crisp TrueType menus, subtitles, 2K 16:9 loading screens, and translated "
+               "text. Off shows the original PS1 bitmap font."))
+        mark(&c->hd_text);
+    {
+        static const char *const langs[] = {"English", "Russian (RU)", "German (DE)",
+                                            "French (FR)", "Spanish (ES)", "Italian (IT)"};
+        static const char *const lcodes[] = {"en", "ru", "de", "fr", "es", "it"};
+        int li = 0;
+        for (int i = 0; i < 6; i++)
+            if (!strcmp(c->loc_lang, lcodes[i]))
+                li = i;
+        ImGui::BeginDisabled(!c->hd_text && !c->modern_hud && !c->modern_controls);
+        if (choice("Text language", &li, langs, 6,
+                   "Language for HD menus, objectives, HUD labels, and in-game subtitles. "
+                   "Applies immediately.")) {
+            snprintf(c->loc_lang, sizeof c->loc_lang, "%s", lcodes[li]);
+            mark(&c->loc_lang);
+        }
+        static const char *const pstyles[] = {"PC (KB + Mouse)", "Xbox", "PlayStation", "Switch"};
+        int pi = (c->prompt_style >= 0 && c->prompt_style < 4) ? c->prompt_style : 0;
+        if (choice("Button prompts", &pi, pstyles, 4,
+                   "Button icons shown in menus, prompts, and the HUD. Applies immediately.")) {
+            c->prompt_style = pi;
+            mark(&c->prompt_style);
+        }
+        ImGui::EndDisabled();
+    }
+    if (toggle("Modern controls", &c->modern_controls,
+               "Split Interact (E) and Reload (R), dedicated Flashlight (F), Weapon/Item radial "
+               "wheels (Q / Tab), quick-use item (G), mouse wheel weapon switch, and stamina sprint."))
+        mark(&c->modern_controls);
+    if (toggle("Modern HD HUD", &c->modern_hud,
+               "Compact USM Auriga HD HUD with live ECG vitals, stamina bar, flashlight gauge, "
+               "360-deg Motion Tracker, and quick-item pill. Off restores the original PS1 HUD."))
+        mark(&c->modern_hud);
+    if (toggle("Modern lighting & shadows", &c->modern_lighting,
+               "Requires PGXP. Per-pixel room lighting, GGX surface reflections, and 2048x2048 dynamic flashlight "
+               "shadow map. Off restores original PS1 Gouraud vertex lighting."))
+        mark(&c->modern_lighting);
+    ImGui::EndDisabled();
     section("GRAPHICS");
     ImGui::BeginDisabled(hw_only);
     hw_only_tag();

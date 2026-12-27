@@ -29,7 +29,10 @@
 #include "../runtime/pgxp.h"
 #include "../runtime/psx.h"
 #include "../runtime/widescreen.h"
+#include "../runtime/controls_stage4.h"
 #include "render.h"
+#include "hd_text.h"
+#include "stage6_gpu.h"
 #include "texcache.h"
 
 /* shaders: GLSL sources in shaders/, compiled for every backend by
@@ -52,6 +55,7 @@ static RenderLayer classify_layer(uint32_t flags) {
 typedef struct {
     float x, y;
     float view_pos[4];
+    float normal[3];
     uint8_t r, g, b, a;
     float u, v;
     uint32_t info[4];
@@ -106,6 +110,13 @@ static struct {
     SDL_GPUBuffer *vbuf;
     SDL_GPUTransferBuffer *vtb, *tex_tb, *dl_tb;
     SDL_GPUGraphicsPipeline *draw_pipe[2][5]; /* none, mode0..3 */
+    SDL_GPUGraphicsPipeline *s6_pipe[2][5];   /* Stage 6 per-pixel lighting */
+    SDL_GPUGraphicsPipeline *shadow_pipe;     /* Stage 6 2048x2048 flashlight depth pass */
+    SDL_GPUTexture *shadow_depth;
+    SDL_GPUBuffer *light_ssbo;
+    SDL_GPUTransferBuffer *light_tb;
+    bool shadow_clear;
+    uint64_t shadow_frame;
     SDL_GPUGraphicsPipeline *blit_pipe;
     SDL_GPUGraphicsPipeline *disp_pipe, *disp_off_pipe;
     SDL_GPUSampler *nearest, *linear, *image_sampler, *texture_sampler;
@@ -132,12 +143,17 @@ static struct {
     float held_aspect;
 } H;
 
-static SDL_GPUShader *make_shader(const ShaderBlob *b, SDL_GPUShaderStage stage,
-                                  int samplers, int uniforms) {
-    SDL_GPUShader *s = render_create_shader(H.dev, b, stage, samplers, uniforms);
+static SDL_GPUShader *make_shader_ex(const ShaderBlob *b, SDL_GPUShaderStage stage,
+                                     int samplers, int storage_buffers, int uniforms) {
+    SDL_GPUShader *s = render_create_shader_ex(H.dev, b, stage, samplers, storage_buffers, uniforms);
     if (!s)
         fatal("shader: %s", SDL_GetError());
     return s;
+}
+
+static SDL_GPUShader *make_shader(const ShaderBlob *b, SDL_GPUShaderStage stage,
+                                  int samplers, int uniforms) {
+    return make_shader_ex(b, stage, samplers, 0, uniforms);
 }
 
 static SDL_GPUColorTargetBlendState blend_state(int mode) {
@@ -222,6 +238,87 @@ static SDL_GPUGraphicsPipeline *make_draw_pipeline(SDL_GPUShader *vs, SDL_GPUSha
     SDL_GPUGraphicsPipeline *p = SDL_CreateGPUGraphicsPipeline(H.dev, &ci);
     if (!p)
         fatal("draw pipeline: %s", SDL_GetError());
+    return p;
+}
+
+static SDL_GPUGraphicsPipeline *make_stage6_pipeline(SDL_GPUShader *vs, SDL_GPUShader *fs,
+                                                     SDL_GPUColorTargetBlendState blend, bool depth, bool opaque) {
+    SDL_GPUVertexBufferDescription vbd = {
+        .slot = 0, .pitch = sizeof(HwVertex),
+        .input_rate = SDL_GPU_VERTEXINPUTRATE_VERTEX};
+    SDL_GPUVertexAttribute attrs[7] = {
+        {0, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2, offsetof(HwVertex, x)},
+        {1, 0, SDL_GPU_VERTEXELEMENTFORMAT_UBYTE4_NORM, offsetof(HwVertex, r)},
+        {2, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2, offsetof(HwVertex, u)},
+        {3, 0, SDL_GPU_VERTEXELEMENTFORMAT_UINT4, offsetof(HwVertex, info)},
+        {4, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT, offsetof(HwVertex, w)},
+        {5, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4, offsetof(HwVertex, view_pos)},
+        {6, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3, offsetof(HwVertex, normal)},
+    };
+    SDL_GPUColorTargetDescription ctd = {
+        .format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM,
+        .blend_state = blend};
+    SDL_GPUGraphicsPipelineCreateInfo ci = {
+        .vertex_shader = vs,
+        .fragment_shader = fs,
+        .multisample_state = {.sample_count = H.samples},
+        .vertex_input_state = {&vbd, 1, attrs, 7},
+        .primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST,
+        .rasterizer_state = {.fill_mode = SDL_GPU_FILLMODE_FILL,
+                             .cull_mode = SDL_GPU_CULLMODE_NONE},
+        .target_info = {.color_target_descriptions = &ctd,
+                        .num_color_targets = 1},
+    };
+    if (H.depth) {
+        ci.target_info.has_depth_stencil_target = true;
+        ci.target_info.depth_stencil_format = SDL_GPU_TEXTUREFORMAT_D32_FLOAT;
+        ci.depth_stencil_state.enable_depth_test = depth;
+        ci.depth_stencil_state.enable_depth_write = depth && opaque;
+        ci.depth_stencil_state.compare_op = SDL_GPU_COMPAREOP_GREATER_OR_EQUAL;
+    }
+    SDL_GPUGraphicsPipeline *p = SDL_CreateGPUGraphicsPipeline(H.dev, &ci);
+    if (!p)
+        fatal("stage6 pipeline: %s", SDL_GetError());
+    return p;
+}
+
+static SDL_GPUGraphicsPipeline *make_shadow_pipeline(void) {
+    SDL_GPUShader *vs = make_shader(&k_flashlight_shadow_vert, SDL_GPU_SHADERSTAGE_VERTEX, 0, 1);
+    SDL_GPUShader *fs = make_shader(&k_flashlight_shadow_frag, SDL_GPU_SHADERSTAGE_FRAGMENT, 1, 1);
+    SDL_GPUVertexBufferDescription vbd = {
+        .slot = 0, .pitch = sizeof(HwVertex),
+        .input_rate = SDL_GPU_VERTEXINPUTRATE_VERTEX};
+    SDL_GPUVertexAttribute attrs[7] = {
+        {0, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2, offsetof(HwVertex, x)},
+        {1, 0, SDL_GPU_VERTEXELEMENTFORMAT_UBYTE4_NORM, offsetof(HwVertex, r)},
+        {2, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2, offsetof(HwVertex, u)},
+        {3, 0, SDL_GPU_VERTEXELEMENTFORMAT_UINT4, offsetof(HwVertex, info)},
+        {4, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT, offsetof(HwVertex, w)},
+        {5, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4, offsetof(HwVertex, view_pos)},
+        {6, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3, offsetof(HwVertex, normal)},
+    };
+    SDL_GPUGraphicsPipelineCreateInfo ci = {
+        .vertex_shader = vs,
+        .fragment_shader = fs,
+        .vertex_input_state = {&vbd, 1, attrs, 7},
+        .primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST,
+        .rasterizer_state = {.fill_mode = SDL_GPU_FILLMODE_FILL,
+                             .cull_mode = SDL_GPU_CULLMODE_NONE,
+                             .enable_depth_bias = true,
+                             .depth_bias_constant_factor = -1.0f,
+                             .depth_bias_slope_factor = -1.1f},
+        .depth_stencil_state = {.enable_depth_test = true,
+                                .enable_depth_write = true,
+                                .compare_op = SDL_GPU_COMPAREOP_GREATER_OR_EQUAL},
+        .target_info = {.num_color_targets = 0,
+                        .has_depth_stencil_target = true,
+                        .depth_stencil_format = SDL_GPU_TEXTUREFORMAT_D32_FLOAT},
+    };
+    SDL_GPUGraphicsPipeline *p = SDL_CreateGPUGraphicsPipeline(H.dev, &ci);
+    SDL_ReleaseGPUShader(H.dev, vs);
+    SDL_ReleaseGPUShader(H.dev, fs);
+    if (!p)
+        fatal("shadow pipeline: %s", SDL_GetError());
     return p;
 }
 
@@ -406,11 +503,44 @@ static bool dirty_overlaps(int x1, int y1, int x2, int y2) {
 /* ------------------------------------------------------------------ */
 /* batch submission                                                    */
 
+/* Keep the optional pipelines and D32 shadow target out of Vanilla.
+ * F2 can opt in while a game is already running. */
+static void init_lighting(void) {
+    SDL_GPUTextureCreateInfo sdi = {
+        .type = SDL_GPU_TEXTURETYPE_2D,
+        .format = SDL_GPU_TEXTUREFORMAT_D32_FLOAT,
+        .usage = SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER,
+        .width = 2048, .height = 2048,
+        .layer_count_or_depth = 1, .num_levels = 1,
+        .sample_count = SDL_GPU_SAMPLECOUNT_1};
+    H.shadow_depth = SDL_CreateGPUTexture(H.dev, &sdi);
+    uint32_t lbytes = STAGE6_MAX_LIGHTS * (uint32_t)sizeof(Stage6GpuLight);
+    SDL_GPUBufferCreateInfo lbi = {
+        .usage = SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ, .size = lbytes};
+    H.light_ssbo = SDL_CreateGPUBuffer(H.dev, &lbi);
+    SDL_GPUTransferBufferCreateInfo lti = {
+        .usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, .size = lbytes};
+    H.light_tb = SDL_CreateGPUTransferBuffer(H.dev, &lti);
+    if (!H.light_ssbo || !H.light_tb || !H.shadow_depth) fatal("lighting resources: %s", SDL_GetError());
+    SDL_GPUShader *s6vs = make_shader(&k_lighting_perpixel_vert, SDL_GPU_SHADERSTAGE_VERTEX, 0, 1);
+    SDL_GPUShader *s6fs = make_shader_ex(&k_lighting_perpixel_frag, SDL_GPU_SHADERSTAGE_FRAGMENT, 3, 1, 1);
+    for (int z = 0; z <= (H.depth != NULL); z++)
+        for (int m = -1; m < 4; m++)
+            H.s6_pipe[z][m + 1] = make_stage6_pipeline(s6vs, s6fs, blend_state(m), z != 0, m == -1);
+    SDL_ReleaseGPUShader(H.dev, s6vs);
+    SDL_ReleaseGPUShader(H.dev, s6fs);
+    H.shadow_pipe = make_shadow_pipeline();
+    H.shadow_clear = true;
+    LOGI("render", "Stage 6 per-pixel lighting + 2048x2048 shadow map pipeline ready (active=%d)",
+         (int)g_modern_lighting);
+}
+
 static void flush_draws(void) {
     if (!H.ndraws) {
         H.nverts = 0;
         return;
     }
+    if (g_modern_lighting && !H.s6_pipe[0][0]) init_lighting();
     ensure_cmd();
     H.draw_count += H.ndraws;
     /* upload vertices */
@@ -423,7 +553,70 @@ static void flush_draws(void) {
     SDL_GPUTransferBufferLocation src = {H.vtb, at};
     SDL_GPUBufferRegion dst = {H.vbuf, at, bytes};
     SDL_UploadToGPUBuffer(cp, &src, &dst, cycle);
+    bool use_s6_any = false;
+    bool has_world_3d = false;
+    if (g_modern_lighting && H.light_ssbo && H.light_tb && H.s6_pipe[0][0]) {
+        for (uint32_t i = 0; i < H.ndraws; i++) {
+            DrawCmd *d = &H.draws[i];
+            if (!d->image && ((d->layer == LAYER_WORLD_3D) || d->layer == LAYER_VIEWMODEL_3D)) {
+                use_s6_any = true;
+                if (d->layer == LAYER_WORLD_3D) has_world_3d = true;
+            }
+        }
+        if (use_s6_any) {
+            /* Sync scene lights with THIS frame's exact g_camera.view (zero 1-frame camera lag!) */
+            stage6_sync_camera_lights();
+            const Stage6FrameState *s6 = stage6_get_frame();
+            uint32_t lbytes = s6->light_count * (uint32_t)sizeof(Stage6GpuLight);
+            void *lp = lbytes ? SDL_MapGPUTransferBuffer(H.dev, H.light_tb, true) : NULL;
+            if (lp) {
+                memcpy(lp, s6->lights, lbytes);
+                SDL_UnmapGPUTransferBuffer(H.dev, H.light_tb);
+                SDL_GPUTransferBufferLocation lsrc = {H.light_tb, 0};
+                SDL_GPUBufferRegion ldst = {H.light_ssbo, 0, lbytes};
+                SDL_UploadToGPUBuffer(cp, &lsrc, &ldst, true);
+            }
+        }
+    }
     SDL_EndGPUCopyPass(cp);
+
+    /* Stage 6: 2048x2048 Reverse-Z Flashlight Shadow Map Pass (opaque + alpha-tested world geometry only) */
+    const Stage6FrameState *s6 = stage6_get_frame();
+    if (has_world_3d && s6->has_shadow_caster && H.shadow_pipe && H.shadow_depth) {
+        if (H.shadow_frame != g_gpu_flip_counter) {
+            H.shadow_clear = true;
+            H.shadow_frame = g_gpu_flip_counter;
+        }
+        SDL_GPUDepthStencilTargetInfo sdt = {
+            .texture = H.shadow_depth, .clear_depth = 0.0f,
+            .load_op = H.shadow_clear ? SDL_GPU_LOADOP_CLEAR : SDL_GPU_LOADOP_LOAD,
+            .store_op = SDL_GPU_STOREOP_STORE,
+            .stencil_load_op = SDL_GPU_LOADOP_DONT_CARE,
+            .stencil_store_op = SDL_GPU_STOREOP_DONT_CARE};
+        SDL_GPURenderPass *srp = SDL_BeginGPURenderPass(H.cmd, NULL, 0, &sdt);
+        H.shadow_clear = false;
+        SDL_BindGPUGraphicsPipeline(srp, H.shadow_pipe);
+        SDL_GPUBufferBinding svb = {H.vbuf, at};
+        SDL_BindGPUVertexBuffers(srp, 0, &svb, 1);
+        SDL_GPUViewport svp = {0, 0, 2048.0f, 2048.0f, 0, 1};
+        SDL_SetGPUViewport(srp, &svp);
+        SDL_PushGPUVertexUniformData(H.cmd, 0, s6->light_view_proj, sizeof s6->light_view_proj);
+        float shadow_params[4] = {(float)H.S, 0, 0, 0};
+        SDL_PushGPUFragmentUniformData(H.cmd, 0, shadow_params, sizeof shadow_params);
+        SDL_GPUTexture *cur_stex = NULL;
+        for (uint32_t i = 0; i < H.ndraws; i++) {
+            DrawCmd *d = &H.draws[i];
+            if (d->image || !(d->layer == LAYER_WORLD_3D) || d->blend != -1 || d->pass == 2u) continue;
+            SDL_GPUTexture *tex = d->cached ? d->cached : H.vram_read;
+            if (tex != cur_stex) {
+                SDL_GPUTextureSamplerBinding stb = {tex, H.nearest};
+                SDL_BindGPUFragmentSamplers(srp, 0, &stb, 1);
+                cur_stex = tex;
+            }
+            SDL_DrawGPUPrimitives(srp, d->count, 1, d->first, 0);
+        }
+        SDL_EndGPURenderPass(srp);
+    }
 
     SDL_GPUColorTargetInfo ct = vram_target();
     SDL_GPUDepthStencilTargetInfo dt = {
@@ -448,6 +641,7 @@ static void flush_draws(void) {
     SDL_GPUViewport vp = {0, 0, 1024.0f * H.S, 512.0f * H.S, 0, world_max};
     SDL_SetGPUViewport(rp, &vp);
     int cur_blend = -2;
+    int cur_s6 = -1;
     SDL_GPUTexture *current = NULL;
     bool cur_depth = false;
     uint32_t cur_pass = 99;
@@ -463,6 +657,7 @@ static void flush_draws(void) {
         }
         if (d->image) {
             SDL_BindGPUGraphicsPipeline(rp, H.image_pipe);
+            SDL_PushGPUVertexUniformData(H.cmd, 0, vuni, sizeof vuni);
             SDL_GPUTextureSamplerBinding is = {H.images[d->image - 1], H.image_sampler};
             SDL_BindGPUFragmentSamplers(rp, 0, &is, 1);
             SDL_Rect isc = {d->sx * H.S, d->sy * H.S, d->sw * H.S, d->sh * H.S};
@@ -471,17 +666,53 @@ static void flush_draws(void) {
             SDL_DrawGPUPrimitives(rp, d->count, 1, d->first, 0);
             SDL_BindGPUFragmentSamplers(rp, 0, &ts, 1);
             cur_blend = -2;
+            cur_s6 = -1;
             continue;
         }
+        int want_s6 = (use_s6_any && ((d->layer == LAYER_WORLD_3D) || d->layer == LAYER_VIEWMODEL_3D))
+            ? ((d->layer == LAYER_WORLD_3D) ? 1 : 2) : 0;
         SDL_GPUTexture *texture = d->cached ? d->cached : H.vram_read;
-        if (texture != current || cur_blend == -2) {
-            SDL_GPUTextureSamplerBinding binding = {texture, H.texture_sampler};
-            SDL_BindGPUFragmentSamplers(rp, 1, &binding, 1);
+        if ((want_s6 != 0) != (cur_s6 != 0) || texture != current || cur_blend == -2) {
+            if (want_s6) {
+                SDL_GPUTextureSamplerBinding bindings[3] = {
+                    {H.vram_read, H.nearest},
+                    {texture, H.texture_sampler},
+                    {H.shadow_depth ? H.shadow_depth : H.vram_read, H.nearest}
+                };
+                SDL_BindGPUFragmentSamplers(rp, 0, bindings, 3);
+                SDL_BindGPUFragmentStorageBuffers(rp, 0, &H.light_ssbo, 1);
+            } else {
+                SDL_GPUTextureSamplerBinding bindings[2] = {
+                    {H.vram_read, H.nearest},
+                    {texture, H.texture_sampler}
+                };
+                SDL_BindGPUFragmentSamplers(rp, 0, bindings, 2);
+            }
             current = texture;
+        }
+        if (want_s6 != cur_s6) {
+            if (want_s6) {
+                Stage6VertUniform svu;
+                memset(&svu, 0, sizeof svu);
+                memcpy(svu.light_view_proj, s6->light_view_proj, sizeof svu.light_view_proj);
+                svu.vram_size[0] = 1024.0f;
+                svu.vram_size[1] = 512.0f;
+                svu.use_view_proj = 0u;
+                svu.normal_bias = (want_s6 == 1) ? (0.16f * s6->world_to_gte_scale) : 0.0f;
+                SDL_PushGPUVertexUniformData(H.cmd, 0, &svu, sizeof svu);
+            } else {
+                SDL_PushGPUVertexUniformData(H.cmd, 0, vuni, sizeof vuni);
+            }
+            cur_s6 = want_s6;
+            cur_blend = -2;
+            cur_pass = 99;
         }
         if (d->blend != cur_blend || d->depth != cur_depth) {
             cur_depth = d->depth;
-            SDL_BindGPUGraphicsPipeline(rp, H.draw_pipe[cur_depth][d->blend + 1]);
+            SDL_GPUGraphicsPipeline *pipe = want_s6
+                ? H.s6_pipe[cur_depth][d->blend + 1]
+                : H.draw_pipe[cur_depth][d->blend + 1];
+            SDL_BindGPUGraphicsPipeline(rp, pipe);
             if (d->blend == 0) {
                 SDL_FColor k = {0.5f, 0.5f, 0.5f, 0.5f};
                 SDL_SetGPUBlendConstants(rp, k);
@@ -492,12 +723,38 @@ static void flush_draws(void) {
             cur_blend = d->blend;
         }
         if (d->pass != cur_pass) {
-            uint32_t funi[4];
-            float sc = (float)H.S;
-            memcpy(&funi[0], &sc, 4);
-            funi[1] = d->pass;
-            funi[2] = funi[3] = 0;
-            SDL_PushGPUFragmentUniformData(H.cmd, 0, funi, sizeof funi);
+            if (want_s6) {
+                Stage6FragUniform sfu;
+                memset(&sfu, 0, sizeof sfu);
+                sfu.scale = (float)H.S;
+                sfu.ambient_rgb[0] = s6->ambient_rgb[0];
+                sfu.ambient_rgb[1] = s6->ambient_rgb[1];
+                sfu.ambient_rgb[2] = s6->ambient_rgb[2];
+                sfu.specular_strength = (want_s6 == 2) ? 0.44f : 0.50f;
+                sfu.fog_rgb[0] = s6->fog_rgb[0];
+                sfu.fog_rgb[1] = s6->fog_rgb[1];
+                sfu.fog_rgb[2] = s6->fog_rgb[2];
+                sfu.fog_start = s6->fog_start;
+                sfu.fog_end = s6->fog_end;
+                sfu.shadow_near_ratio = STAGE6_LAMP_NEAR / (STAGE6_LAMP_RANGE - STAGE6_LAMP_NEAR);
+                sfu.shadow_texel_size = 1.0f / 2048.0f;
+                sfu.light_count = s6->light_count;
+                sfu.flags = STAGE6_F_ENABLE_LIGHTING | STAGE6_F_ENABLE_SPECULAR;
+                if (want_s6 == 1) {
+                    sfu.flags |= STAGE6_F_ENABLE_FOG;
+                    if (s6->has_shadow_caster)
+                        sfu.flags |= STAGE6_F_ENABLE_SHADOWS;
+                }
+                sfu.pass = d->pass;
+                SDL_PushGPUFragmentUniformData(H.cmd, 0, &sfu, sizeof sfu);
+            } else {
+                uint32_t funi[4];
+                float sc = (float)H.S;
+                memcpy(&funi[0], &sc, 4);
+                funi[1] = d->pass;
+                funi[2] = funi[3] = 0;
+                SDL_PushGPUFragmentUniformData(H.cmd, 0, funi, sizeof funi);
+            }
             cur_pass = d->pass;
         }
         SDL_Rect sc = {d->sx * H.S, d->sy * H.S, d->sw * H.S, d->sh * H.S};
@@ -654,6 +911,37 @@ static void emit(const HwVertex *v, int n, uint32_t flags, uint16_t tpage,
     }
     uint32_t first = H.nverts;
     memcpy(&H.verts[H.nverts], v, sizeof(HwVertex) * (size_t)n);
+    /* Stage 6: compute camera-space geometric face normals from PGXP view_pos */
+    if (g_modern_lighting && (layer == LAYER_WORLD_3D || layer == LAYER_VIEWMODEL_3D ||
+                              layer == LAYER_TRANSPARENT_3D)) {
+        for (int t = 0; t + 2 < n; t += 3) {
+            HwVertex *v0 = &H.verts[first + (uint32_t)t];
+            HwVertex *v1 = &H.verts[first + (uint32_t)(t + 1)];
+            HwVertex *v2 = &H.verts[first + (uint32_t)(t + 2)];
+            if (v0->view_pos[3] > 0.5f && v1->view_pos[3] > 0.5f && v2->view_pos[3] > 0.5f) {
+                float e1x = v1->view_pos[0] - v0->view_pos[0];
+                float e1y = v1->view_pos[1] - v0->view_pos[1];
+                float e1z = v1->view_pos[2] - v0->view_pos[2];
+                float e2x = v2->view_pos[0] - v0->view_pos[0];
+                float e2y = v2->view_pos[1] - v0->view_pos[1];
+                float e2z = v2->view_pos[2] - v0->view_pos[2];
+                float nx = e1y * e2z - e1z * e2y;
+                float ny = e1z * e2x - e1x * e2z;
+                float nz = e1x * e2y - e1y * e2x;
+                float nl = sqrtf(nx * nx + ny * ny + nz * nz);
+                if (nl > 1e-4f) {
+                    nx /= nl; ny /= nl; nz /= nl;
+                    v0->normal[0] = v1->normal[0] = v2->normal[0] = nx;
+                    v0->normal[1] = v1->normal[1] = v2->normal[1] = ny;
+                    v0->normal[2] = v1->normal[2] = v2->normal[2] = nz;
+                }
+            } else {
+                /* A missing camera vertex must invalidate the entire
+                 * triangle, or its shadow stretches toward the clip edge. */
+                v0->view_pos[3] = v1->view_pos[3] = v2->view_pos[3] = 0;
+            }
+        }
+    }
     if (cached) {
         for (int i = 0; i < n; i++)
             H.verts[first + (uint32_t)i].info[0] |= 1u << 23 |
@@ -675,8 +963,12 @@ static void emit(const HwVertex *v, int n, uint32_t flags, uint16_t tpage,
     } else if (flags & PRIM_TEXTURED) {
         /* Omit only passes whose shader would discard every texel.
          * This also lets adjacent particle triangles share a draw. */
-        if (passes & TEX_SOLID)
-            push_draw(cached, layer, depth, -1, 1, first, (uint32_t)n, s);
+        /* Pass one is solid even on a semi-transparent PS1 material.
+         * Sprites and translucent pixels must never cast opaque shadows. */
+        if (passes & TEX_SOLID) {
+            RenderLayer solid = g_modern_lighting ? classify_layer(flags & ~PRIM_SEMI) : layer;
+            push_draw(cached, solid, depth, -1, 1, first, (uint32_t)n, s);
+        }
         if (passes & TEX_BLEND)
             push_draw(cached, layer, depth, mode, 2, first, (uint32_t)n, s);
     } else {
@@ -703,6 +995,7 @@ static void set_vertex(HwVertex *o, const GVtx *v, uint32_t info0,
         o->y = (float)v->y + 0.5f;
     }
     memcpy(o->view_pos, v->view_pos, sizeof o->view_pos);
+    o->normal[0] = o->normal[1] = o->normal[2] = 0.0f;
     o->w = 1.0f;
     const GVtx *c = shaded ? v : flat;
     o->r = c->r;
@@ -807,6 +1100,7 @@ static void hw_triangle_clipped(const GpuState *s, const GVtx v[3],
             const ClipVtx *c = &out[idx[j]];
             HwVertex *o = &hv[m++];
             memcpy(o->view_pos, c->view_pos, sizeof o->view_pos);
+            o->normal[0] = o->normal[1] = o->normal[2] = 0.0f;
             o->x = c->x / c->w;
             o->y = c->y / c->w;
             o->w = persp_w(c->w);
@@ -900,6 +1194,17 @@ static void hw_triangle(const GpuState *s, const GVtx v[3], uint32_t flags,
             return;
         }
     }
+    if (!(flags & PRIM_TEXTURED) && hd_screen_is_active()) {
+        int x0 = v[0].x, x1 = v[0].x, y0 = v[0].y, y1 = v[0].y;
+        for (int i = 1; i < 3; i++) {
+            if (v[i].x < x0) x0 = v[i].x;
+            if (v[i].x > x1) x1 = v[i].x;
+            if (v[i].y < y0) y0 = v[i].y;
+            if (v[i].y > y1) y1 = v[i].y;
+        }
+        if ((int)v[0].g > (int)v[0].r + 24 && (int)v[0].g > (int)v[0].b + 24)
+            hd_screen_note_bar_rect(x0, y0, x1 - x0, y1 - y0);
+    }
     if (flags & PRIM_TEXTURED) {
         int umin = 255, vmin = 255, umax = 0, vmax = 0;
         for (int i = 0; i < 3; i++) {
@@ -969,6 +1274,8 @@ static void hw_triangle(const GpuState *s, const GVtx v[3], uint32_t flags,
 
 static void hw_rect(const GpuState *s, const GVtx *v, int w, int h,
                     uint32_t flags, uint16_t clut) {
+    if (!(flags & PRIM_TEXTURED) && hd_screen_is_active())
+        hd_screen_note_bar_rect(v->x, v->y, w, h);
     uint16_t tpage = s->tpage;
     if (flags & PRIM_TEXTURED) {
         int u0 = v->u, v0 = v->v;
@@ -1150,12 +1457,16 @@ static void hw_vram_write(const GpuState *s, int x, int y, int w, int h,
     /* keep the CPU shadow current, then upload from it */
     g_gpu_sw.vram_write(s, x, y, w, h, data);
     upload_wrapped(x, y, w, h, false);
+    hd_screen_note_vram_write(x, y, w, h);
 }
 
 static void hw_fill(int x, int y, int w, int h, uint16_t color) {
-    if (H.depth && w >= 256 && h >= 128) {
-        queue_depth_clear();
+    if (hd_screen_is_active())
+        hd_screen_note_bar_rect(x, y, w, h);
+    if (w >= 256 && h >= 128) {
+        if (H.depth) queue_depth_clear();
         H.plane_count = 0;
+        H.shadow_clear = true;
     }
     g_gpu_sw.fill(x, y, w, h, color);
     /* a fill ignores draw area and mask: queue an untextured quad */
@@ -1272,6 +1583,7 @@ static void hw_vram_reload(void) {
     H.nverts = 0;
     H.depth_clear = true;
     H.plane_count = 0;
+    H.shadow_clear = true;
     upload_rect(0, 0, VRAM_W, VRAM_H, false);
     H.dirty = false;
 }
@@ -1406,31 +1718,54 @@ const GpuBackend g_gpu_hw = {
 /* presentation                                                        */
 
 /* FMV (24-bit) stays 4:3; everything else uses the configured display
- * aspect (widescreen) */
+ * aspect (widescreen), including 2K 16:9 static splash replacements */
 static float display_aspect(const DisplayInfo *d) {
     if (H.hold_aspect)
         return H.held_aspect;
+    if (hd_screen_is_active())
+        return g_ws_aspect;
     return (g_ws_wide_display && !d->rgb24) ? g_ws_aspect : 4.0f / 3.0f;
+}
+
+static void init_hd_overlay(void) {
+    if (H.cfg.software || !hd_text_needs_gpu()) return;
+    SDL_GPUTextureFormat wf = H.win && !H.cfg.headless
+        ? SDL_GetGPUSwapchainTextureFormat(H.dev, H.win)
+        : SDL_GPU_TEXTUREFORMAT_INVALID;
+    if (!hd_text_gpu_init(H.dev, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, wf, H.image_sampler))
+        fatal("HD overlay: %s", SDL_GetError());
 }
 
 static void display_pass(SDL_GPUTexture *target, SDL_GPUGraphicsPipeline *pipe,
                          int tw, int th) {
     DisplayInfo d;
     gpu_display_info(&d);
+    float dw = (float)tw, dh = (float)th;
+    bool hd_ready = false;
+    if (d.enabled) {
+        init_hd_overlay();
+        hd_screen_update(g_vram, d.x, d.y, d.w, d.h, d.rgb24,
+                         g_ws_enabled && g_ws_aspect > 1.45f);
+        float aspect = display_aspect(&d);
+        if (g_pgxp && g_pgxp_cpu && !g_ws_enabled && !H.cfg.software)
+            gpu_active_area(&d);
+        dh = dw / aspect;
+        if (dh > (float)th) {
+            dh = (float)th;
+            dw = dh * aspect;
+        }
+        if (hd_text_has_frame_draws()) {
+            hd_text_prepare(H.dev, H.cmd, dw, dh, d.w, d.h,
+                            g_ws_wide_display && !d.rgb24);
+            hd_ready = true;
+        }
+    }
     SDL_GPUColorTargetInfo ct = {.texture = target,
                                  .clear_color = {0, 0, 0, 1},
                                  .load_op = SDL_GPU_LOADOP_CLEAR,
                                  .store_op = SDL_GPU_STOREOP_STORE};
     SDL_GPURenderPass *rp = SDL_BeginGPURenderPass(H.cmd, &ct, 1, NULL);
     if (d.enabled) {
-        float aspect = display_aspect(&d);
-        if (g_pgxp && g_pgxp_cpu && !g_ws_enabled && !H.cfg.software)
-            gpu_active_area(&d);
-        float dw = (float)tw, dh = dw / aspect;
-        if (dh > (float)th) {
-            dh = (float)th;
-            dw = dh * aspect;
-        }
         SDL_GPUViewport vp = {((float)tw - dw) / 2, ((float)th - dh) / 2, dw, dh, 0, 1};
         SDL_SetGPUViewport(rp, &vp);
         SDL_BindGPUGraphicsPipeline(rp, pipe);
@@ -1448,6 +1783,8 @@ static void display_pass(SDL_GPUTexture *target, SDL_GPUGraphicsPipeline *pipe,
             {dw, dh, 0, 0}};
         SDL_PushGPUFragmentUniformData(H.cmd, 0, &u, sizeof u);
         SDL_DrawGPUPrimitives(rp, 3, 1, 0, 0);
+        if (hd_ready)
+            hd_text_draw(rp, H.cmd, dw, dh, pipe == H.disp_off_pipe);
     }
     SDL_EndGPURenderPass(rp);
 }
@@ -1785,10 +2122,13 @@ bool render_init(SDL_Window *win, const RenderConfig *cfg) {
     H.image_pipe = make_draw_pipeline(vs, fs, image_blend_state(), false, false);
     SDL_ReleaseGPUShader(H.dev, vs);
     SDL_ReleaseGPUShader(H.dev, fs);
+    if (!cfg->software && g_modern_lighting)
+        init_lighting();
     H.blit_pipe = make_blit_pipeline();
     H.disp_off_pipe = make_display_pipeline(SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM);
     if (win && !cfg->headless)
         H.disp_pipe = make_display_pipeline(SDL_GetGPUSwapchainTextureFormat(H.dev, win));
+    init_hd_overlay();
 
     /* clear VRAM textures */
     ensure_cmd();
@@ -1833,6 +2173,14 @@ void render_shutdown(void) {
     if (stats.uploads || stats.fallback)
         LOGI("render", "Cache hits=%u uploads=%u bypass=%u MMPX=%u evictions=%u peak_bytes=%u deferred=%u",
             stats.hits, stats.uploads, stats.fallback, stats.magnified, stats.evictions, stats.peak, stats.deferred);
+    hd_text_gpu_shutdown(H.dev);
+    if (H.shadow_depth) SDL_ReleaseGPUTexture(H.dev, H.shadow_depth);
+    if (H.light_ssbo) SDL_ReleaseGPUBuffer(H.dev, H.light_ssbo);
+    if (H.light_tb) SDL_ReleaseGPUTransferBuffer(H.dev, H.light_tb);
+    if (H.shadow_pipe) SDL_ReleaseGPUGraphicsPipeline(H.dev, H.shadow_pipe);
+    for (int z = 0; z < 2; z++)
+        for (int m = 0; m < 5; m++)
+            if (H.s6_pipe[z][m]) SDL_ReleaseGPUGraphicsPipeline(H.dev, H.s6_pipe[z][m]);
     SDL_DestroyGPUDevice(H.dev);
     H.dev = NULL;
 }

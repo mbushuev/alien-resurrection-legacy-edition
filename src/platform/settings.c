@@ -81,7 +81,7 @@ void settings_default_bindings(Settings *s) {
         {ACT_R2, SDL_SCANCODE_F, BIND_MOUSE + SDL_BUTTON_RIGHT, PAD_TRIGGER_R},
         {ACT_L3, SDL_SCANCODE_V, 0, SDL_GAMEPAD_BUTTON_LEFT_STICK},
         {ACT_R3, SDL_SCANCODE_B, BIND_MOUSE + SDL_BUTTON_MIDDLE, SDL_GAMEPAD_BUTTON_RIGHT_STICK},
-        {ACT_START, SDL_SCANCODE_ESCAPE, SDL_SCANCODE_RETURN, SDL_GAMEPAD_BUTTON_START},
+        {ACT_START, SDL_SCANCODE_ESCAPE, 0, SDL_GAMEPAD_BUTTON_START},
         {ACT_SELECT, SDL_SCANCODE_TAB, 0, SDL_GAMEPAD_BUTTON_BACK},
         {ACT_SPRINT, SDL_SCANCODE_LSHIFT, SDL_SCANCODE_RSHIFT, -1},
         {ACT_FAST_FORWARD, SDL_SCANCODE_GRAVE, 0, -1},
@@ -151,6 +151,12 @@ void settings_defaults(Settings *s) {
     s->stick_speed = 150;
     s->stick_dead_zone = 10;
     s->stick_curve = 1;
+    s->hd_text = false;
+    snprintf(s->loc_lang, sizeof s->loc_lang, "en");
+    s->prompt_style = 0;
+    s->modern_controls = false;
+    s->modern_hud = false;
+    s->modern_lighting = false;
     settings_default_bindings(s);
 }
 
@@ -180,6 +186,11 @@ void settings_preset(Settings *s, int preset) {
     s->pgxp_cache = s->pgxp_depth = false;
     s->pgxp_world = true;
     s->internal_scale = preset == PRESET_LEGACY ? 2 : 1;
+    s->hd_text = (preset == PRESET_LEGACY);
+    s->modern_controls = (preset == PRESET_LEGACY);
+    s->modern_hud = (preset == PRESET_LEGACY);
+    s->modern_lighting = (preset == PRESET_LEGACY);
+    if (!s->loc_lang[0]) snprintf(s->loc_lang, sizeof s->loc_lang, "en");
     memset(&s->video, 0, sizeof s->video);
     if (preset == PRESET_LEGACY) {
         s->video.true_color = true;
@@ -197,6 +208,8 @@ int settings_profile(const Settings *s) {
     Settings expected = {0};
     settings_preset(&expected, preset);
     if (s->legacy_60 != expected.legacy_60 || s->legacy_balance ||
+        s->hd_text != expected.hd_text || s->modern_controls != expected.modern_controls ||
+        s->modern_hud != expected.modern_hud || s->modern_lighting != expected.modern_lighting ||
         s->internal_scale != expected.internal_scale || s->pgxp_cpu != expected.pgxp_cpu ||
         s->pgxp_cull != expected.pgxp_cull || memcmp(&s->video,&expected.video,sizeof s->video))
         return PRESET_CUSTOM;
@@ -442,6 +455,20 @@ bool settings_load(Settings *s, const char *path) {
             else if (!strcmp(k, "gpu_driver") &&
                      (!strcmp(v, "auto") || !strcmp(v, "vulkan") || !strcmp(v, "direct3d12")))
                 snprintf(s->gpu_driver, sizeof s->gpu_driver, "%s", v);
+        } else if (!strcmp(sect, "legacy")) {
+            if (!strcmp(k, "hd_text")) s->hd_text = parse_bool(v);
+            else if (!strcmp(k, "loc_lang")) {
+                if (!strcmp(v, "en") || !strcmp(v, "ru") || !strcmp(v, "de") ||
+                    !strcmp(v, "fr") || !strcmp(v, "es") || !strcmp(v, "it"))
+                    snprintf(s->loc_lang, sizeof s->loc_lang, "%s", v);
+            } else if (!strcmp(k, "prompt_style")) {
+                if (!SDL_strcasecmp(v, "xbox")) s->prompt_style = 1;
+                else if (!SDL_strcasecmp(v, "ps") || !SDL_strcasecmp(v, "playstation") || !SDL_strcasecmp(v, "dualsense")) s->prompt_style = 2;
+                else if (!SDL_strcasecmp(v, "switch")) s->prompt_style = 3;
+                else s->prompt_style = 0;
+            } else if (!strcmp(k, "modern_controls")) s->modern_controls = parse_bool(v);
+            else if (!strcmp(k, "modern_hud")) s->modern_hud = parse_bool(v);
+            else if (!strcmp(k, "modern_lighting")) s->modern_lighting = parse_bool(v);
         } else if (!strcmp(sect, "gameplay") || !strcmp(sect, "extras")) {
             if (!strcmp(sect, "extras") && !strcmp(k,"enabled")) s->extras = parse_bool(v);
             else if (!strcmp(k, "legacy_60")) s->legacy_60 = parse_bool(v);
@@ -526,6 +553,12 @@ bool settings_save(const Settings *s, const char *path) {
             scaler_names[v->scaler], scaler_names[v->fmv_scaler]);
     fprintf(f, "texture_cache = %s\ntexture_filter = %s\nmipmaps = %s\nanisotropy = %d\n\n",
             tf[v->texture_cache], texture_names[v->texture_filter], tf[v->mipmaps], v->anisotropy);
+    static const char *const prompt_names[] = {"pc", "xbox", "ps", "switch"};
+    int ps = (s->prompt_style >= 0 && s->prompt_style < 4) ? s->prompt_style : 0;
+    fprintf(f, "[legacy]\nhd_text = %s\nloc_lang = %s\nprompt_style = %s\n"
+               "modern_controls = %s\nmodern_hud = %s\nmodern_lighting = %s\n\n",
+            tf[s->hd_text], s->loc_lang[0] ? s->loc_lang : "en", prompt_names[ps],
+            tf[s->modern_controls], tf[s->modern_hud], tf[s->modern_lighting]);
     fprintf(f, "[gameplay]\nquick_save = %s\nlegacy_60 = %s\nlegacy_balance = %s\n\n",
             tf[s->quick_save], tf[s->legacy_60], tf[s->legacy_balance]);
     fprintf(f, "# Noncanonical upstream modifiers can affect stability and balance.\n"

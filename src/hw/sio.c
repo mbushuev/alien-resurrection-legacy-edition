@@ -47,6 +47,12 @@ void pad_get_sticks(int port, uint8_t *rx, uint8_t *ry, uint8_t *lx, uint8_t *ly
     *rx = p->rx, *ry = p->ry, *lx = p->lx, *ly = p->ly;
 }
 
+void pad_get_motors(int port, uint8_t *small_motor, uint8_t *large_motor) {
+    const Pad *p = &g_pad[port & 1];
+    if (small_motor) *small_motor = p->motor[0];
+    if (large_motor) *large_motor = p->motor[1];
+}
+
 static void sio_ack_event(int64_t now, int64_t late) {
     (void)now, (void)late;
     if (S.ack_pending) {

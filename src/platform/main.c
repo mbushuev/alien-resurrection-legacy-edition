@@ -22,6 +22,10 @@
 
 #include "../hw/gpu.h"
 #include "../render/render.h"
+#include "../render/hd_text.h"
+#include "../render/stage6_gpu.h"
+#include "flashlight_sfx.h"
+#include "../runtime/controls_stage4.h"
 #include "../runtime/camera.h"
 #include "../runtime/legacy.h"
 #include "../runtime/psx.h"
@@ -54,7 +58,12 @@ static struct {
     int nstates;
     struct { long frame; uint32_t addr, value; int size; } pokes[32];
     int npokes;
-    struct { long frame; long len; uint16_t button; bool sprint, map; } presses[256];
+    struct {
+        long frame; long len; uint16_t button;
+        bool sprint, map;
+        bool s4_interact, s4_reload, s4_flashlight;
+        bool s4_wpn_wheel, s4_itm_wheel, s4_wheel_next;
+    } presses[256];
     int npresses;
     struct { long frame; long len; int lx, ly, rx, ry; } sticks[64];
     int nsticks;
@@ -157,7 +166,10 @@ static float g_mouse_dx, g_mouse_dy;
 static uint64_t g_fps_flips, g_fps_ns;
 static long g_fps_frame;
 
+static bool g_wheels_enabled;
+
 void platform_state_loaded(void) {
+    flashlight_sfx_stop();
     g_pending_frames = 0;
     /* sound queued from before the load, the pacing clock and mouse motion
      * belong to the old moment */
@@ -175,6 +187,12 @@ void platform_state_loaded(void) {
     /* Restoring a state can move either counter in either direction. */
     g_fps_flips = g_gpu_flip_counter;
     g_fps_frame = g_frame;
+    {
+        void hd_text_scan_loaded_banks(void);
+        hd_text_scan_loaded_banks();
+        stage4_reset();
+        if (g_modern_lighting) stage6_extract_frame_lights();
+    }
 }
 
 /* --overlay-keys: scripted input for testing the overlay. Tokens are SDL
@@ -257,7 +275,11 @@ static void write_shot(const char *path, bool vram) {
 /* ------------------------------------------------------------------ */
 /* input                                                               */
 
-static uint16_t scripted_buttons(bool *sprint, bool *map) {
+static int g_s4_wheel_accum;
+
+static uint16_t scripted_buttons(bool *sprint, bool *map,
+                                 bool *s4_int, bool *s4_rel, bool *s4_fl,
+                                 bool *s4_ww, bool *s4_iw, bool *s4_wn) {
     uint16_t b = 0;
     for (int i = 0; i < opt.npresses; i++)
         if (g_frame >= opt.presses[i].frame &&
@@ -265,6 +287,12 @@ static uint16_t scripted_buttons(bool *sprint, bool *map) {
             b |= opt.presses[i].button;
             *sprint |= opt.presses[i].sprint;
             *map |= opt.presses[i].map;
+            *s4_int |= opt.presses[i].s4_interact;
+            *s4_rel |= opt.presses[i].s4_reload;
+            *s4_fl  |= opt.presses[i].s4_flashlight;
+            *s4_ww  |= opt.presses[i].s4_wpn_wheel;
+            *s4_iw  |= opt.presses[i].s4_itm_wheel;
+            *s4_wn  |= opt.presses[i].s4_wheel_next;
         }
     return b;
 }
@@ -335,9 +363,13 @@ static bool map_combo(bool *pressed) {
 
 static void poll_input(void) {
     bool sprint = false, map = false;
-    uint16_t b = scripted_buttons(&sprint, &map);
+    bool s4_int = false, s4_rel = false, s4_fl = false;
+    bool s4_ww = false, s4_iw = false, s4_wn = false;
+    int s4_direct_wpn = 0;
+    uint16_t b = scripted_buttons(&sprint, &map, &s4_int, &s4_rel, &s4_fl, &s4_ww, &s4_iw, &s4_wn);
     uint8_t lx = 0x80, ly = 0x80, rx = 0x80, ry = 0x80;
     float mdx = 0, mdy = 0;
+    float wheel_dx = 0, wheel_dy = 0;
     for (int i = 0; i < opt.nmice; i++)
         if (g_frame >= opt.mice[i].frame && g_frame < opt.mice[i].frame + opt.mice[i].len)
             mdx += (float)opt.mice[i].dx, mdy += (float)opt.mice[i].dy;
@@ -393,7 +425,7 @@ static void poll_input(void) {
         if (in.ly != 0x80) ly = in.ly;
         if (in.rx != 0x80) rx = in.rx;
         if (in.ry != 0x80) ry = in.ry;
-        sprint |= g_sprint_enabled && in.sprint;
+        sprint |= (g_sprint_enabled || g_modern_controls) && in.sprint;
         g_turbo = in.fast_forward;
         static bool qs_held, ql_held;
         if (g_cfg.quick_save && in.quick_save && !qs_held)
@@ -409,13 +441,107 @@ static void poll_input(void) {
         map_held = map;
         if (g_mouse_captured && g_cfg.mouse_look)
             mdx += g_mouse_dx, mdy += g_mouse_dy;
+        wheel_dx = g_mouse_dx;
+        wheel_dy = g_mouse_dy;
         g_mouse_dx = g_mouse_dy = 0;
+        if (g_modern_controls) {
+            const bool *kb = SDL_GetKeyboardState(NULL);
+            sprint |= kb[SDL_SCANCODE_LSHIFT] || kb[SDL_SCANCODE_RSHIFT];
+            s4_int |= in.held[ACT_INTERACT] || kb[SDL_SCANCODE_E];
+            s4_rel |= in.held[ACT_RELOAD] || kb[SDL_SCANCODE_R];
+            s4_fl  |= in.held[ACT_FLASHLIGHT] || kb[SDL_SCANCODE_F];
+            s4_ww  |= kb[SDL_SCANCODE_Q] || (g_pad && input_pad_held(g_pad, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER));
+            s4_iw  |= kb[SDL_SCANCODE_TAB];
+            for (int k = 0; k < 8; k++)
+                if (kb[SDL_SCANCODE_1 + k]) s4_direct_wpn = k + 1;
+            bool s4_live = stage4_is_gameplay_live();
+            /* In live gameplay, prevent modern PC keys from simultaneously firing legacy PS1 bindings */
+            if (s4_live) {
+                if (kb[SDL_SCANCODE_E])   b &= (uint16_t)~PAD_CIRCLE;
+                if (kb[SDL_SCANCODE_R])   b &= (uint16_t)~PAD_L1;
+                if (kb[SDL_SCANCODE_Q])   b &= (uint16_t)~PAD_L2;
+                if (kb[SDL_SCANCODE_F])   b &= (uint16_t)~PAD_R2;
+                if (kb[SDL_SCANCODE_TAB]) b &= (uint16_t)~PAD_SELECT;
+                if (s4_ww || s4_iw) {
+                    /* Wheel open: LMB/E confirms selection/use without firing weapon */
+                    b &= (uint16_t)~(PAD_R1 | PAD_R2 | PAD_CIRCLE | PAD_CROSS);
+                    mdx = mdy = 0;
+                    if (g_pad) {
+                        int16_t rx16 = SDL_GetGamepadAxis(g_pad, SDL_GAMEPAD_AXIS_RIGHTX);
+                        int16_t ry16 = SDL_GetGamepadAxis(g_pad, SDL_GAMEPAD_AXIS_RIGHTY);
+                        if (abs(rx16) > 8000 || abs(ry16) > 8000) {
+                            wheel_dx = (float)rx16 / 1000.0f;
+                            wheel_dy = (float)ry16 / 1000.0f;
+                        }
+                    }
+                }
+            } else {
+                /* Detect FMV intro movies (24-bit MDEC), 2K splash screens, attract demos, or
+                 * 1-line PRESS START prompts so Space / Enter / LMB / Esc all skip immediately! */
+                DisplayInfo di;
+                gpu_display_info(&di);
+                bool in_demo = (mem_r32(rg(0x800A48C4u)) != 0u);
+                bool skip_screen = di.rgb24 || hd_screen_is_active() || in_demo ||
+                                   (g_hd_text_enabled && hd_text_is_skip_screen());
+                if (skip_screen) {
+                    if (kb[SDL_SCANCODE_RETURN] || kb[SDL_SCANCODE_KP_ENTER] ||
+                        kb[SDL_SCANCODE_SPACE] || kb[SDL_SCANCODE_ESCAPE] ||
+                        (g_mouse_buttons & SDL_BUTTON_LMASK) != 0u) {
+                        b |= (uint16_t)(PAD_START | PAD_CROSS);
+                    }
+                } else {
+                    /* Intuitive PC menu navigation: ENTER/Space = Accept, ESC = Back in submenus / Resume in Pause, WASD = arrows */
+                    if (kb[SDL_SCANCODE_RETURN] || kb[SDL_SCANCODE_KP_ENTER] || kb[SDL_SCANCODE_SPACE]) {
+                        /* Strip PAD_START so older config.ini files with `start.2 = Return` never exit Pause on Enter! */
+                        b &= (uint16_t)~PAD_START;
+                        b |= PAD_CROSS;
+                    }
+                    if (kb[SDL_SCANCODE_W]) b |= PAD_UP;
+                    if (kb[SDL_SCANCODE_S]) b |= PAD_DOWN;
+                    if (kb[SDL_SCANCODE_A]) b |= PAD_LEFT;
+                    if (kb[SDL_SCANCODE_D]) b |= PAD_RIGHT;
+                    if (kb[SDL_SCANCODE_ESCAPE]) {
+                        if (hd_text_menu_has_back()) {
+                            b &= (uint16_t)~PAD_START;
+                            b |= PAD_TRIANGLE;
+                        } else {
+                            b &= (uint16_t)~PAD_CROSS;
+                            b |= PAD_START;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if (g_modern_controls) {
+        int steps = g_s4_wheel_accum;
+        g_s4_wheel_accum = 0;
+        const bool *kb2 = opt.headless ? NULL : SDL_GetKeyboardState(NULL);
+        bool s4_confirm = !opt.headless && (((g_mouse_buttons & SDL_BUTTON_LMASK) != 0u) ||
+                                            (kb2 && kb2[SDL_SCANCODE_E]));
+        bool s4_use_quick = !opt.headless && (kb2 && kb2[SDL_SCANCODE_G]);
+        stage4_feed_input(s4_int, s4_rel, s4_fl, steps, s4_direct_wpn,
+                          s4_ww && g_wheels_enabled, s4_iw && g_wheels_enabled, wheel_dx, wheel_dy, s4_wn,
+                          s4_confirm, s4_use_quick);
+        /* DualShock motor feedback -> SDL3 gamepad rumble */
+        if (g_pad && g_rumble_pct > 0) {
+            static uint16_t last_lo = 0, last_hi = 0;
+            uint8_t sm = 0, lg = 0;
+            pad_get_motors(0, &sm, &lg);
+            uint16_t lo = (uint16_t)((uint32_t)lg * 257u * (uint32_t)g_rumble_pct / 100u);
+            uint16_t hi = sm ? (uint16_t)(0xFFFFu * (uint32_t)g_rumble_pct / 100u) : 0u;
+            if (lo != last_lo || hi != last_hi) {
+                SDL_RumbleGamepad(g_pad, lo, hi, 250);
+                last_lo = lo;
+                last_hi = hi;
+            }
+        }
     }
     if (g_mouse_look || g_scripted_mouse)
         mouse_look(mdx, mdy);
     pad_set_buttons(0, b);
     pad_set_analog(0, rx, ry, lx, ly);
-    g_sprint = g_sprint_enabled && sprint;
+    g_sprint = (g_sprint_enabled || g_modern_controls) && sprint;
 }
 
 /* ------------------------------------------------------------------ */
@@ -463,23 +589,25 @@ static void flush_audio(void) {
     }
 }
 
-void platform_audio_push(const int16_t *stereo, int frames) {
+void platform_audio_push(int16_t *src, int frames) {
     if (opt.trace_av)
         g_mixed_frames += (unsigned)frames;
+    /* The SPU hands off a private, disposable block of stereo frames. */
+    flashlight_sfx_mix(src, frames);
     if (g_wav) {
-        fwrite(stereo, 4, (size_t)frames, g_wav);
+        fwrite(src, 4, (size_t)frames, g_wav);
         g_wav_frames += (uint32_t)frames;
     }
     if (!g_audio || g_turbo)
         return;
     if (!g_legacy_60 || !g_legacy_active || frames >= 256) {
         flush_audio();
-        queue_audio(stereo, frames);
+        queue_audio(src, frames);
         return;
     }
     if (g_pending_frames + frames > 256)
         flush_audio();
-    memcpy(g_pending_audio + 2 * g_pending_frames, stereo, (size_t)frames * 4);
+    memcpy(g_pending_audio + 2 * g_pending_frames, src, (size_t)frames * 4);
     g_pending_frames += frames;
     if (g_pending_frames == 256)
         flush_audio();
@@ -654,12 +782,63 @@ static void apply_precision(const Settings *s) {
     g_pgxp_tolerance = s->pgxp_tolerance;
 }
 
+static void apply_legacy_features(const Settings *c, bool live) {
+    bool want_hd_text = c->hd_text && !opt.software;
+    static bool locale_ready;
+    bool want_controls = c->modern_controls;
+    bool want_hud = c->modern_hud && !opt.software;
+    bool want_lighting = c->modern_lighting && c->pgxp && !opt.software;
+    LocPlatform want_plat = (c->prompt_style == 1) ? LOC_PLAT_XBOX :
+                            (c->prompt_style == 2) ? LOC_PLAT_PS :
+                            (c->prompt_style == 3) ? LOC_PLAT_SWITCH : LOC_PLAT_PC;
+    const char *want_lang = c->loc_lang[0] ? c->loc_lang : "en";
+
+    bool need_locale = (want_hd_text || want_controls || want_hud);
+    bool locale_changed = !locale_ready || (!live) ||
+                          (strcmp(g_hd_text_lang, want_lang) != 0) ||
+                          (g_hd_text_plat != want_plat) ||
+                          (want_hd_text && !g_hd_text_enabled);
+
+    g_hd_text_enabled = want_hd_text;
+    snprintf(g_hd_text_lang, sizeof g_hd_text_lang, "%s", want_lang);
+    g_hd_text_plat = want_plat;
+    if (live && want_controls != g_modern_controls) {
+        flashlight_sfx_stop();
+        stage4_reset();
+    }
+    g_modern_controls = want_controls;
+    g_modern_hud = want_hud;
+    g_modern_lighting = want_lighting;
+    if (!want_hd_text && !want_hud)
+        hd_text_clear_all();
+
+    if (locale_changed)
+        locale_ready = need_locale && hd_text_init_locale(g_hd_text_lang, g_hd_text_plat);
+    if (!locale_ready) {
+        g_hd_text_enabled = g_modern_hud = false;
+        hd_text_clear_all();
+    }
+    g_wheels_enabled = locale_ready && !opt.software;
+    if (want_controls)
+        g_sprint_pct = (c->sprint_pct >= 140) ? c->sprint_pct : 185;
+    else
+        g_sprint_pct = c->sprint ? c->sprint_pct : 100;
+}
+
 static void apply_live(void) {
     Settings active = g_cfg;
     settings_gate_extras(&active);
     Settings *c = &active, *a = &g_applied;
     apply_precision(c);
     apply_extras(c);
+    if (c->hd_text != a->hd_text || strcmp(c->loc_lang, a->loc_lang) != 0 ||
+        c->prompt_style != a->prompt_style || c->modern_controls != a->modern_controls ||
+        c->modern_hud != a->modern_hud || c->pgxp != a->pgxp || c->modern_lighting != a->modern_lighting) {
+        apply_legacy_features(c, true);
+        LOGI("overlay", "Legacy features: hd_text=%d lang=%s prompts=%d controls=%d hud=%d lighting=%d",
+             (int)g_hd_text_enabled, g_hd_text_lang, (int)g_hd_text_plat,
+             (int)g_modern_controls, (int)g_modern_hud, (int)g_modern_lighting);
+    }
     if (c->pgxp != a->pgxp) {
         bool on = c->pgxp && !opt.software;
         if (on && !g_pgxp)
@@ -694,7 +873,8 @@ static void apply_live(void) {
         LOGI("overlay", "frame rate display %s", c->show_fps ? "on" : "off");
     }
     if (c->sprint != a->sprint || c->sprint_pct != a->sprint_pct) {
-        g_sprint_pct = c->sprint ? c->sprint_pct : 100;
+        g_sprint_pct = c->modern_controls ? ((c->sprint_pct >= 140) ? c->sprint_pct : 185)
+                                          : (c->sprint ? c->sprint_pct : 100);
         LOGI("overlay", "sprint speed %d%%", g_sprint_pct);
     }
     if (c->hd_textures != a->hd_textures) {
@@ -1281,9 +1461,15 @@ void platform_vblank(void) {
                 g_pad = NULL;
             }
             break;
-        case SDL_EVENT_MOUSE_WHEEL:
-            input_wheel(e.wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -e.wheel.y : e.wheel.y);
+        case SDL_EVENT_MOUSE_WHEEL: {
+            float dy = e.wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -e.wheel.y : e.wheel.y;
+            input_wheel(dy);
+            if (g_modern_controls) {
+                if (dy > 0.0f) g_s4_wheel_accum++;
+                else if (dy < 0.0f) g_s4_wheel_accum--;
+            }
             break;
+        }
         case SDL_EVENT_MOUSE_MOTION:
             if (g_mouse_captured) {
                 g_mouse_dx += e.motion.xrel;
@@ -1404,7 +1590,12 @@ static void parse_args(int argc, char **argv) {
                    "  --renderer sw   software renderer\n"
                    "  --sharp         nearest-neighbour scaling to the window\n"
                    "  --no-vsync      present immediately (may tear, lowest latency)\n"
-                   "  --profile vanilla|legacy    reset settings for this run before subsequent flags\n"
+                   "  --profile vanilla|legacy|modern  original, Stage 3 or current Legacy preset\n"
+                   "  --loc en|ru|de|es|fr|it    HD text with local presentation assets\n"
+                   "  --prompt-style pc|ps|xbox|switch  action icons\n"
+                   "  --modern-controls, --modern-hud, --modern-lighting (requires PGXP)\n"
+                   "  --no-modern-controls, --classic-hud, --no-hd-text, --no-modern-lighting\n"
+                   "  --trace-lighting, --force-flashlight, --no-flashlight-shadows  diagnostics\n"
                    "  --pgxp-cpu --pgxp-cull --pgxp-cache --pgxp-depth --no-pgxp-depth --pgxp-tolerance 0..16\n"
                    "  --msaa off|2|4|8 --downsample off|box|lanczos --true-color --dither\n"
                    "  --scaler and --fmv-scaler nearest|bilinear|bicubic|lanczos\n"
@@ -1540,7 +1731,13 @@ static void parse_args(int argc, char **argv) {
              * recompiled build (as interpreted release builds do) */
             g_interp_only = true;
         } else if (!strcmp(a, "--profile") && v) {
-            if (!strcmp(v, "legacy")) settings_preset(&g_cfg, PRESET_LEGACY);
+            if (!strcmp(v, "modern")) settings_preset(&g_cfg, PRESET_LEGACY);
+            else if (!strcmp(v, "legacy")) {
+                /* Keep archived Stage 3 validation commands reproducible. */
+                settings_preset(&g_cfg, PRESET_LEGACY);
+                g_cfg.hd_text = g_cfg.modern_controls = false;
+                g_cfg.modern_hud = g_cfg.modern_lighting = false;
+            }
             else if (!strcmp(v, "vanilla")) settings_preset(&g_cfg, PRESET_VANILLA);
             else { fprintf(stderr, "Expected vanilla or legacy\n"); exit(1); }
             i++;
@@ -1687,6 +1884,45 @@ static void parse_args(int argc, char **argv) {
             snprintf(g_cfg.language, sizeof g_cfg.language, "%s",
                      region_language_code(v) >= 0 ? v : "");
             i++;
+        } else if (!strcmp(a, "--hd-text")) {
+            g_cfg.hd_text = true;
+        } else if (!strcmp(a, "--no-hd-text")) {
+            g_cfg.hd_text = false;
+        } else if (!strcmp(a, "--loc") && v) {
+            g_cfg.hd_text = true;
+            snprintf(g_cfg.loc_lang, sizeof g_cfg.loc_lang, "%s", v);
+            i++;
+        } else if (!strcmp(a, "--prompt-style") && v) {
+            if (!strcmp(v, "xbox")) g_cfg.prompt_style = 1;
+            else if (!strcmp(v, "ps") || !strcmp(v, "dualsense")) g_cfg.prompt_style = 2;
+            else if (!strcmp(v, "switch")) g_cfg.prompt_style = 3;
+            else g_cfg.prompt_style = 0;
+            i++;
+        } else if (!strcmp(a, "--trace-loc")) {
+            g_hd_text_trace = true;
+        } else if (!strcmp(a, "--modern-lighting")) {
+            g_cfg.modern_lighting = true;
+        } else if (!strcmp(a, "--no-modern-lighting")) {
+            g_cfg.modern_lighting = false;
+        } else if (!strcmp(a, "--no-flashlight-shadows")) {
+            g_disable_lamp_shadows = true;
+        } else if (!strcmp(a, "--force-flashlight")) {
+            g_cfg.modern_lighting = true;
+            g_stage6_force_flashlight = true;
+        } else if (!strcmp(a, "--trace-lighting")) {
+            g_trace_lighting = true;
+        } else if (!strcmp(a, "--modern-controls")) {
+            g_cfg.modern_controls = true;
+            g_cfg.modern_hud = true;
+            if (g_cfg.sprint_pct <= 135) g_cfg.sprint_pct = 185;
+        } else if (!strcmp(a, "--no-modern-controls")) {
+            g_cfg.modern_controls = false;
+        } else if (!strcmp(a, "--modern-hud")) {
+            g_cfg.modern_hud = true;
+        } else if (!strcmp(a, "--classic-hud")) {
+            g_cfg.modern_hud = false;
+        } else if (!strcmp(a, "--trace-controls")) {
+            g_trace_controls = true;
         } else if (!strcmp(a, "--no-launcher") || !strcmp(a, "--play")) {
             opt.no_launcher = true;
         } else if (!strcmp(a, "--launcher-shot") && v) {
@@ -1766,10 +2002,17 @@ static void parse_args(int argc, char **argv) {
                 opt.presses[opt.npresses].frame = atol(f);
                 opt.presses[opt.npresses].sprint = !strcmp(bn, "sprint");
                 opt.presses[opt.npresses].map = !strcmp(bn, "map");
-                opt.presses[opt.npresses].button =
-                    opt.presses[opt.npresses].sprint || opt.presses[opt.npresses].map
-                        ? 0
-                        : button_by_name(bn);
+                opt.presses[opt.npresses].s4_interact = !strcmp(bn, "interact");
+                opt.presses[opt.npresses].s4_reload = !strcmp(bn, "reload");
+                opt.presses[opt.npresses].s4_flashlight = !strcmp(bn, "flashlight");
+                opt.presses[opt.npresses].s4_wpn_wheel = !strcmp(bn, "weapon_wheel");
+                opt.presses[opt.npresses].s4_itm_wheel = !strcmp(bn, "item_wheel");
+                opt.presses[opt.npresses].s4_wheel_next = !strcmp(bn, "wheel_next");
+                bool is_host_act = opt.presses[opt.npresses].sprint || opt.presses[opt.npresses].map ||
+                                   opt.presses[opt.npresses].s4_interact || opt.presses[opt.npresses].s4_reload ||
+                                   opt.presses[opt.npresses].s4_flashlight || opt.presses[opt.npresses].s4_wpn_wheel ||
+                                   opt.presses[opt.npresses].s4_itm_wheel || opt.presses[opt.npresses].s4_wheel_next;
+                opt.presses[opt.npresses].button = is_host_act ? 0 : button_by_name(bn);
                 opt.presses[opt.npresses].len = ln ? atol(ln) : 4;
                 opt.npresses++;
             }
@@ -1791,7 +2034,6 @@ static void apply_settings(const Settings *c) {
     opt.smooth = c->smooth;
     opt.show_fps = c->show_fps;
     opt.mouse_sens = c->mouse_sens;
-    g_sprint_pct = c->sprint ? c->sprint_pct : 100;
     g_infinite_flashlight = c->infinite_flashlight;
     camera_set_fov(c->fov);
     g_view_distance_pct = c->view_distance;
@@ -1799,6 +2041,8 @@ static void apply_settings(const Settings *c) {
     g_enemy_damage_pct = c->enemy_damage_pct;
     memcpy(g_enemy_damage_group_pct, c->enemy_damage_group_pct, sizeof g_enemy_damage_group_pct);
     apply_camera(c);
+    flashlight_sfx_init();
+    apply_legacy_features(c, false);
     overrides_refresh();
     g_eu_language = region_language_code(c->language);
     if (!opt.exe && c->skip_intro)

@@ -58,11 +58,11 @@ static SDL_GPUDevice *try_device(SDL_GPUShaderFormat fmt, const char *name) {
                            (fmt & SDL_GPU_SHADERFORMAT_SPIRV) != 0);
     SDL_SetBooleanProperty(p, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_DXBC_BOOLEAN,
                            (fmt & SDL_GPU_SHADERFORMAT_DXBC) != 0);
-    /* The renderer and the launcher use no storage resources, so Direct3D
-     * 12 devices with only Resource Binding Tier 1 are fine (SDL requires
-     * Tier 2 by default). Virtual GPUs, e.g. in Parallels, report Tier 1. */
-    SDL_SetBooleanProperty(p, SDL_PROP_GPU_DEVICE_CREATE_D3D12_ALLOW_FEWER_RESOURCE_SLOTS_BOOLEAN,
-                           true);
+    /* Keep D3D12 Tier 1 compatibility when modern lighting SSBO is off. */
+    extern bool g_modern_lighting;
+    if (!g_modern_lighting)
+        SDL_SetBooleanProperty(p, SDL_PROP_GPU_DEVICE_CREATE_D3D12_ALLOW_FEWER_RESOURCE_SLOTS_BOOLEAN,
+                               true);
     SDL_GPUDevice *d = NULL;
     if (!SDL_GPUSupportsProperties(p))
         LOGW("render", "%s: not supported on this system", name);
@@ -98,10 +98,17 @@ SDL_GPUDevice *render_create_device(void) {
 
 SDL_GPUShader *render_create_shader(SDL_GPUDevice *dev, const ShaderBlob *b,
                                     SDL_GPUShaderStage stage, int samplers, int uniforms) {
+    return render_create_shader_ex(dev, b, stage, samplers, 0, uniforms);
+}
+
+SDL_GPUShader *render_create_shader_ex(SDL_GPUDevice *dev, const ShaderBlob *b,
+                                       SDL_GPUShaderStage stage, int samplers,
+                                       int storage_buffers, int uniforms) {
     SDL_GPUShaderFormat fmts = SDL_GetGPUShaderFormats(dev);
     SDL_GPUShaderCreateInfo ci = {
         .stage = stage,
         .num_samplers = (Uint32)samplers,
+        .num_storage_buffers = (Uint32)storage_buffers,
         .num_uniform_buffers = (Uint32)uniforms,
     };
     void *compiled = NULL;

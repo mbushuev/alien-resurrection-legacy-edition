@@ -26,13 +26,21 @@ or WASD and arrows, Space to accept and Backspace to cancel.
 Settings opens with a play profile selector. Vanilla is the default.
 Legacy preview enables 2x rendering, precision geometry, true colour,
 bilinear texture filtering, Lanczos video and a 60 FPS target during
-USA gameplay. Both presets keep original balance. Settings > Gameplay
+USA gameplay. The Legacy preset also enables modern controls, HUD,
+text and lighting. Both presets keep original damage and inventory
+rules unless you select optional balance changes. Settings > Gameplay
 lets you turn off Legacy 60 FPS or try optional Legacy balance. Changes
 to collected items and completed waves persist in saves.
 F2 opens individual options in game. Restart for options marked "applies on next start".
 Extras contains upstream experiments that may affect balance and
 stability. The original contains flashing lights. The optional Extras
 limiter affects some level lights. Movies and demos are unaffected.
+
+In modern controls, use E to interact, R to reload and F to toggle
+the flashlight once collected. Hold Q for weapons or Tab for items.
+Releasing Tab selects an item. Use G to apply it. The HD HUD, wheels
+and translated text use optional localization and ui_design folders.
+Modern lighting requires the hardware renderer and PGXP.
 
 Keep SDL3.dll next to the executable. If needed, try another graphics API.
 

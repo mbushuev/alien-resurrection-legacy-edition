@@ -12,6 +12,7 @@ these tools; run this script after editing a shader:
   python3 tools/compile_shaders.py
 """
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -19,7 +20,21 @@ import tempfile
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC = os.path.join(ROOT, 'src', 'render', 'shaders')
 OUT = os.path.join(ROOT, 'src', 'render', 'shaders_gen.h')
-SHADERS = ['draw.vert', 'draw.frag', 'blit.vert', 'blit.frag', 'disp.vert', 'disp.frag', 'hd.frag']
+SHADERS = ['draw.vert', 'draw.frag', 'blit.vert', 'blit.frag', 'disp.vert', 'disp.frag', 'hd.frag',
+           'flashlight_shadow.vert', 'flashlight_shadow.frag',
+           'lighting_perpixel.vert', 'lighting_perpixel.frag']
+
+
+def metal_samplers(source, msl):
+    # SPIRV-Cross can number samplers by first use instead of their binding.
+    # SDL binds VRAM, decoded color and light depth in GLSL order on every API.
+    for slot, name in re.findall(r'binding\s*=\s*(\d+)\)\s+uniform sampler2D (\w+);', source):
+        for kind, var in (('texture', name), ('sampler', name + 'Smplr')):
+            pattern = rf'\b{var} \[\[{kind}\(\d+\)\]\]'
+            msl, count = re.subn(pattern, f'{var} [[{kind}({slot})]]', msl)
+            if count != 1:
+                sys.exit(f'Unexpected Metal binding for {var}')
+    return msl
 
 
 def run(*cmd):
@@ -56,6 +71,8 @@ def main():
             run('glslangValidator', '-V', '--target-env', 'vulkan1.0', '-I' + SRC, '-o', spv, src)
             hlsl = run('spirv-cross', spv, '--hlsl', '--shader-model', '51')
             msl = run('spirv-cross', spv, '--msl', '--msl-version', '20100')
+            with open(src, encoding='utf-8') as glsl:
+                msl = metal_samplers(glsl.read(), msl)
             data = open(spv, 'rb').read()
             ident = 'k_' + name.replace('.', '_')
             out += ['static const unsigned char %s_spirv[] = {' % ident, c_bytes(data), '};',

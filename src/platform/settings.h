@@ -68,6 +68,13 @@ typedef struct Settings {
     char gpu_driver[16];     /* Windows: "auto", "vulkan" or "direct3d12" */
     /* gameplay */
     bool legacy_60, legacy_balance;
+    /* Legacy Edition features (live-toggleable in F2 overlay & saved to config.ini) */
+    bool hd_text;            /* HD UTF-8 typography, localization & 2K 16:9 screens */
+    char loc_lang[8];        /* "en", "ru", "de", "fr", "es", "it" */
+    int prompt_style;        /* 0=pc, 1=xbox, 2=ps, 3=switch */
+    bool modern_controls;    /* split E/R/F, radial wheels, stamina sprint, mouse wheel */
+    bool modern_hud;         /* compact HD USM Auriga HUD (off = original PS1 HUD) */
+    bool modern_lighting;    /* per-pixel lighting + 2048x2048 flashlight shadow map */
     bool extras;
     bool extra_ammo;         /* upstream pickup amounts */
     bool limit_flashes;      /* upstream accessibility option */

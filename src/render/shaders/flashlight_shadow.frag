@@ -1,0 +1,26 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+layout(location = 0) in vec2 v_uv;
+layout(location = 1) flat in uvec4 v_info;
+layout(set = 2, binding = 0) uniform sampler2D source_tex;
+layout(std140, set = 3, binding = 0) uniform ShadowFragUni { float scale; } u;
+
+#include "common.glsl"
+#include "world_texel.glsl"
+
+void main() {
+    uint flags = v_info.x >> 16;
+    if ((flags & 1u) == 0u) return;
+    bool semi = (flags & 4u) != 0u;
+    if ((flags & 128u) != 0u) {
+        vec4 bounds = vec4((v_info.wwww >> uvec4(0u, 8u, 16u, 24u)) & 255u);
+        vec2 uv = (v_uv - bounds.xy) / (bounds.zw - bounds.xy + 1.0);
+        ivec2 sz = textureSize(source_tex, 0);
+        ivec2 texel = clamp(ivec2(floor(uv * vec2(sz))), ivec2(0), sz - 1);
+        float code = texelFetch(source_tex, texel, 0).a;
+        if (code < 0.25 || (semi && code > 0.75)) discard;
+    } else {
+        uint texel = world_texel(source_tex, v_uv, v_info, u.scale);
+        if (texel == 0u || (semi && (texel & 0x8000u) != 0u)) discard;
+    }
+}
