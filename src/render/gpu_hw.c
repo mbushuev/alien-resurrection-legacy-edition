@@ -2687,10 +2687,16 @@ bool render_reconfigure(int scale, const VideoOptions *v) {
     }
     H.cfg.video = *v;
     H.cfg.scale = scale;
-    texcache_shutdown();
-    if (H.texture_sampler && H.texture_sampler != H.nearest && H.texture_sampler != H.image_sampler)
-        SDL_ReleaseGPUSampler(H.dev, H.texture_sampler);
-    init_texture_cache();
+    /* MMPX surfaces and their relief maps are independent of the render
+     * target. VRAM reload invalidates tile stamps, so stale entries are
+     * still checked against the new content before reuse. */
+    if (cache) {
+        texcache_shutdown();
+        H.previous = (CacheStats){0};
+        if (H.texture_sampler && H.texture_sampler != H.nearest && H.texture_sampler != H.image_sampler)
+            SDL_ReleaseGPUSampler(H.dev, H.texture_sampler);
+        init_texture_cache();
+    }
     LOGI("render", "live %dx MSAA %dx filter %d mip %d AF %d in %.2f ms",
          H.S, 1 << H.samples, v->texture_filter, v->mipmaps, v->anisotropy,
          (SDL_GetTicksNS() - begin) * 1e-6);

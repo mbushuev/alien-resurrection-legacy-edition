@@ -17,7 +17,9 @@ static struct Clip { int id; Uint32 start, count; } clips[] = {
 static int current = -1;
 static bool ready;
 
-enum { RING = 4, SAMPLES = 48000 / 60 };
+enum { RING = 4, AUDIO_RATE = 48000, SAMPLES = AUDIO_RATE / 60,
+       MAX_QUEUE_BYTES = AUDIO_RATE * 2 * sizeof(Sint16) / 5,
+       START_TIMEOUT_MS = 3000 };
 typedef struct {
     Uint8 *pixels;
     Sint16 pcm[SAMPLES*2];
@@ -36,7 +38,7 @@ static struct {
     SDL_AudioStream *audio;
     Frame ring[RING];
     int w,h;
-    unsigned frames, fields;
+    unsigned frames, fields, skipped_audio;
     Uint64 start_ms;
     bool active;
 } player;
@@ -59,15 +61,15 @@ bool movie_wide(void) {
 bool movie_inset(void) { return current == 20; }
 bool movie_external(void) { return player.active; }
 
-static bool read_bytes(SDL_IOStream *s, void *dst, size_t count) {
+static size_t read_up_to(SDL_IOStream *s, void *dst, size_t count) {
     Uint8 *p = dst;
     while (count && !SDL_GetAtomicInt(&player.quit)) {
 #ifdef _WIN32
         if (!s) {
             DWORD avail, got;
-            if (!PeekNamedPipe(player.video_pipe,NULL,0,NULL,&avail,NULL)) return false;
+            if (!PeekNamedPipe(player.video_pipe,NULL,0,NULL,&avail,NULL)) break;
             if (!avail) { SDL_Delay(1); continue; }
-            if (!ReadFile(player.video_pipe,p,SDL_min(avail,count),&got,NULL) || !got) return false;
+            if (!ReadFile(player.video_pipe,p,SDL_min(avail,count),&got,NULL) || !got) break;
             p += got;
             count -= got;
             continue;
@@ -75,13 +77,27 @@ static bool read_bytes(SDL_IOStream *s, void *dst, size_t count) {
 #endif
         size_t n = SDL_ReadIO(s,p,count);
         if (!n) {
-            if (SDL_GetIOStatus(s) != SDL_IO_STATUS_NOT_READY) return false;
+            if (SDL_GetIOStatus(s) != SDL_IO_STATUS_NOT_READY) break;
             SDL_Delay(0);
         }
         p += n;
         count -= n;
     }
-    return count == 0;
+    return (size_t)(p - (Uint8 *)dst);
+}
+
+static bool read_bytes(SDL_IOStream *s, void *dst, size_t count) {
+    return read_up_to(s,dst,count) == count;
+}
+
+/* The video pipe owns the timeline. Keep complete stereo samples in a
+ * short final packet, then replace the rest with silence on every reuse. */
+static bool read_audio(SDL_IOStream *stream, Frame *f) {
+    size_t n = stream ? read_up_to(stream,f->pcm,sizeof f->pcm) : 0;
+    if (n == sizeof f->pcm) return true;
+    n -= n % (2 * sizeof(Sint16));
+    SDL_memset((Uint8 *)f->pcm+n,0,sizeof f->pcm-n);
+    return false;
 }
 
 static bool line(SDL_IOStream *s, char *buf, int cap) {
@@ -106,9 +122,9 @@ static int SDLCALL decode(void *unused) {
     char header[512];
     int w,h;
     Uint8 *yuv = NULL;
-    if (!a || !line(v,header,sizeof header) ||
+    if (!line(v,header,sizeof header) ||
         sscanf(header,"YUV4MPEG2 W%d H%d",&w,&h) != 2 || w < 2 || h < 2 ||
-        (w|h)&1 || w > 2560 || h > 1440) goto done;
+        (w|h)&1 || w > 3840 || h > 2160) goto done;
     player.w = w;
     player.h = h;
     yuv = SDL_malloc(w*h*3/2);
@@ -118,9 +134,15 @@ static int SDLCALL decode(void *unused) {
         Frame *f = &player.ring[i%RING];
         if (!f->pixels) f->pixels = SDL_malloc(w*h*4);
         if (!f->pixels || !line(v,header,sizeof header) || strncmp(header,"FRAME",5) ||
-            !read_bytes(v,yuv,w*h*3/2) || !read_bytes(a,f->pcm,sizeof f->pcm) ||
+            !read_bytes(v,yuv,w*h*3/2) ||
             !SDL_ConvertPixels(w,h,SDL_PIXELFORMAT_IYUV,yuv,w,SDL_PIXELFORMAT_RGBA32,f->pixels,w*4))
             break;
+        if (!read_audio(a,f) && a) {
+            if (!SDL_GetAtomicInt(&player.quit))
+                LOGI("movie","Audio ended at packet %u, padding with silence",i);
+            a = NULL;
+        }
+        if (SDL_GetAtomicInt(&player.quit)) break;
         SDL_SignalSemaphore(player.data);
     }
 done:
@@ -155,6 +177,8 @@ static void close_clip(void) {
     if (player.active) {
         LOGI("movie","%d external frames %u, %llu ms",current,player.frames,
              (unsigned long long)(SDL_GetTicks()-player.start_ms));
+        if (player.skipped_audio)
+            LOGI("movie","%d skipped %u audio packets at queue limit",current,player.skipped_audio);
         if (player.audio) {
             SDL_AudioSpec spec = {SDL_AUDIO_S16,2,44100};
             SDL_ClearAudioStream(player.audio);
@@ -245,7 +269,7 @@ static bool open_clip(SDL_GPUDevice *dev, SDL_AudioStream *audio, const char *pa
     player.data = SDL_CreateSemaphore(0);
     if (!player.space || !player.data ||
         !(player.video = spawn(exe,path,false)) || !(player.sound = spawn(exe,path,true)) ||
-        !(player.reader = SDL_CreateThread(decode,"FMV",NULL)) || !next_frame(1200)) return false;
+        !(player.reader = SDL_CreateThread(decode,"FMV",NULL)) || !next_frame(START_TIMEOUT_MS)) return false;
     SDL_GPUTextureCreateInfo tex = {.type=SDL_GPU_TEXTURETYPE_2D,
         .format=SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, .usage=SDL_GPU_TEXTUREUSAGE_SAMPLER,
         .width=player.w, .height=player.h, .layer_count_or_depth=1, .num_levels=1};
@@ -255,7 +279,7 @@ static bool open_clip(SDL_GPUDevice *dev, SDL_AudioStream *audio, const char *pa
     player.upload = SDL_CreateGPUTransferBuffer(dev,&buf);
     if (!player.texture || !player.upload) return false;
     if (audio) {
-        SDL_AudioSpec spec = {SDL_AUDIO_S16LE,2,48000};
+        SDL_AudioSpec spec = {SDL_AUDIO_S16LE,2,AUDIO_RATE};
         SDL_ClearAudioStream(audio);
         if (!SDL_SetAudioStreamFormat(audio,&spec,NULL)) return false;
     }
@@ -280,8 +304,16 @@ static bool submit(void) {
     SDL_UploadToGPUTexture(pass,&src,&dst,true);
     SDL_EndGPUCopyPass(pass);
     if (!SDL_SubmitGPUCommandBuffer(cmd)) return false;
-    if (player.audio && (SDL_GetAudioStreamQueued(player.audio)>48000*4/5 ||
-        !SDL_PutAudioStreamData(player.audio,f->pcm,sizeof f->pcm))) return false;
+    if (player.audio) {
+        int queued = SDL_GetAudioStreamQueued(player.audio);
+        if (queued < 0) return false;
+        /* A temporary device backlog must not tear down the video. Drop
+         * only this packet and keep consuming the paired frames in order. */
+        if (queued > MAX_QUEUE_BYTES - (int)sizeof f->pcm)
+            player.skipped_audio++;
+        else if (!SDL_PutAudioStreamData(player.audio,f->pcm,sizeof f->pcm))
+            return false;
+    }
     SDL_SignalSemaphore(player.space);
     player.frames++;
     return true;

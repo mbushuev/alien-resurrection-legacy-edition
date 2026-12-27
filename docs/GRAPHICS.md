@@ -23,7 +23,10 @@ texture filter, nearest texture cache, mipmaps and anisotropy apply together
 when you close F2. The renderer waits for pending GPU work, preserves both
 display pages and reloads the 16-bit VRAM image. The first use of a new
 sample count may pause the game to compile graphics pipelines. Each sample
-count is cached until exit. Graphics API and Skip intro movies apply at the next launch.
+count is cached until exit. Changing only resolution or MSAA keeps decoded
+textures and relief maps. The renderer rechecks VRAM contents on reuse.
+Changing the texture filter, cache, mipmaps or anisotropy rebuilds the cache.
+Graphics API and Skip intro movies apply at the next launch.
 
 ## Choosing a configuration
 

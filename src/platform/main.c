@@ -196,10 +196,11 @@ void platform_state_loaded(void) {
 
 /* --overlay-keys: scripted input for testing the overlay. Tokens are SDL
  * key names, "pad:BUTTON[+BUTTON][:TICKS]" (a virtual controller),
- * "WAITn" and "SHOT" (window image with overlay, see --overlay-shot). One
+ * "WAITn" and "SHOT" (window image with overlay, see --overlay-shot).
+ * AUDIO, VIDEO, SCALE and MSAA apply only in isolated window tests. One
  * token is processed every few ticks: a tick is a vblank while the game
  * runs and a frame while the overlay is open. */
-enum { TOK_KEY, TOK_PAD, TOK_WAIT, TOK_SHOT, TOK_VIDEO, TOK_AUDIO };
+enum { TOK_KEY, TOK_PAD, TOK_WAIT, TOK_SHOT, TOK_VIDEO, TOK_AUDIO, TOK_SCALE, TOK_MSAA };
 static struct {
     long start;
     struct { int kind, code, arg; } tok[128];
@@ -1019,6 +1020,10 @@ static void script_parse(const char *v) {
             t->arg = tok[4] ? atoi(tok + 4) : 1;
         } else if (!strcmp(tok, "AUDIO")) {
             t->kind = TOK_AUDIO;
+        } else if (!strcmp(tok, "SCALE")) {
+            t->kind = TOK_SCALE;
+        } else if (!strcmp(tok, "MSAA")) {
+            t->kind = TOK_MSAA;
         } else if (!strcmp(tok, "VIDEO")) {
             t->kind = TOK_VIDEO;
         } else if (!strcmp(tok, "SHOT")) {
@@ -1134,6 +1139,14 @@ static void script_tick(void) {
         break;
     case TOK_AUDIO:
         if (opt.window_test) g_cfg.audio_mode = (g_cfg.audio_mode+1)%3;
+        next = true;
+        break;
+    case TOK_SCALE:
+        if (opt.window_test) g_cfg.internal_scale = g_cfg.internal_scale == 3 ? 2 : 3;
+        next = true;
+        break;
+    case TOK_MSAA:
+        if (opt.window_test) g_cfg.video.msaa = g_cfg.video.msaa == 4 ? 0 : 4;
         next = true;
         break;
     case TOK_VIDEO:
