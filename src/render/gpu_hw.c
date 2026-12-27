@@ -1781,6 +1781,16 @@ static void init_cache_rgba(void) {
     }
 }
 
+/* D3D12 generates mips with a sampled blit for each destination
+ * level. Include those hidden draws in the same descriptor budget as
+ * shadow and colour passes. In particular, restoring a save can upload
+ * both colour and relief pyramids before the first six-sampler draw. */
+static void generate_mips(SDL_GPUTexture *texture, Uint32 levels) {
+    if (levels < 2) return;
+    if (H.d3d12) H.sampler_count += levels - 1;
+    SDL_GenerateMipmapsForGPUTexture(H.cmd, texture);
+}
+
 static SDL_GPUTexture *upload_tile(const uint16_t *src, int w, int h, bool relief) {
     Uint32 levels = 1;
     if (relief || H.cfg.video.mipmaps || H.cfg.video.anisotropy)
@@ -1809,7 +1819,7 @@ static SDL_GPUTexture *upload_tile(const uint16_t *src, int w, int h, bool relie
     SDL_GPUTextureRegion r = {.texture = texture, .w = (Uint32)w, .h = (Uint32)h, .d = 1};
     SDL_UploadToGPUTexture(cp, &source, &r, false);
     SDL_EndGPUCopyPass(cp);
-    if (levels > 1) SDL_GenerateMipmapsForGPUTexture(H.cmd, texture);
+    generate_mips(texture, levels);
     return texture;
 }
 
@@ -1860,7 +1870,7 @@ int render_add_image(const void *rgba, int w, int h, int pitch) {
     SDL_GPUTextureRegion r = {.texture = t, .w = (Uint32)w, .h = (Uint32)h, .d = 1};
     SDL_UploadToGPUTexture(cp, &src, &r, false);
     SDL_EndGPUCopyPass(cp);
-    SDL_GenerateMipmapsForGPUTexture(H.cmd, t);
+    generate_mips(t, levels);
     SDL_ReleaseGPUTransferBuffer(H.dev, tb);
     H.images[H.nimages] = t;
     return H.nimages++;

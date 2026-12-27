@@ -9,9 +9,10 @@ import subprocess
 
 def launch(args, options):
     args.out.mkdir()
+    driver = getattr(args, "driver", None) or "vulkan"
     mode = "--window-test" if args.window else "--headless"
     cmd = [args.exe, "--disc", args.cue, mode, "--save-dir", ".", "--profile", "legacy",
-           "--skip-intro", "--trace-perf", "--aspect", "16:9", "--renderer", "hw", "--gpu-driver", "vulkan",
+           "--skip-intro", "--trace-perf", "--aspect", "16:9", "--renderer", "hw", "--gpu-driver", driver,
            "--scale", "5", "--msaa", "4", "--texture-cache", "--texture-filter", "mmpx4",
            "--mipmaps", "--anisotropy", "16", "--scaler", "lanczos", "--fmv-scaler", "lanczos",
            "--hd-textures", "--pgxp-cpu", "--pgxp-cull", "--true-color", "--textures", args.textures]

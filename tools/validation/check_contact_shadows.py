@@ -23,7 +23,9 @@ def capture(args, name, offsets, options):
             "--frames", str(start + max(offsets) + 9)]
     for k in offsets:
         cmds.extend(["--shot", f"{start+k}:{k}.png"])
-    launch(case, cmds + options)
+    lines = launch(case, cmds + options)
+    if not any("GPU device: " + args.driver in line for line in lines):
+        raise ValueError(f"GPU driver mismatch, expected {args.driver}")
 
 
 def gray(base, name, k):
@@ -139,6 +141,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for key in ("exe", "cue", "textures", "out", "state"):
         parser.add_argument(key, type=Path)
+    parser.add_argument("--driver", choices=("vulkan", "direct3d12"), default="vulkan",
+                        help="Require a specific GPU backend in the capture log")
     parser.add_argument("--baseline", action="store_true", help="Report old renderers without thresholds")
     parser.add_argument("--distance-probe", action="store_true", help="Requires the test-only projection patch")
     args = parser.parse_args()
