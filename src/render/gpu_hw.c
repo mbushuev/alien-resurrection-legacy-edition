@@ -659,7 +659,9 @@ static void emit(const HwVertex *v, int n, uint32_t flags, uint16_t tpage,
             H.verts[first + (uint32_t)i].info[0] |= 1u << 23 |
                 (H.cfg.video.texture_filter == TEX_JINC ? 1u << 24 : 0u);
     }
-    if (depth && (flags & PRIM_SEMI) && g_pgxp_world && !g_pgxp_depth) {
+    /* Full depth extends world depth to more primitives. It still
+     * needs the same tie-breaks for blood, markings and trim. */
+    if (depth && (flags & PRIM_SEMI) && (flags & PRIM_WORLD) && g_pgxp_world) {
         /* Decals can lie on a subdivided wall or floor. Give them a
          * small reverse-Z bias without changing screen coordinates or
          * the ratios of the perspective weights. Blended texels test
@@ -942,7 +944,7 @@ static void hw_triangle(const GpuState *s, const GVtx v[3], uint32_t flags,
         if (all_precise)
             hv[i].w = persp_w(v[i].fz);
     }
-    if (surface && all_tracked && !g_pgxp_depth && !(flags & PRIM_SEMI)) {
+    if (surface && all_tracked && !(flags & PRIM_SEMI)) {
         if (v[0].grid && v[1].grid && v[2].grid)
             grid_order(hv, tpage, clut);
         /* The two mirrored 8x32 ladder strips overlap at their ends.
@@ -1293,8 +1295,22 @@ static void hw_image_quad(const GpuState *s, int image, const float xy[8], const
     mark_dirty(s->area_x1, s->area_y1, s->area_x2, s->area_y2);
 }
 
-/* Colour is premultiplied by the coverage code. The unfiltered code
- * distinguishes transparent zero, opaque and the PS1 blend bit. */
+/* Each 4x input texel can be expanded sixteen times, including
+ * repeated palette colours. Precompute the exact premultiplied bytes
+ * once per cache initialisation, preserving STP and transparent zero. */
+static uint8_t cache_rgba[65536][4];
+
+static void init_cache_rgba(void) {
+    for (unsigned p = 0; p < 65536; p++) {
+        uint8_t *o = cache_rgba[p];
+        rgba_from16((uint16_t)p, o);
+        if (p && !(p & 0x8000)) {
+            o[3] = 128;
+            for (int c = 0; c < 3; c++) o[c] = (uint8_t)((o[c]+1)/2);
+        }
+    }
+}
+
 static SDL_GPUTexture *cache_upload(const uint16_t *src, int w, int h) {
     Uint32 levels = 1;
     if (H.cfg.video.mipmaps || H.cfg.video.anisotropy)
@@ -1308,14 +1324,10 @@ static SDL_GPUTexture *cache_upload(const uint16_t *src, int w, int h) {
     ensure_cmd();
     uint32_t at, pitch = (uint32_t)(w+63) & ~63u;
     uint8_t *dst = stage_map(H.tex_tb, &H.tex_off, TEX_TB_SIZE, pitch*(uint32_t)h*4, 512, &at, NULL);
-    for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
-        uint16_t p = *src++;
-        uint8_t *o = dst + ((uint32_t)y*pitch+(uint32_t)x)*4;
-        rgba_from16(p, o);
-        if (!(p & 0x8000) && p) {
-            o[3] = 128;
-            for (int c = 0; c < 3; c++) o[c] = (uint8_t)((o[c]+1)/2);
-        }
+    for (int y = 0; y < h; y++) {
+        uint8_t *row = dst + (uint32_t)y * pitch * 4;
+        for (int x = 0; x < w; x++)
+            memcpy(row + 4 * x, cache_rgba[*src++], 4);
     }
     SDL_UnmapGPUTransferBuffer(H.dev, H.tex_tb);
     SDL_GPUCopyPass *cp = SDL_BeginGPUCopyPass(H.cmd);
@@ -1757,6 +1769,7 @@ bool render_init(SDL_Window *win, const RenderConfig *cfg) {
             H.texture_sampler = H.image_sampler;
         }
         int scale = v->texture_filter == TEX_MMPX4 ? 4 : v->texture_filter == TEX_MMPX2 ? 2 : 1;
+        init_cache_rgba();
         texcache_init(scale, cache_upload, cache_release);
         LOGI("render", "Texture cache filter=%d MMPX=%dx mip=%d anisotropy=%d",
             v->texture_filter, scale, v->mipmaps || v->anisotropy, v->anisotropy);

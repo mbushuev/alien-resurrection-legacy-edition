@@ -15,6 +15,8 @@ def launch(args, options):
            "--scale", "5", "--msaa", "4", "--texture-cache", "--texture-filter", "mmpx4",
            "--mipmaps", "--anisotropy", "16", "--scaler", "lanczos", "--fmv-scaler", "lanczos",
            "--hd-textures", "--pgxp-cpu", "--pgxp-cull", "--true-color", "--textures", args.textures]
+    if getattr(args, "full_depth", False):
+        cmd.append("--pgxp-depth")
     path = args.out / "run.log"
     with path.open("xb") as log:
         subprocess.run(cmd + options, cwd=args.out, stdout=log, stderr=subprocess.STDOUT,
@@ -153,12 +155,39 @@ def sweep(args):
     return result
 
 
+def blood(args):
+    """Track red coverage in the USA 41536 save while yaw reverses twice."""
+    import cv2
+    import numpy as np
+    if not args.state:
+        raise ValueError("The blood view needs the private 41536 save")
+    opts = ["--load-state", f"800:{args.state}", "--frames", "41626", "--trace-pgxp",
+            "--mouse", "41551:18:4:0", "--mouse", "41569:34:-4:0", "--mouse", "41603:18:4:0"]
+    frames = range(41548, 41612)
+    for f in frames:
+        opts += ["--shot", f"{f}:{f}.png"]
+    launch(args, opts)
+    area = []
+    for f in frames:
+        im = cv2.imread(str(args.out / f"{f}.png"))
+        if im is None or im.shape[:2] != (1200, 2133):
+            raise ValueError(f"Missing or wrong size at {f}")
+        blue, green, red = cv2.split(im.astype(np.int16))
+        mask = (red > 30) & (red * 20 > green * 33) & (red * 5 > blue * 8)
+        area.append(int(mask.sum()))
+    result = dict(red_min=min(area), red_max=max(area), peak_change=int(max(abs(np.diff(area)))))
+    if min(area) < 145000 or max(area) > 170000 or result["peak_change"] > 8000:
+        raise ValueError(result)
+    return result
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for key in ("exe", "cue", "textures", "out"):
         parser.add_argument(key, type=Path)
-    parser.add_argument("route", choices=("arrow", "sweep", "1.1", "7.8", "7.9", "8.4"))
-    parser.add_argument("--state", type=Path, help="19799 for arrow, or 2170 from a matching section")
+    parser.add_argument("route", choices=("arrow", "sweep", "blood", "1.1", "7.8", "7.9", "8.4"))
+    parser.add_argument("--state", type=Path, help="19799 for ladder, 41536 for blood or 2170 from a matching section")
+    parser.add_argument("--full-depth", action="store_true", help="Enable full PGXP depth alongside world depth")
     parser.add_argument("--window", action="store_true",
                         help="Measure the actual Vulkan swapchain and silent SDL output stream")
     parser.add_argument("--save-lead", action="store_true", help="Save a private lead-in for repeated tests")
@@ -167,10 +196,12 @@ def main():
         value = getattr(args, key)
         if value:
             setattr(args, key, value.resolve(strict=True))
-    if args.window and args.route in ("arrow", "sweep"):
-        parser.error("Use headless capture for the ladder view")
+    if args.window and args.route in ("arrow", "sweep", "blood"):
+        parser.error("Use headless capture for visual checks")
     if args.route == "arrow":
         result = marking(args)
+    elif args.route == "blood":
+        result = blood(args)
     elif args.route == "sweep":
         result = sweep(args)
     else:

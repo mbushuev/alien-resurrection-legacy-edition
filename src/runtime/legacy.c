@@ -113,6 +113,43 @@ static uint32_t balance_result(const CPU *c, LegacySite site, uint32_t original)
     return site == SITE_SPAWN_LEFT && original == initial - limit + 1 ? 1 : original;
 }
 
+/* The pursuit loop uses max(|x|, |z|) + min(|x|, |z|)/2 at 0x36b54.
+ * Preserve sub-unit precision when entering the 64-unit attack zone. */
+static uint32_t face_range(uint32_t obj, uint32_t target) {
+    uint32_t x = mem_r32(target + 48) - mem_r32(obj + 48);
+    uint32_t z = mem_r32(target + 56) - mem_r32(obj + 56);
+    if ((int32_t)x < 0) x = 0u - x;
+    if ((int32_t)z < 0) z = 0u - z;
+    return x > z ? x + z / 2 : z + x / 2;
+}
+
+/* Use the other active warrior's state to distinguish a solo script
+ * from a crowded approach. A count by type also includes stationary
+ * scenery and actors still waiting on their script. No host state to
+ * rebuild on save/load. */
+typedef enum { PATH_PARTNER, RUN_PARTNER, GROUP_COMBAT, GROUP_CHASE } WarriorCheck;
+
+static bool warrior_group(uint32_t self, WarriorCheck check) {
+    unsigned active = 0;
+    bool chasing = false;
+    for (uint32_t obj = 0x10d1d0; obj < 0x10d1d0 + 96 * 388; obj += 388) {
+        if (obj == (self & 0x1fffffffu) || !mem_r8(obj + 384) || mem_r16(obj + 322) != 21)
+            continue;
+        uint32_t ai = mem_r32(obj + 100) & 0x1fffffffu;
+        if (ai < 0x10000 || ai > 0x1fff80) continue;
+        unsigned action = mem_r8(ai + 2);
+        if (check == PATH_PARTNER) {
+            if (action == 1 || action == 4) return true;
+            continue;
+        }
+        if (action == 4) chasing = true;
+        else if (action < 9 || action > 15) continue;
+        if (check == RUN_PARTNER) return true;
+        if (++active >= 2 && (check == GROUP_COMBAT || chasing)) return true;
+    }
+    return false;
+}
+
 uint32_t legacy_result(const CPU *c, LegacySite site, uint32_t original) {
     if (!g_legacy_active || !playing()) return original;
     /* The reload helper treats a combined total of zero like an
@@ -140,7 +177,14 @@ uint32_t legacy_result(const CPU *c, LegacySite site, uint32_t original) {
     if (!delta || delta > 8) return original;
     switch (site) {
     /* The consuming instructions test divisibility, not elapsed time. */
-    case SITE_ACID: case SITE_AI_DECAY: return crossed(now, delta, 8) ? 0 : 1;
+    case SITE_ACID:
+        /* Acid collision checks at 0x152d8 run every four updates.
+         * During group attacks those updates span three refreshes.
+         * Only scan the actors when the two cadences disagree. */
+        if (crossed(now, delta, 8) != crossed(now, delta, 12) && warrior_group(0, GROUP_COMBAT))
+            return crossed(now, delta, 12) ? 0 : 1;
+        return crossed(now, delta, 8) ? 0 : 1;
+    case SITE_AI_DECAY: return crossed(now, delta, 8) ? 0 : 1;
     case SITE_SLIDE_X: case SITE_SLIDE_Z: {
         /* A slide can leave the stopped axis a few Q12 units inside
          * a wall. At the end of the wall the next plane then blocks
@@ -195,17 +239,28 @@ uint32_t legacy_result(const CPU *c, LegacySite site, uint32_t original) {
     case SITE_FACE_SOUND:
         /* Countdown for the running sound. Each emission also makes
          * two random draws shared with the attack animation selector. */
-        if (delta == 1 && (now & 1) && (c->r[31] & 0x1fffffff) == 0x6e318 &&
-            original < 0xff && !legacy_hatched(c->r[16])) return original + 1;
+        if (delta == 1 && (c->r[31] & 0x1fffffff) == 0x6e318 &&
+            original < 0xff && !legacy_hatched(c->r[16])) {
+            /* Placed runners share the slower update cadence while
+             * two warriors are engaged and at least one is chasing.
+             * During simultaneous strikes the two-tick cadence resumes. */
+            unsigned period = warrior_group(0, GROUP_CHASE) ? 3 : 2;
+            if (!crossed(now, delta, period)) return original + 1;
+        }
         return original;
     case SITE_FACE_CONTACT: {
         uint32_t obj = c->r[21];
         if (!legacy_hatched(obj)) return crossed(now, delta, 16) ? 0 : 1;
-        /* An eight-update poll can miss the entire landing at 30 Hz.
-         * While rising, allow the extra hit only within the guest's
-         * close-attack radius (64 units). On descent the original
-         * head contact test already enforces the full reach. */
-        if ((int32_t)mem_r32(obj + 72) > 0 && mem_r32(c->r[19] + 24) >= (64u << 12))
+        /* The guest has already tested collision with the head. For a
+         * vertical leap use horizontal reach, not the changing 3D range
+         * at +24. Glancing contacts start half a poll later than direct
+         * grabs in the original. Keep one phase throughout the jump. */
+        uint32_t range = mem_r32(c->r[19] + 24);
+        if (!mem_r32(obj + 68) && !mem_r32(obj + 76)) {
+            range = face_range(obj, mem_r32(0xa49e8));
+            if (range > (32u << 12)) now += 4;
+        }
+        if ((int32_t)mem_r32(obj + 72) > 0 && range >= (64u << 12))
             return 1;
         return crossed(now, delta, 8) ? 0 : 1;
     }
@@ -217,11 +272,10 @@ uint32_t legacy_result(const CPU *c, LegacySite site, uint32_t original) {
             return now % 3 == 1 ? 3 : 0;
         return original;
     case SITE_WARRIOR_DODGE:
-        /* In close pursuit the range check leads to a 1/15 roll on the
+        /* The approach range check leads to a 1/15 roll on the
          * shared table. Poll at the same cadence as the close run below.
          * Out of range, no roll should ever be introduced. */
-        if (!original && delta == 1 && (mem_r32(c->r[17] + 44) & 0x10000) &&
-            !crossed(now, delta, 3))
+        if (!original && delta == 1 && !crossed(now, delta, 3))
             return 1;
         return original;
     case SITE_NAV_DIST: {
@@ -276,6 +330,11 @@ uint32_t legacy_result(const CPU *c, LegacySite site, uint32_t original) {
          * Scale only the signed copy. Keep turns, collision, stopping
          * distance and the attack decision on the game's normal path. */
         int reference = site == SITE_PURSUIT ? 3 : 2;
+        /* A second runner crosses the scripted path during combat.
+         * With the solo stride it reaches the end one pose too soon
+         * and skips the transition into pursuit. */
+        if (site != SITE_PURSUIT && mem_r16(c->r[18] + 322) == 21 &&
+            warrior_group(c->r[18], PATH_PARTNER)) reference = 4;
         if (site == SITE_PURSUIT) {
             uint16_t kind = mem_r16(c->r[17] + 0x142);
             /* After implantation the survivor needs a full stride on
@@ -286,20 +345,29 @@ uint32_t legacy_result(const CPU *c, LegacySite site, uint32_t original) {
             if (kind == 19 && delta == 1) {
                 uint32_t obj = c->r[17], player = mem_r32(0xa49e8);
                 if (mem_r32(player + 40) & 0x20000000u) {
-                    int32_t dx = (int32_t)(mem_r32(player + 48) - mem_r32(obj + 48)) / 4096;
-                    int32_t dz = (int32_t)(mem_r32(player + 56) - mem_r32(obj + 56)) / 4096;
-                    if ((int64_t)dx * dx + (int64_t)dz * dz <= 32 * 32 && legacy_hatched(obj))
-                        return (uint32_t)((int64_t)(int32_t)original * 7 / 8);
+                    /* Fade out the close stride over the next 16 units
+                     * rather than snapping to full speed mid-turn. */
+                    uint32_t d = face_range(obj, player) >> 4;
+                    if (d < 48 * 256 && legacy_hatched(obj)) {
+                        unsigned taper = d <= 32 * 256 ? 16 * 256 : 48 * 256 - d;
+                        int32_t stride = (int32_t)original;
+                        return (uint32_t)(stride - (int64_t)stride * taper / (8 * 16 * 256));
+                    }
                     return original;
                 }
             }
-            /* Keep one stride during the approach. In the close run
-             * with flag 0x10000 the original takes four substeps over
-             * three refreshes, including the last collision check. */
             if (kind == 21) {
                 uint32_t ai = mem_r32(c->r[17] + 100) & 0x1fffffffu;
-                if (ai < 0x10000 || ai > 0x1fffd0 || !(mem_r32(ai + 44) & 0x10000))
-                    return (uint32_t)((int64_t)(int32_t)original * delta / (delta + 1));
+                bool close = ai >= 0x10000 && ai <= 0x1fff80 && (mem_r32(ai + 44) & 0x10000);
+                /* Keep a single stride on approach. In a group, keep
+                 * the final collision substep in the lunge range
+                 * (0x72190) as well as during close pursuit. */
+                if (!close) {
+                    uint32_t range = ai >= 0x10000 && ai <= 0x1fff80 ? mem_r32(ai + 72) : 0;
+                    if (range <= (464u << 12) || range >= (560u << 12) ||
+                        !warrior_group(c->r[17], RUN_PARTNER))
+                        return (uint32_t)((int64_t)(int32_t)original * delta / (delta + 1));
+                }
             }
             if (kind == 15) {
                 /* Soldiers use the shorter three-tick stride when

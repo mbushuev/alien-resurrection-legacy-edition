@@ -104,6 +104,14 @@ def walk(args, route):
                       if a != prev and 9 <= a <= 15]
             require([a for _, a in starts[:3]] == [14, 14, 10]
                     and abs(starts[2][0]-1272) <= 10, name+" warrior sequence")
+            runner = {ticks[r[0]]: r for r in actors if r[1:3] == (6, 21) and r[0] in ticks}
+            for when, x, z in ((975, 2755, 3531), (1032, 2086, 3497), (1050, 1962, 3497)):
+                pos = runner.get(when)
+                require(pos and math.hypot(pos[4]/4096-x, pos[6]/4096-z) < 16,
+                        name+f" second warrior approach at {when}")
+            first = next(((ticks[r[0]], r[3]) for r in records(lines, "mind") if r[1:3] == (6, 21)
+                          and ticks.get(r[0], 0) >= 1000 and 9 <= r[3] <= 15), None)
+            require(first and first[1] == 15 and abs(first[0]-1085) <= 4, name+" second warrior opening")
             # DuckStation gave 32/168. At one decrement per refresh
             # the range check had almost expired (43/16).
             ai = next((r for r in records(lines, "mind") if r[1:3] == (7, 21)
@@ -121,8 +129,8 @@ def walk(args, route):
                       if r[0] in ticks and r[11] == 12]
             leaps = [t for i, (t, state) in enumerate(runner)
                      if state == 6 and (not i or runner[i-1][1] != 6)]
-            reference = (1435, 1615, 1815, 2015, 2215)
-            require(len(leaps) >= len(reference) and all(abs(t-ref) <= 4 for t, ref in
+            reference = (1435, 1615, 1815, 2015, 2215, 2415, 2596)
+            require(len(leaps) >= len(reference) and all(abs(t-ref) <= 3 for t, ref in
                     zip(leaps, reference)), name+" attack sequence")
             high = max((r[5] for r in actors if r[1:3] == (12, 19)
                         and 1430 <= ticks.get(r[0], 0) <= 1500), default=0)
@@ -139,12 +147,12 @@ def walk(args, route):
                 all(d == 36 and ticks[f]-ticks[hits[0][0]] == i*3
                     for i, (f, d) in enumerate(hits[:4])), name+" overheat cadence")
     if mode == "legacy" and (level, section) == (7, 9):
-        require(len(hits) >= 2 and all(d == 983 and abs(ticks[f]-ref) <= 8
-                for (f, d), ref in zip(hits, (1151, 1217))), name+" melee damage")
+        require(len(hits) >= 4 and all(d == 983 and abs(ticks[f]-ref) <= 7
+                for (f, d), ref in zip(hits, (1151, 1217, 1226, 1254))), name+" melee damage")
     if level == 8:
         if mode != "stock":
-            reference = (1494, 1624, 1683, 1876, 2076, 2276)
-            require(len(hits) >= len(reference) and all(abs(ticks.get(f, 0)-ref) <= 5
+            reference = (1494, 1624, 1683, 1876, 2076, 2276, 2476, 2604)
+            require(len(hits) >= len(reference) and all(abs(ticks.get(f, 0)-ref) <= 3
                     for (f, _), ref in zip(hits, reference)), name+" contact timing")
         require(hits and hits[0][1] == (410 if mode == "balance" else 491), name+" contact damage")
     return [name, distance, len(hits), *(hits[0] if hits else ("", "")), game[4209][9],

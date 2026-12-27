@@ -31,7 +31,7 @@ static struct {
 
 void texcache_init(int scale, CacheUpload upload, CacheRelease release) {
     memset(&cache, 0, sizeof cache);
-    cache.scale = scale;
+    cache.scale = scale == 4 || scale == 2 ? scale : 1;
     cache.upload = upload;
     cache.release = release;
     for (int i = 0; i < SLOTS; i++) {
@@ -259,8 +259,12 @@ SDL_GPUTexture *texcache_get(const uint16_t *vram, uint16_t page, uint16_t clut,
     }
     if (!match && saturated(area, prominent)) goto defer;
     if (!readable(x,y,words,h) || (colors && !readable(cx,cy,colors,1))) goto miss;
-    uint16_t *pixels = malloc((size_t)(w*h)*sizeof *pixels);
-    if (!pixels) goto miss;
+    /* One synchronous upload at a time. The UV rectangle has 8-bit
+     * endpoints, so a 256-square input fits even at the 4x limit.
+     * Reuse the first buffer for the last pass. In particular a room
+     * change need not allocate three fresh arrays per texture. */
+    static uint16_t decoded[1024 * 1024], doubled[512 * 512];
+    uint16_t *pixels = decoded;
     /* MMPX only copies existing texels. The shader takes its discard
      * and STP bits from level zero, even when colour uses filtered mips. */
     unsigned kinds = 0;
@@ -277,33 +281,23 @@ SDL_GPUTexture *texcache_get(const uint16_t *vram, uint16_t page, uint16_t clut,
         hash = (hash ^ p) * UINT64_C(1099511628211);
     }
     if (match && match->key.content_hash == hash) {
-        free(pixels);
         match->version = stamp;
         goto reuse;
     }
-    if (saturated(area, prominent)) {
-        free(pixels);
-        goto defer;
-    }
+    if (saturated(area, prominent)) goto defer;
     if (match) discard(match);
     unsigned bytes = area * 6; /* level zero plus mip chain */
-    if (!make_room(bytes)) {
-        free(pixels);
-        goto defer;
-    }
+    if (!make_room(bytes)) goto defer;
     cache.uploads++;
     cache.pixels += area;
     for (int scale = 1; scale < cache.scale; scale *= 2) {
-        uint16_t *up = malloc((size_t)(w*h*4)*sizeof *up);
-        if (!up) { free(pixels); goto miss; }
+        uint16_t *up = scale == 1 ? doubled : decoded;
         magnify(pixels,up,w,h);
-        free(pixels);
         pixels = up;
         w *= 2;
         h *= 2;
     }
     SDL_GPUTexture *texture = cache.upload(pixels,w,h);
-    free(pixels);
     if (!texture) goto miss;
     match = cache.available;
     cache.available = match->next;

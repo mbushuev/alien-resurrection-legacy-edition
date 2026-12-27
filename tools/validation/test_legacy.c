@@ -119,7 +119,10 @@ static void encounters(void) {
     assert(rolls==20 && heat==60);
     word(0x12002c,0);
     word(0xa49c4,61);
+    assert(result(SITE_WARRIOR_DODGE,0)==1);
+    word(0xa49c4,63);
     assert(result(SITE_WARRIOR_DODGE,0)==0);
+    word(0xa49c4,61);
     cpu.r[18]=0;
     assert(result(SITE_DAMAGE_FIRE,1)==1);
     cpu.r[8]=cpu.r[21]=cpu.r[17];
@@ -184,7 +187,9 @@ static void encounters(void) {
         word(0x1200b0,0x6e22c);
         word(0x120030,32u << 12);
         assert((int32_t)result(SITE_PURSUIT,-15120)*(int)(d+1)==(d==1?-26460:-20160*(int)d));
-        word(0x120030,33u << 12);
+        word(0x120030,40u << 12);
+        assert(result(SITE_PURSUIT,15120)*(d+1)==(d==1?28350u:20160*d));
+        word(0x120030,48u << 12);
         assert(result(SITE_PURSUIT,15120)*(d+1)==(d==1?30240u:20160*d));
         word(0x120030,0);
         word(0x1200b0,0);
@@ -192,6 +197,29 @@ static void encounters(void) {
     }
     cpu.r[17]=0;
     word(0xa86a4,1);
+    /* A vertical jump can reach the head before its 3D separation
+     * drops below 64. Still reject distant and moving approaches. */
+    cpu.r[21]=0x80120000;
+    cpu.r[19]=0x80120200;
+    word(0x100028,0x20000000);
+    word(0x1200b0,0x6e22c);
+    word(0x120030,56u << 12);
+    word(0x120048,1);
+    word(0x120218,72u << 12);
+    word(0xa49c4,12);
+    assert(result(SITE_FACE_CONTACT,7)==0);
+    word(0x120044,1);
+    assert(result(SITE_FACE_CONTACT,7)==1);
+    word(0x120044,0);
+    word(0x120038,16u << 12);
+    assert(result(SITE_FACE_CONTACT,7)==1);
+    word(0x120038,0);
+    word(0x120030,0);
+    word(0x120048,0);
+    word(0x1200b0,0);
+    word(0x100028,0);
+    word(0xa49c4,9);
+    cpu.r[21]=cpu.r[19]=0;
     cpu.r[29]=0x801ff000;
     for (unsigned axis=0; axis<=8; axis+=8) {
         LegacySite site=axis?SITE_SLIDE_Z:SITE_SLIDE_X;
@@ -330,6 +358,38 @@ int main(void) {
         }
     }
     word(0xa86a4,1);
+    /* Waiting and inactive warriors must not slow the scripted
+     * path. A second combatant changes both stride and acid cadence. */
+    unsigned first=0x10d1d0, other=first+388;
+    cpu.r[18]=cpu.r[17]=0x80000000u+first;
+    half(first+322,21);
+    half(other+322,21);
+    word(first+100,0x80130000);
+    word(other+100,0x80131000);
+    g_ram[0x130002]=4;
+    g_ram[0x131002]=18;
+    word(0x130048,500u << 12);
+    word(0xa49c4,8);
+    assert(result(SITE_PATH_XZ,160)==120);
+    assert(result(SITE_PURSUIT,160)==80);
+    assert(result(SITE_ACID,7)==0);
+    g_ram[0x131002]=4;
+    assert(result(SITE_PATH_XZ,160)==100);
+    assert(result(SITE_PURSUIT,160)==106);
+    word(0x130048,560u << 12);
+    assert(result(SITE_PURSUIT,160)==80);
+    cpu.r[31]=0x8006e318;
+    assert(result(SITE_FACE_SOUND,3)==4);
+    g_ram[0x130002]=g_ram[0x131002]=14;
+    assert(result(SITE_FACE_SOUND,3)==3);
+    cpu.r[31]=0;
+    assert(result(SITE_ACID,7)==1);
+    word(0xa49c4,12);
+    assert(result(SITE_ACID,7)==0);
+    g_ram[other+384]=0;
+    assert(result(SITE_PATH_XZ,160)==120);
+    assert(result(SITE_ACID,7)==1);
+    cpu.r[18]=cpu.r[17]=0;
     assert(result(SITE_PISTOL,255)==255);
     g_ram[0xa4612]=8;
     g_ram[0xa4613]=4;
