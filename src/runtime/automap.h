@@ -22,6 +22,10 @@ typedef struct AutomapView {
 
 /* the game drew its HUD this frame: the player is in play */
 void automap_game_frame(void);
+
+/* First static hull along -X,+X,-Y,+Y,-Z,+Z from the listener.
+ * Read-only query, independent of explored sections or the map overlay. */
+bool map_room_spans(const float origin[3], float spans[6]);
 /* false unless the player has been in play within the last half second */
 bool automap_view(AutomapView *view);
 

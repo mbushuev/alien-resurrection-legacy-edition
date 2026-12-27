@@ -1152,7 +1152,7 @@ void draw_settings(ImDrawList *dl) {
         int selected = vanilla ? 0 : c->audio_mode;
         ImGui::BeginDisabled(vanilla);
         if (choice("Audio mode", &selected, modes, 3,
-                   "Enhanced uses a floating-point mixer and room reverb. Use binaural audio with headphones. Vanilla keeps the PS1 mixer.")) {
+                   "Enhanced and 3D model reflections from the walls, floor and ceiling. For 3D use stereo headphones with other surround effects disabled. Vanilla keeps the PS1 mixer.")) {
             c->audio_mode = selected;
             mark(&c->audio_mode);
         }

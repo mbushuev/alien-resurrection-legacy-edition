@@ -9,10 +9,14 @@ Open **Settings → Audio** in the launcher or **F2 → Settings → Audio**. Th
 | Mode | Output |
 | --- | --- |
 | Classic PS1 | Original voice interpolation, fixed-point mix and PS1 effect return |
-| Enhanced | Catmull-Rom interpolation, floating-point 24-voice mix, stereo room effect and soft limiting |
+| Enhanced | Catmull-Rom interpolation, floating-point 24-voice mix, directional room reflections, a diffuse stereo tail and soft limiting |
 | 3D Binaural (HRTF) | Enhanced plus directional cues for headphones, based on the camera and current game emitters |
 
-The headphone renderer models the direction-dependent arrival time and spectrum at each ear. It uses a generic head and pinna model. The game controls distance, activity and effect sends. Channels without a verified world position keep their stereo mix. Effects are processed at the 44.1 kHz SPU clock. Game state, speech interrupts and voice lifetime remain on the PS1 path. Changing modes or loading a state clears host filter tails.
+Both Reborn modes sample the static collision geometry around the listener. Six early returns follow the distances to the walls, floor and ceiling. Their positions change as you turn. An eight-line network controls the later, diffuse decay. The game controls distance, activity and effect sends. The room receives the original stereo sends before the headphone filters. It does not simulate moving obstacles or diffraction.
+
+For 3D Binaural, select stereo headphones and disable additional virtual surround processing. The renderer interpolates ear filters and delays from 368 [MIT KEMAR measurements](https://sound.media.mit.edu/resources/KEMAR.html) by Bill Gardner and Keith Martin. Copyright 1994 MIT Media Laboratory. Elevation is clamped below −40°. Perceived height and front/back separation vary with the listener. Player-owned footsteps and channels without a verified world position keep their game stereo balance.
+
+Effects are processed at the 44.1 kHz SPU clock. Game state, speech interrupts and voice lifetime remain on the PS1 path. Changing modes or loading a state clears host filter tails.
 
 The configuration key is `audio_mode` under `[legacy]`. Values 0, 1 and 2 follow the table order. For diagnostic runs use `--profile reborn --audio-mode 2 --trace-spatial`.
 

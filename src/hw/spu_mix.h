@@ -5,91 +5,221 @@
 #include <stdint.h>
 #include <stdbool.h>
 
+/* Diffuse-field KEMAR measurements, minimum-phase filters with the
+ * residual interaural delays kept separately. See tools/prepare_hrtf.py. */
+enum { EAR_TAPS = 64 };
 typedef struct {
-    float history[64], shadow[2];
-    float side, elevation, rear, delay, level;
-    float target_side, target_elevation, target_rear, target_delay;
-    unsigned cursor;
-    uint32_t owner;
-} SpatialVoice;
+    int16_t azimuth, lag256, taps[2][EAR_TAPS];
+} EarResponse;
+#include "kemar.inc"
 
 typedef struct {
-    float taps[4][3163], damp[4];
-    int pos[4];
-} Room;
+    float state[EAR_TAPS+1], coeff[EAR_TAPS], target[EAR_TAPS];
+} Ear;
+typedef struct {
+    Ear ear[2];
+    float history[64], delay, target_delay, level;
+    float direction[3];
+    unsigned cursor;
+    uint32_t owner;
+    bool initialized;
+} SpatialVoice;
 
 static inline float cubic_sample(float a, float b, float c, float d, float t) {
     return b + .5f*t*((c-a)+t*((2*a-5*b+4*c-d)+t*(3*(b-c)+d-a)));
 }
 
 static inline float delayed(const SpatialVoice *v, float samples) {
-    unsigned n = (unsigned)samples;
-    unsigned k = v->cursor-1-n;
-    float a = v->history[k&63];
-    return a+(samples-n)*(v->history[(k-1)&63]-a);
+    unsigned n=(unsigned)samples, k=v->cursor-1-n;
+    return cubic_sample(v->history[(k+1)&63],v->history[k&63],
+                        v->history[(k-1)&63],v->history[(k-2)&63],samples-n);
 }
 
-/* Analytic, non-personalized HRTF. A spherical head gives the interaural
- * delay, then a far-ear shelf and two short pinna paths shape the spectrum.
- * View X points right, view Y down, view Z forward. */
-static inline void spatial_target(SpatialVoice *v, float x, float y, float z) {
-    float norm = sqrtf(x*x+y*y+z*z);
-    if (!(norm > .001f)) { v->owner = 0; return; }
-    float s = fminf(1, fmaxf(-1, x/norm));
-    v->target_side = s;
-    v->target_elevation = -y/norm;
-    v->target_rear = fmaxf(0,-z/norm);
-    v->target_delay = (44100.f*.0875f/343.f)*(s+asinf(s));
-    if (v->level == 0) {
-        v->side = s;
-        v->elevation = v->target_elevation;
-        v->rear = v->target_rear;
-        v->delay = v->target_delay;
+static inline void add_elevation(SpatialVoice *v, int row, float az, bool mirror, float weight) {
+    int i=elevation_row[row], last=elevation_row[row+1]-1;
+    while (i<last && responses[i+1].azimuth<=az) ++i;
+    int j=i<last ? i+1 : i;
+    const EarResponse *a=&responses[i], *b=&responses[j];
+    /* The 50 degree ring ends at 176 degrees. Meet its mirror continuously
+     * across the rear axis. The single zenith measurement is symmetric. */
+    bool wrap=i==j && a->azimuth>0 && a->azimuth<180;
+    float t=i!=j ? (az-a->azimuth)/(b->azimuth-a->azimuth) :
+            wrap ? (az-a->azimuth)/(360-2*a->azimuth) : 0;
+    float u=weight*(1-t), w=weight*t;
+    v->target_delay += (mirror ? -1.f : 1.f)*(u*a->lag256 + w*(wrap?-b->lag256:b->lag256))/256.f;
+    for (int k=0;k<2;k++) {
+        const int16_t *f=a->taps[k^mirror], *g=b->taps[k^mirror^wrap];
+        for (int n=0;n<EAR_TAPS;n++)
+            v->ear[k].target[n] += (u*f[n]+w*g[n])*(1.f/20700.f);
     }
+}
+
+/* The view transform includes the GTE scale. Normalize before computing
+ * azimuth and elevation, with positive camera Y pointing down. */
+static inline void spatial_target(SpatialVoice *v, float x, float y, float z) {
+    float norm=sqrtf(x*x+y*y+z*z);
+    if (!(norm>.001f)) { v->owner=0; return; }
+    x/=norm; y/=norm; z/=norm;
+    if (v->initialized && x*v->direction[0]+y*v->direction[1]+z*v->direction[2]>.99999f) return;
+    v->direction[0]=x; v->direction[1]=y; v->direction[2]=z;
+    float az=atan2f(fabsf(x),z)*57.29578f;
+    float el=atan2f(-y,sqrtf(x*x+z*z))*5.729578f;
+    float idx=fmaxf(0,fminf(13,4+el));
+    int row=(int)idx;
+    v->target_delay=0;
+    for (int k=0;k<2;k++)
+        for (int n=0;n<EAR_TAPS;n++) v->ear[k].target[n]=0;
+    add_elevation(v,row,az,x<0,1-(idx-row));
+    if (idx>row) add_elevation(v,row+1,az,x<0,idx-row);
+    if (!v->initialized) {
+        v->delay=v->target_delay;
+        v->level=1;
+        for (int k=0;k<2;k++)
+            for (int n=0;n<EAR_TAPS;n++) v->ear[k].coeff[n]=v->ear[k].target[n];
+        v->initialized=true;
+    }
+}
+
+static inline float filter_ear(Ear *e, float input) {
+    /* Transposed FIR. The old impulse drains naturally during motion. */
+    float out=e->state[0];
+    for (int i=0;i<EAR_TAPS;i++) {
+        e->coeff[i]+=.009f*(e->target[i]-e->coeff[i]);
+        e->state[i]=e->state[i+1]+e->coeff[i]*input;
+    }
+    return out;
 }
 
 static inline void spatial_mix(SpatialVoice *v, float sample, float *l, float *r) {
-    v->history[v->cursor&63] = sample;
-    v->cursor++;
-    if (!v->owner && v->level < .0001f) { v->level=0; return; }
-    v->level += .012f*((v->owner ? 1.f : 0.f)-v->level);
-    v->side += .004f*(v->target_side-v->side);
-    v->delay += .004f*(v->target_delay-v->delay);
-    v->elevation += .004f*(v->target_elevation-v->elevation);
-    v->rear += .004f*(v->target_rear-v->rear);
-    float ear[2];
-    for (int i=0; i<2; ++i) {
-        float sign = i ? -1.f : 1.f;
-        float far = fmaxf(0,sign*v->side);
-        float dt = fmaxf(0,sign*v->delay);
-        float dry = delayed(v,dt);
-        float shape = dry - (.16f+.16f*v->rear)*delayed(v,dt+3.1f-1.15f*v->elevation)
-                    + (.08f+.09f*v->rear)*delayed(v,dt+7.f+2.f*v->elevation);
-        v->shadow[i] += .22f*(shape-v->shadow[i]);
-        shape += (.72f*far+.22f*v->rear)*(v->shadow[i]-shape);
-        ear[i] = shape*(1.f-.28f*sign*v->side);
-    }
-    *l += v->level*(ear[0]-*l);
-    *r += v->level*(ear[1]-*r);
+    v->history[v->cursor++ & 63]=sample;
+    if (!v->owner && v->level<.0001f) { v->level=0; return; }
+    v->level+=.012f*((v->owner ? 1.f : 0.f)-v->level);
+    v->delay+=.004f*(v->target_delay-v->delay);
+    float a=filter_ear(&v->ear[0],delayed(v,2+fmaxf(0,v->delay)));
+    float b=filter_ear(&v->ear[1],delayed(v,2+fmaxf(0,-v->delay)));
+    *l+=v->level*(a-*l);
+    *r+=v->level*(b-*r);
 }
 
-/* Four unequal delays (29..72 ms), orthonormal Hadamard feedback,
- * low-pass losses in the return path. Inputs are the guest's effect sends. */
-static inline void room_tick(Room *room, float in_l, float in_r, float *l, float *r) {
-    static const int length[] = {1283,1747,2411,3163};
-    float *d = room->damp;
-    for (int i=0; i<4; ++i) {
-        d[i] += .52f*(room->taps[i][room->pos[i]]-d[i]);
-        if (fabsf(d[i]) < 1e-18f) d[i] = 0;
+/* Directional first returns and a diffuse late field. Repositioning a
+ * delay head every tick bends pitch. Crossfade between two fixed banks
+ * instead, including the stereo gains when the listener turns. */
+enum { N_WALLS=6, ROOM_HISTORY=8192, ROOM_BLEND=2048, TAIL_LINES=8 };
+typedef struct {
+    unsigned delay[N_WALLS][2];
+    float gain[N_WALLS][2];
+    float feedback[TAIL_LINES], absorption;
+} ReflectionSet;
+typedef struct {
+    ReflectionSet from, to;
+    unsigned fade, cursor, last_probe;
+    bool configured;
+    float history[2][ROOM_HISTORY], low[2], hp[2];
+    float taps[TAIL_LINES][3067], damp[TAIL_LINES];
+    int pos[TAIL_LINES];
+} Room;
+typedef struct {
+    float first_l, first_r, tail_l, tail_r;
+} RoomReturn;
+static const unsigned room_length[TAIL_LINES]={953,1151,1429,1667,1973,2281,2663,3067};
+
+static inline void room_configure(Room *room, const float spans[6], const float right[3]) {
+    if (room->fade) return;
+    ReflectionSet *r=&room->to;
+    room->from=room->to;
+    float mean=0;
+    for (int j=0;j<N_WALLS;j++) {
+        float d=fmaxf(20,fminf(1152,spans[j]));
+        float pan=right[j/2]*((j&1)?1:-1);
+        pan=fmaxf(-1,fminf(1,pan));
+        /* Acoustic scale ~64 world units/m. Offset the individual paths
+         * slightly, breaking up identical arrivals in parallel corridors. */
+        unsigned base=(unsigned)(4.02f*d)+17*j+11;
+        r->delay[j][0]=base+(unsigned)fmaxf(0,pan*25);
+        r->delay[j][1]=base+(unsigned)fmaxf(0,-pan*25);
+        float gain=.249f/(1.f+d/322.f);
+        if (j==2 || j==3) gain*=.78f;
+        r->gain[j][0]=gain*sqrtf(1.f-.86f*pan);
+        r->gain[j][1]=gain*sqrtf(1.f+.86f*pan);
+        mean+=d;
     }
-    float a=d[0]+d[1], b=d[0]-d[1], c=d[2]+d[3], e=d[2]-d[3];
-    float mix[4] = {in_l+.36f*(a+c),in_r+.36f*(b+e),in_r+.36f*(a-c),-in_l+.36f*(b-e)};
-    for (int i=0; i<4; ++i) {
-        room->taps[i][room->pos[i]]=mix[i];
-        if (++room->pos[i]==length[i]) room->pos[i]=0;
+    float space=fminf(1.f,mean/(6.f*550.f));
+    float rt60=.74f+.98f*space;
+    for (int i=0;i<TAIL_LINES;i++)
+        r->feedback[i]=expf(-6.907755f*room_length[i]/(44100.f*rt60));
+    r->absorption=.69f-.18f*space;
+    if (room->configured) room->fade=ROOM_BLEND;
+    else room->from=room->to;
+    room->configured=true;
+}
+
+static inline void first_returns(const Room *room, const ReflectionSet *r, float *l, float *rr) {
+    for (int j=0;j<N_WALLS;j++) {
+        unsigned k=room->cursor;
+        *l+=r->gain[j][0]*room->history[0][(k-r->delay[j][0])&(ROOM_HISTORY-1)];
+        *rr+=r->gain[j][1]*room->history[1][(k-r->delay[j][1])&(ROOM_HISTORY-1)];
     }
-    *l = .31f*(a-e);
-    *r = .31f*(b+c);
+}
+
+static inline RoomReturn room_tick(Room *room, float in_l, float in_r) {
+    RoomReturn out={0};
+    float mix=(float)room->fade/ROOM_BLEND;
+    const ReflectionSet *a=&room->from, *b=&room->to;
+    /* Roll off rumble before feeding the steel corridor. Preserve direct
+     * transients, and never feed binaural ear coloration back into the room. */
+    room->hp[0]+=.012f*(in_l-room->hp[0]);
+    room->hp[1]+=.012f*(in_r-room->hp[1]);
+    in_l-=room->hp[0]; in_r-=room->hp[1];
+    room->low[0]+=.71f*(in_l-room->low[0]);
+    room->low[1]+=.71f*(in_r-room->low[1]);
+    /* Crossfeed keeps opposite-polarity and off-centre sends audible. */
+    unsigned head=room->cursor&(ROOM_HISTORY-1);
+    room->history[0][head]=.70f*room->low[0]+.30f*room->low[1];
+    room->history[1][head]=.30f*room->low[0]+.70f*room->low[1];
+    first_returns(room,b,&out.first_l,&out.first_r);
+    if (room->fade) {
+        float l=0,r=0;
+        first_returns(room,a,&l,&r);
+        out.first_l+=mix*(l-out.first_l);
+        out.first_r+=mix*(r-out.first_r);
+        --room->fade;
+    }
+    ++room->cursor;
+
+    /* Eight unequal paths with a normalized Hadamard matrix. Per-line
+     * gains yield the same decay time despite different loop lengths. */
+    float x[TAIL_LINES];
+    float absorption=b->absorption+mix*(a->absorption-b->absorption);
+    for (int i=0;i<TAIL_LINES;i++) {
+        float q=room->taps[i][room->pos[i]];
+        room->damp[i]+=absorption*(q-room->damp[i]);
+        if (fabsf(room->damp[i])<1e-18f) room->damp[i]=0;
+        x[i]=room->damp[i];
+    }
+    for (int width=1;width<TAIL_LINES;width*=2)
+        for (int i=0;i<TAIL_LINES;i+=width*2)
+            for (int j=i;j<i+width;j++) {
+                float v=x[j],w=x[j+width];
+                x[j]=v+w; x[j+width]=v-w;
+            }
+    out.tail_l=x[3]*.35355339f;
+    out.tail_r=x[6]*.35355339f;
+    float l=.48f*in_l+.29f*out.first_l, r=.48f*in_r+.29f*out.first_r;
+    float send[TAIL_LINES]={l,r,-r,l,-l,r,l,-r};
+    for (int i=0;i<TAIL_LINES;i++) {
+        float gain=b->feedback[i]+mix*(a->feedback[i]-b->feedback[i]);
+        room->taps[i][room->pos[i]]=send[i]+.35355339f*gain*x[i];
+        if (++room->pos[i]==(int)room_length[i]) room->pos[i]=0;
+    }
+    return out;
+}
+
+/* The original guest coefficient controls a different feedback network.
+ * Change its response curve for the float network, keeping mute, polarity
+ * and room-to-room variation. */
+static inline float room_gain(int16_t vol) {
+    float x=vol/32768.f;
+    return x/(.155f+.67f*fabsf(x));
 }
 
 static inline int16_t finish_sample(float x) {

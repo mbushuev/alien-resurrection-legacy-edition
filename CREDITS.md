@@ -12,6 +12,10 @@ This project is an independent fork of [AlienReRecomp](https://github.com/DiegoD
 
 Reborn introduced preservation defaults, application identity, storage protection and validation work. This project has no official affiliation or endorsement.
 
+## Headphone acoustics
+
+The headphone filters derive from the [diffuse-field KEMAR measurements](https://sound.media.mit.edu/resources/KEMAR.html) by Bill Gardner and Keith Martin. Copyright 1994 MIT Media Laboratory. The processed coefficients and conversion notes are in `src/hw/kemar.inc` and `tools/prepare_hrtf.py`.
+
 ## Third-party contributions and references from AlienReRecomp
 
 * [SDL3](https://libsdl.org) for windows, input, audio and the GPU API.

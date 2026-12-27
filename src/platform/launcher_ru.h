@@ -112,7 +112,7 @@ static const char *launcher_ru(const char *text) {
         {"Enable experimental modifiers", "Экспериментальные модификаторы"},
         {"English", "Английский"},
         {"Enhanced", "Улучшенный"},
-        {"Enhanced uses a floating-point mixer and room reverb. Use binaural audio with headphones. Vanilla keeps the PS1 mixer.", "Улучшенный режим использует микшер с плавающей точкой и реверберацию помещений. Для объёмного звука нужны наушники. В Vanilla работает микшер PS1."},
+        {"Enhanced and 3D model reflections from the walls, floor and ceiling. For 3D use stereo headphones with other surround effects disabled. Vanilla keeps the PS1 mixer.", "Режимы «Улучшенный» и «Объёмный 3D» учитывают отражения от стен, пола и потолка. Для 3D используйте стереонаушники и отключите другие эффекты объёмного звука. В Vanilla работает микшер PS1."},
         {"Error", "Ошибка"},
         {"Esc to cancel  -  Delete to clear", "Esc — отменить     Delete — убрать назначение"},
         {"Extended depth", "Расширенная глубина"},

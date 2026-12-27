@@ -116,6 +116,8 @@ static Plane node_plane(uint32_t node) {
     case 2: return (Plane){0, 0, 1, d};
     default: break;
     }
+    if (v < 0 || (uint32_t)v >= (RAM_SIZE-(g_planes & 0x1fffffffu))/12)
+        return (Plane){0,0,0,0};
     uint32_t p = g_planes + (uint32_t)v * 12;
     return (Plane){(float)(int16_t)mem_r16(p) / FIXED_ONE, (float)(int16_t)mem_r16(p + 2) / FIXED_ONE,
                    (float)(int16_t)mem_r16(p + 4) / FIXED_ONE,
@@ -131,6 +133,7 @@ static int room_leaf(int r, float x, float y, float z) {
     int i = 0;
     for (int step = 0; i >= 0 && step < MAX_STEPS; step++) {
         uint32_t node = base + (uint32_t)i * 8;
+        if ((node & 0x1fffffffu) > RAM_SIZE-8) return LEAF_SOLID;
         Plane p = node_plane(node);
         i = node_child(node, p.nx * x + p.ny * y + p.nz * z + p.d >= 0);
     }
@@ -145,6 +148,34 @@ static bool is_solid(float x, float y, float z) {
         Box b = room_box(r);
         if (box_has(&b, x, y, z) && room_leaf(r, x, y, z) != LEAF_SOLID)
             return false;
+    }
+    return true;
+}
+
+bool map_room_spans(const float origin[3], float spans[6]) {
+    uint32_t map = mem_r32(MAP_PTR) & 0x1fffffffu;
+    if (map<0x10000 || map>RAM_SIZE-64 || !map_open() ||
+        (g_rooms&0x1fffffffu)>RAM_SIZE-ROOM_SIZE*g_room_count ||
+        is_solid(origin[0],origin[1],origin[2]))
+        return false;
+    /* Only the audio probe uses a short range limit. Walk through room
+     * seams and refine the first hit. No collision or discovery writes. */
+    for (int i=0;i<6;i++) {
+        int axis=i/2, sign=(i&1)?1:-1;
+        float p[3]={origin[0],origin[1],origin[2]};
+        float lo=0, hi=1152;
+        for (float d=8; d<hi; d+=(d<256 ? 12 : 32)) {
+            p[axis]=origin[axis]+sign*d;
+            if (is_solid(p[0],p[1],p[2])) { hi=d; break; }
+            lo=d;
+        }
+        for (int j=0;j<4;j++) {
+            float mid=.5f*(lo+hi);
+            p[axis]=origin[axis]+sign*mid;
+            if (is_solid(p[0],p[1],p[2])) hi=mid;
+            else lo=mid;
+        }
+        spans[i]=hi;
     }
     return true;
 }
