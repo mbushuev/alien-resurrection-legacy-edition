@@ -2396,7 +2396,7 @@ static void emit_stage4_hud(float vp_w, float vp_h) {
     /* 4. Sleek Contextual Interact Prompt (compact titanium strip safely above subtitle zone) */
     if (hud.hud_visible && hud.interact_available && hud.wheel_mode == S4_WHEEL_NONE) {
         const char *prompt = T.loc ? loc_ui(T.loc, "prompt_interact") : "{BTN_INTERACT}  INTERACT";
-        float pw = 252.0f * u, ph = 38.0f * u;
+        float pw = 252.0f * u, ph = 42.0f * u;
         float px = vp_w * 0.5f - pw * 0.5f, py = vp_h * 0.695f;
         float glow_p = 0.75f + 0.25f * sinf(t_sec * 4.5f);
         draw_panel_9slice(px, py, px + pw, py + ph, 7.0f * u, 224, 252, 232, 242);
