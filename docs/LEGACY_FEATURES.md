@@ -1,16 +1,16 @@
 # Controls, interface and lighting preview
 
-With the USA disc, Legacy 60 FPS also covers the title menu. During
+With the USA disc, Reborn 60 FPS also covers the title menu. During
 attract sequences the game consumes one input packet per recorded update.
 The hardware renderer uses PGXP geometry to draw intermediate camera views.
 The FPS display lists the rendered rate and the game's own update rate
 separately. Character poses and game events follow the recording. Movies
 and Vanilla keep their existing timing.
 
-Choose **Legacy Edition** at first launch or under **Play mode** for
+Choose **Reborn** at first launch or under **Play mode** for
 widescreen, mouse look, modern controls, HUD, text and lighting.
 **Vanilla** keeps the original presentation. Existing profiles retain
-their saved choices. Use **Settings → Legacy Edition** or F2 to adjust
+their saved choices. Use **Settings → Reborn** or F2 to adjust
 individual features. Both modes support [snapshot slots](../README.md#save-and-resume).
 The original third-stage comparison is documented in [Stage 3](STAGE3.md).
 
@@ -31,7 +31,7 @@ The original third-stage comparison is documented in [Stage 3](STAGE3.md).
 Each weapon card and the selected weapon in the centre show **magazine / reserve**.
 A red count warns of an empty magazine. A percentage shows charge and
 `INF` denotes an unlimited supply. With the HD HUD enabled, use **F2 →
-Legacy Edition → Crosshair** to select a small aperture, a dot, a broken ring,
+Reborn → Crosshair** to select a small aperture, a dot, a broken ring,
 a fine cross, the original PS1 sight or no sight. The game still aims
 and moves the reticle.
 
@@ -94,7 +94,7 @@ or light transport through glass.
 
 - `--profile vanilla` selects original graphics and timing.
 - `--profile legacy` preserves the old Stage 3 benchmark preset.
-- `--profile modern` selects the current Legacy preview.
+- `--profile modern` selects the current Reborn preview.
 - `--loc ru --prompt-style pc` selects Russian HD text and keyboard prompts.
 - `--crosshair 0..5` selects PS1, aperture (default), dot, broken ring, fine cross or hidden.
 - `--no-modern-lighting` restores original lighting.

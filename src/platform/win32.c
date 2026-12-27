@@ -4,7 +4,7 @@
  * - Console: the release is a GUI program (no console window). When it is
  *   started from a terminal it attaches to that console so command-line
  *   options and logs work as on other systems; otherwise log output goes
- *   to AlienResurrectionLE.log in the data folder, for bug reports.
+ *   to AlienResurrectionReborn.log in the data folder, for bug reports.
  * - HLSL: the Direct3D 12 backend needs DXBC shaders. The generated HLSL
  *   (shaders_gen.h) is compiled at start-up with d3dcompiler_47.dll, which
  *   ships with Windows 10 and 11.

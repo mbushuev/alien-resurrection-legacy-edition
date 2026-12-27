@@ -1,5 +1,5 @@
 /*
- * Alien Resurrection: Legacy Edition — Localization & Prompt Tokenizer Engine
+ * Alien Resurrection: Reborn — Localization & Prompt Tokenizer Engine
  *
  * Self-contained C99 module (zero external JSON dependencies) designed to drop
  * straight into src/runtime/ or src/ui/ during Stage 5.
@@ -7,7 +7,7 @@
  * Features:
  *  - Loads localization/locales/<lang>.json (en, ru, de, fr, es, it)
  *  - Maps ALIEN.BIN .TUK RAM pointers (captured in 0x80030134) -> UTF-8 strings in O(1)
- *  - Looks up Legacy Edition UI strings ("menu_settings", "prompt_interact", ...)
+ *  - Looks up Reborn UI strings ("menu_settings", "prompt_interact", ...)
  *  - Splits strings containing {BTN_*} placeholders and PS1 control bytes (0x0A, 0x0D, 0x18..0x1D)
  *    into render-ready segments of UTF-8 text + UiIconId (from ui_icons_atlas.h)
  *  - Supports live switching across PC, Xbox, DualSense, and Switch glyphs + custom bindings
@@ -88,7 +88,7 @@ size_t loc_ui_count(const LocEngine *eng);
 /* Lookup by explicit bank name ("TEXTUK.TUK", "LEV01UK.TUK") and string index. */
 const char *loc_get_bank_string(const LocEngine *eng, const char *bank_name, uint16_t index);
 
-/* Lookup Legacy Edition UI string by key ("menu_settings", "prompt_interact", ...).
+/* Lookup Reborn UI string by key ("menu_settings", "prompt_interact", ...).
  * Returns key itself if missing (never NULL). */
 const char *loc_ui(const LocEngine *eng, const char *key);
 

@@ -54,7 +54,7 @@ def main():
 
     version = run("version", "--version")
     record(version.splitlines()[0])
-    require("Alien Resurrection: Legacy Edition v" in version, "missing build ID")
+    require("Alien Resurrection: Reborn v" in version, "missing build ID")
 
     reset = run("vanilla-preset", "--profile", "legacy", "--pgxp-depth", "--msaa", "4",
                 "--extra-ammo", "--automap", "--cpu-speed", "300", "--sprint-speed", "200",

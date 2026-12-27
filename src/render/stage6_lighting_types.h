@@ -1,5 +1,5 @@
 /*
- * Alien Resurrection: Legacy Edition — Stage 6 Per-Pixel Lighting, Shadows & VR Types
+ * Alien Resurrection: Reborn — Stage 6 Per-Pixel Lighting, Shadows & VR Types
  *
  * Exact std140 / std430 ABI-matched C99 structs for SDL3 GPU shaders:
  *   - lighting_perpixel.vert / lighting_perpixel.frag

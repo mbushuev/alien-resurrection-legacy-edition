@@ -1,14 +1,14 @@
 # USA gameplay preview
 
-See [controls, interface and lighting](LEGACY_FEATURES.md) for the current Legacy preview.
+See [controls, interface and lighting](LEGACY_FEATURES.md) for the current Reborn preview.
 See the [Stage 3 checkpoint](STAGE3.md) for assumptions, remaining defects and reproduction steps.
 
-Choose **Play mode → Legacy Edition** for 16:9, 2× rendering and a gameplay
+Choose **Play mode → Reborn** for 16:9, 2× rendering and a gameplay
 target of one update per NTSC refresh (about 59.83 Hz on SLUS-00633).
 The first interactive launch offers both modes. Existing custom profiles
 keep their frame-rate choice. Either preset restores original balance settings.
 
-Under **Gameplay** you can change **Legacy 60 FPS** and **Legacy balance**
+Under **Gameplay** you can change **Reborn 60 FPS** and **Reborn balance**
 independently. These changes apply on the next gameplay update. To compare
 graphics without changing the gameplay rate, use `--profile legacy --original-rate`.
 For the original graphics with the timing experiment, use `--profile vanilla --legacy-60`.
@@ -44,7 +44,7 @@ After a close hit on a vertical ascent, apply two-refresh physics while
 the player's damage feedback is active. The 60 Hz contact check limits
 hits on ascent to the close-attack radius.
 This is an approximation of the observed hit windows.
-Legacy keeps the extra poses between reference updates and checks movement
+Reborn keeps the extra poses between reference updates and checks movement
 against the level on every refresh. Leap displacement and momentum are
 calculated separately. A wall or low ceiling can still shift the landing.
 
@@ -53,7 +53,7 @@ already spent on the current refresh. Older quick saves still load.
 
 ## Gameplay fixes
 
-Legacy 60 FPS corrects a small player collision error at corners. While
+Reborn 60 FPS corrects a small player collision error at corners. While
 sliding, a stopped axis can end up just inside a wall and catch on the
 next edge. Move that component to the free side of the plane when the
 error is within 1/64 unit and the player is still moving along the wall.
@@ -64,7 +64,7 @@ keep the signed count positive. Negative reserves still mean infinite ammo.
 When all 96 object slots are occupied, an enemy spawner waits for space
 without spending a spawn. Switch off both options for the stock routines.
 
-With Legacy 60 FPS and PGXP CPU enabled, selected world polygons close to
+With Reborn 60 FPS and PGXP CPU enabled, selected world polygons close to
 the camera reach the renderer for clipping. This preserves the depth order.
 It cannot recover geometry behind the camera or repair level collision.
 
@@ -106,8 +106,8 @@ objects, and checks the speech interrupt used by some doors.
 ```sh
 cmake --build build-local/rc --target legacy_guest_test -j 8
 build-local/rc/legacy_guest_test "../ISO/Alien Resurrection (USA) (Track 1).bin"
-python -B tools/validation/check_gameplay.py build-local/rc/AlienResurrectionLE "../ISO/Alien Resurrection (USA).cue" build-local/room
-python -B tools/validation/check_combat.py build-local/rc/AlienResurrectionLE "../ISO/Alien Resurrection (USA).cue" build-local/combat --stock
+python -B tools/validation/check_gameplay.py build-local/rc/AlienResurrectionReborn "../ISO/Alien Resurrection (USA).cue" build-local/room
+python -B tools/validation/check_combat.py build-local/rc/AlienResurrectionReborn "../ISO/Alien Resurrection (USA).cue" build-local/combat --stock
 ```
 
 The second check uses Vulkan. It writes local screenshots, logs and a numeric
@@ -133,14 +133,14 @@ Pass `--laser-only` for holds, short presses and a mid-reload restore.
 Add `--beam` for a 2x Vulkan capture with Pillow.
 
 ```sh
-python -B tools/validation/check_ammo.py build-local/rc/AlienResurrectionLE "../ISO/Alien Resurrection (USA).cue" build-local/ammo --jobs 3
+python -B tools/validation/check_ammo.py build-local/rc/AlienResurrectionReborn "../ISO/Alien Resurrection (USA).cue" build-local/ammo --jobs 3
 ```
 
 For enemy motion, use an executable and guest test from the same build.
 Run from the repository root with a local USA disc and a new output directory.
 
 ```sh
-python -B tools/validation/check_motion.py build-local/rc/AlienResurrectionLE build-local/rc/legacy_guest_test "../ISO/Alien Resurrection (USA).cue" "../ISO/Alien Resurrection (USA) (Track 1).bin" build-local/motion
+python -B tools/validation/check_motion.py build-local/rc/AlienResurrectionReborn build-local/rc/legacy_guest_test "../ISO/Alien Resurrection (USA).cue" "../ISO/Alien Resurrection (USA) (Track 1).bin" build-local/motion
 ```
 
 This runs nine walks and replays local snapshots for the pose, melee and
@@ -169,7 +169,7 @@ USA lift panels with the following commands.
 
 ```sh
 build-local/rc/legacy_guest_test --depth
-python -B tools/validation/check_panels.py build-local/rc/AlienResurrectionLE "../ISO/Alien Resurrection (USA).cue" "../ISO/Alien Resurrection (USA) (Track 1).bin" build-local/panels --restore
+python -B tools/validation/check_panels.py build-local/rc/AlienResurrectionReborn "../ISO/Alien Resurrection (USA).cue" "../ISO/Alien Resurrection (USA) (Track 1).bin" build-local/panels --restore
 ```
 
 For the two-stop lift and the first-person mouse turn tests, use a fresh
@@ -178,8 +178,8 @@ activation, a mid-trip restore, return travel and player movement. The
 weapon test uses Vulkan and tracks the idle root and transformed vertices in all eight slots.
 
 ```sh
-python -B tools/validation/check_lifts.py build-local/rc/AlienResurrectionLE "../ISO/Alien Resurrection (USA).cue" build-local/lifts --jobs 2
-python -B tools/validation/check_viewmodel.py build-local/rc/AlienResurrectionLE "../ISO/Alien Resurrection (USA).cue" build-local/weapons
+python -B tools/validation/check_lifts.py build-local/rc/AlienResurrectionReborn "../ISO/Alien Resurrection (USA).cue" build-local/lifts --jobs 2
+python -B tools/validation/check_viewmodel.py build-local/rc/AlienResurrectionReborn "../ISO/Alien Resurrection (USA).cue" build-local/weapons
 ```
 
 ## Performance testing

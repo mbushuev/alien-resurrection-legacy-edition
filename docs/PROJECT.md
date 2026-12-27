@@ -1,42 +1,42 @@
-# Alien Resurrection: Legacy Edition
+# Alien Resurrection: Reborn
 
 ## Official project identity
 
 The official name of this project is:
 
-Alien Resurrection: Legacy Edition
+Alien Resurrection: Reborn
 
 This name has been finalized and must be used consistently
 throughout the entire project from the beginning.
 
 Project identity:
 
-- Full name: Alien Resurrection: Legacy Edition
+- Full name: Alien Resurrection: Reborn
 - Short name: Alien Resurrection LE
-- Abbreviation: ARLE
+- Abbreviation: Reborn
 - Repository name: alien-resurrection-legacy-edition
-- Windows executable: AlienResurrectionLE.exe
-- Linux executable: AlienResurrectionLE
-- macOS application: Alien Resurrection Legacy Edition.app
-- Internal project identifier: AlienResurrectionLE
-- Build artifact prefix: AlienResurrectionLE
+- Windows executable: AlienResurrectionReborn.exe
+- Linux executable: AlienResurrectionReborn
+- macOS application: Alien Resurrection Reborn.app
+- Internal project identifier: AlienResurrectionReborn
+- Build artifact prefix: AlienResurrectionReborn
 - Slogan: Original vision. Modern hardware.
 
 ## Project direction
 
-Legacy Edition is the primary target. It will combine accepted graphics, timing,
+Reborn is the primary target. It will combine accepted graphics, timing,
 controls, interface and gameplay fixes while retaining the identity and atmosphere
 of Argonaut Games' original release. Each module must pass its own tests before
 it joins the default experience.
 
 Vanilla is a permanent preservation option and the default regression profile.
 It starts with original timing, 4:3, 1× and no gameplay enhancements.
-A fresh interactive launcher offers Legacy Edition and Vanilla side by side.
+A fresh interactive launcher offers Reborn and Vanilla side by side.
 Existing configurations retain their choices. Unattended comparisons keep
 Vanilla as their baseline unless a preset is supplied explicitly.
 
 Extras groups experimental upstream modifiers behind an explicit switch. They
-are outside Legacy Edition's balance and stability targets. Switching to either
+are outside Reborn's balance and stability targets. Switching to either
 preset disables them.
 
 ## Upstream attribution
@@ -58,7 +58,7 @@ Clearly distinguish:
 - Original game development by Argonaut Games.
 - Original rights holders.
 - Upstream recompilation and runtime development.
-- Legacy Edition restoration and modernization work.
+- Reborn restoration and modernization work.
 
 Include an appropriate statement explaining that this is an
 unofficial, independently developed fan project with no official
@@ -66,7 +66,7 @@ affiliation or endorsement.
 
 ## Project initialization and branding
 
-Apply the official Legacy Edition identity consistently to all
+Apply the official Reborn identity consistently to all
 relevant project components from the beginning.
 
 This includes:
@@ -113,7 +113,7 @@ explicitly requested.
 
 ## Application data isolation
 
-Legacy Edition must use its own application data directories.
+Reborn must use its own application data directories.
 
 It must not accidentally overwrite or modify the upstream
 AlienReRecomp installation, configuration, save states,
@@ -155,12 +155,12 @@ Preserve original:
 - Music.
 - Environmental presentation.
 
-Use the Legacy Edition branding primarily in the host-side
+Use the Reborn branding primarily in the host-side
 application, launcher, settings interface, executable metadata,
 and documentation.
 
 Do not permanently modify original game assets to introduce
-Legacy Edition branding.
+Reborn branding.
 
 Do not add unnecessary introductory splash screens.
 
@@ -170,7 +170,7 @@ in-game interface.
 Disable upstream replacement artwork by default when the
 original artwork is available and working correctly.
 
-A dedicated Legacy Edition visual identity can be developed
+A dedicated Reborn visual identity can be developed
 during a later project stage.
 
 ## Versioning
@@ -193,13 +193,13 @@ Future verified baseline tag:
 
 vanilla-baseline
 
-Do not inherit upstream release version numbers as Legacy Edition
+Do not inherit upstream release version numbers as Reborn
 release numbers.
 
 Record the exact upstream commit used as the foundation of the
 fork.
 
-Maintain a CHANGELOG.md documenting Legacy Edition changes
+Maintain a CHANGELOG.md documenting Reborn changes
 separately from upstream development history.
 
 Include the current development version and Git commit identifier
@@ -212,16 +212,16 @@ the corresponding validation requirements have been met.
 
 Use the following introduction as the foundation of the README:
 
-# Alien Resurrection: Legacy Edition
+# Alien Resurrection: Reborn
 
 *Original vision. Modern hardware.*
 
-Alien Resurrection: Legacy Edition is an unofficial, open-source
+Alien Resurrection: Reborn is an unofficial, open-source
 preservation project dedicated to bringing Argonaut Games'
 original 2000 PlayStation survival horror experience to modern
 platforms while preserving its gameplay, atmosphere, and identity.
 
-Built upon the technical foundation of AlienReRecomp, Legacy
+Built upon the technical foundation of AlienReRecomp, Reborn
 Edition focuses on authentic gameplay behavior, accurate timing,
 stability, and long-term preservation.
 
@@ -250,5 +250,5 @@ progression across later levels before considering either feature complete.
 The global CPU speed modifier in Extras remains a separate experiment.
 
 [Controls, HD text and lighting](LEGACY_FEATURES.md) are available for
-testing in Legacy Edition. Further work includes rumble, menu integration,
+testing in Reborn. Further work includes rumble, menu integration,
 material tuning and OpenXR.

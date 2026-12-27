@@ -2964,7 +2964,7 @@ void hd_text_prepare(SDL_GPUDevice *dev, SDL_GPUCommandBuffer *cmd,
     if (is_pause_screen) {
         float u_p = vp_h / 720.0f;
         bool is_ru_p = (strcmp(g_hd_text_lang, "ru") == 0);
-        const char *hint = is_ru_p ? "F2  —  НАСТРОЙКИ LEGACY EDITION" : "F2  —  LEGACY EDITION SETTINGS";
+        const char *hint = is_ru_p ? "F2  —  НАСТРОЙКИ REBORN" : "F2  —  REBORN SETTINGS";
         draw_ui_string_mid(hint, 1, 13.0f * u_p, vp_w - 36.0f * u_p, vp_h - 26.0f * u_p, 1,
                            136, 214, 162, 225);
     }

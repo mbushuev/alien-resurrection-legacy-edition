@@ -1,11 +1,11 @@
 # Graphics preview
 
-Choose **Play mode** at first launch or from the main menu. Legacy Edition
+Choose **Play mode** at first launch or from the main menu. Reborn
 selects 16:9, 2× rendering, filtered textures with mipmaps, high contrast
 lighting, mouse look, HD features and the [USA gameplay clock](LEGACY.md).
 Vanilla restores 4:3 and the original timing.
 
-For a one-time run, pass `--profile modern` for current Legacy Edition or
+For a one-time run, pass `--profile modern` for current Reborn or
 `--profile vanilla` for Vanilla before other switches. The older
 `--profile legacy` command reproduces the Stage 3 comparison without
 the newer interface, mouse look, widescreen or lighting. Add
@@ -20,7 +20,7 @@ inactive until the Extras switch is turned on. A command-line modifier such as
 For more detail at a distance, try this command from the Windows package.
 
 ```powershell
-.\AlienResurrectionLE.exe --profile legacy --scale 4 --texture-filter mmpx2 --anisotropy 8 --msaa 2 --downsample lanczos
+.\AlienResurrectionReborn.exe --profile legacy --scale 4 --texture-filter mmpx2 --anisotropy 8 --msaa 2 --downsample lanczos
 ```
 
 | Control | Command-line values | Scope |
@@ -39,7 +39,7 @@ For more detail at a distance, try this command from the Windows package.
 | Surface cache | `--texture-cache --mipmaps --anisotropy off/2/4/8/16` | Filtering activates the cache. Anisotropy enables mipmaps. |
 | Backend | `--gpu-driver vulkan` or `--gpu-driver direct3d12` | Windows. Check the log for actual sample count and device. |
 
-In USA Legacy 60 Hz gameplay the renderer spreads bursts of new
+In USA Reborn 60 Hz gameplay the renderer spreads bursts of new
 textures over multiple refreshes. The weapon and large surfaces have
 priority. Until a region is ready the renderer samples the original
 VRAM, so fine filtering may appear a few frames later. The cache keeps

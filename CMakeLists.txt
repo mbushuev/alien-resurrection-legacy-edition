@@ -3,8 +3,8 @@ file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION" ARLE_VERSION LIMIT_COUNT 1)
 if(NOT ARLE_VERSION MATCHES "^([0-9]+\\.[0-9]+\\.[0-9]+)(-[0-9A-Za-z.-]+)?$")
   message(FATAL_ERROR "Invalid ARLE version")
 endif()
-project(AlienResurrectionLE VERSION ${CMAKE_MATCH_1} LANGUAGES C CXX)
-set(ARLE_TITLE "Alien Resurrection: Legacy Edition")
+project(AlienResurrectionReborn VERSION ${CMAKE_MATCH_1} LANGUAGES C CXX)
+set(ARLE_TITLE "Alien Resurrection: Reborn")
 set(ARLE_COMMIT "unknown")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${PROJECT_SOURCE_DIR}/VERSION")
 find_package(Git QUIET)
@@ -144,24 +144,25 @@ set(RUNTIME_SRC
   src/platform/settings.c
   src/platform/discinfo.c
   src/platform/launcher.cpp
+  src/platform/profile_migration.cpp
   src/platform/save_slots.c
   src/platform/png.c
 )
 
-add_executable(AlienResurrectionLE ${RUNTIME_SRC} ${CMAKE_BINARY_DIR}/overrides_table.c)
+add_executable(AlienResurrectionReborn ${RUNTIME_SRC} ${CMAKE_BINARY_DIR}/overrides_table.c)
 if(GAME_CODE_MODE STREQUAL "interpreted")
-  target_compile_definitions(AlienResurrectionLE PRIVATE GAME_CODE_INTERPRETED)
+  target_compile_definitions(AlienResurrectionReborn PRIVATE GAME_CODE_INTERPRETED)
 endif()
-target_include_directories(AlienResurrectionLE PRIVATE src/runtime src/hw "${PROJECT_BINARY_DIR}")
-target_compile_options(AlienResurrectionLE PRIVATE -Wall -Wextra -Wno-unused-parameter
+target_include_directories(AlienResurrectionReborn PRIVATE src/runtime src/hw "${PROJECT_BINARY_DIR}")
+target_compile_options(AlienResurrectionReborn PRIVATE -Wall -Wextra -Wno-unused-parameter
   -fno-strict-aliasing)
-target_link_libraries(AlienResurrectionLE PRIVATE game_code imgui SDL3::SDL3 m)
+target_link_libraries(AlienResurrectionReborn PRIVATE game_code imgui SDL3::SDL3 m)
 
 # Optional local integration test, never part of packages.
 add_executable(legacy_guest_test EXCLUDE_FROM_ALL ${RUNTIME_SRC}
   ${CMAKE_BINARY_DIR}/overrides_table.c tools/validation/test_guest.c)
 target_compile_definitions(legacy_guest_test PRIVATE ARLE_TEST_GUEST
-  $<TARGET_PROPERTY:AlienResurrectionLE,COMPILE_DEFINITIONS>)
+  $<TARGET_PROPERTY:AlienResurrectionReborn,COMPILE_DEFINITIONS>)
 target_include_directories(legacy_guest_test PRIVATE src/runtime src/hw "${PROJECT_BINARY_DIR}")
 target_compile_options(legacy_guest_test PRIVATE -fno-strict-aliasing)
 target_link_libraries(legacy_guest_test PRIVATE game_code imgui SDL3::SDL3 m)
@@ -171,19 +172,19 @@ if(WIN32)
 endif()
 
 if(APPLE)
-  # macOS release: Alien Resurrection Legacy Edition.app (tools/build_macos_app.sh copies
+  # macOS release: Alien Resurrection Reborn.app (tools/build_macos_app.sh copies
   # SDL3.framework into Contents/Frameworks and signs the bundle)
-  option(PORT_MACOS_BUNDLE "Build Alien Resurrection Legacy Edition.app" OFF)
+  option(PORT_MACOS_BUNDLE "Build Alien Resurrection Reborn.app" OFF)
   if(PORT_MACOS_BUNDLE)
     set(_icon ${CMAKE_SOURCE_DIR}/packaging/icon/AppIcon.icns)
-    target_sources(AlienResurrectionLE PRIVATE ${_icon})
+    target_sources(AlienResurrectionReborn PRIVATE ${_icon})
     set_source_files_properties(${_icon} PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
-    set_target_properties(AlienResurrectionLE PROPERTIES
-      OUTPUT_NAME "Alien Resurrection Legacy Edition"
+    set_target_properties(AlienResurrectionReborn PROPERTIES
+      OUTPUT_NAME "Alien Resurrection Reborn"
       MACOSX_BUNDLE TRUE
       MACOSX_BUNDLE_INFO_PLIST ${CMAKE_SOURCE_DIR}/packaging/macos/Info.plist.in
       MACOSX_BUNDLE_BUNDLE_NAME "${ARLE_TITLE}"
-      MACOSX_BUNDLE_GUI_IDENTIFIER org.alien-resurrection-legacy-edition.AlienResurrectionLE
+      MACOSX_BUNDLE_GUI_IDENTIFIER org.alien-resurrection-reborn.AlienResurrectionReborn
       MACOSX_BUNDLE_ICON_FILE AppIcon
       MACOSX_BUNDLE_SHORT_VERSION_STRING ${PROJECT_VERSION}
       MACOSX_BUNDLE_BUNDLE_VERSION ${PROJECT_VERSION}
@@ -199,10 +200,10 @@ if(UNIX AND NOT APPLE)
   # the package does not depend on the system's libstdc++ version.
   option(PORT_LINUX_PACKAGE "Build the relocatable Linux release program" OFF)
   if(PORT_LINUX_PACKAGE)
-    set_target_properties(AlienResurrectionLE PROPERTIES
+    set_target_properties(AlienResurrectionReborn PROPERTIES
       BUILD_WITH_INSTALL_RPATH TRUE
       INSTALL_RPATH "$ORIGIN/lib")
-    target_link_options(AlienResurrectionLE PRIVATE -static-libstdc++ -static-libgcc)
+    target_link_options(AlienResurrectionReborn PRIVATE -static-libstdc++ -static-libgcc)
   endif()
 endif()
 
@@ -216,20 +217,20 @@ if(WIN32)
     # This single resource uses SDK headers only and lives in the build root.
     get_filename_component(_cpp "${CMAKE_C_COMPILER}" NAME)
     set(CMAKE_RC_COMPILE_OBJECT
-        "<CMAKE_RC_COMPILER> -O coff --preprocessor=${_cpp} --preprocessor-arg=-E --preprocessor-arg=-xc --preprocessor-arg=-DRC_INVOKED AlienResurrectionLE.rc <OBJECT>")
+        "<CMAKE_RC_COMPILER> -O coff --preprocessor=${_cpp} --preprocessor-arg=-E --preprocessor-arg=-xc --preprocessor-arg=-DRC_INVOKED AlienResurrectionReborn.rc <OBJECT>")
   endif()
-  configure_file(src/platform/win32/alien.manifest.in ${CMAKE_BINARY_DIR}/AlienResurrectionLE.manifest @ONLY)
-  configure_file(src/platform/win32/alien.rc.in ${CMAKE_BINARY_DIR}/AlienResurrectionLE.rc @ONLY)
-  target_sources(AlienResurrectionLE PRIVATE src/platform/win32.c ${CMAKE_BINARY_DIR}/AlienResurrectionLE.rc)
-  set_target_properties(AlienResurrectionLE PROPERTIES WIN32_EXECUTABLE TRUE)
-  target_link_options(AlienResurrectionLE PRIVATE -static -Wl,--stack,16777216)
+  configure_file(src/platform/win32/alien.manifest.in ${CMAKE_BINARY_DIR}/AlienResurrectionReborn.manifest @ONLY)
+  configure_file(src/platform/win32/alien.rc.in ${CMAKE_BINARY_DIR}/AlienResurrectionReborn.rc @ONLY)
+  target_sources(AlienResurrectionReborn PRIVATE src/platform/win32.c ${CMAKE_BINARY_DIR}/AlienResurrectionReborn.rc)
+  set_target_properties(AlienResurrectionReborn PROPERTIES WIN32_EXECUTABLE TRUE)
+  target_link_options(AlienResurrectionReborn PRIVATE -static -Wl,--stack,16777216)
 endif()
 
 # Texture pack next to the program (in the bundle's Resources on macOS)
 if(PORT_MACOS_BUNDLE)
-  set(PORT_TEXTURES_DIR $<TARGET_BUNDLE_CONTENT_DIR:AlienResurrectionLE>/Resources/textures)
+  set(PORT_TEXTURES_DIR $<TARGET_BUNDLE_CONTENT_DIR:AlienResurrectionReborn>/Resources/textures)
 else()
-  set(PORT_TEXTURES_DIR $<TARGET_FILE_DIR:AlienResurrectionLE>/textures)
+  set(PORT_TEXTURES_DIR $<TARGET_FILE_DIR:AlienResurrectionReborn>/textures)
 endif()
-add_custom_command(TARGET AlienResurrectionLE POST_BUILD
+add_custom_command(TARGET AlienResurrectionReborn POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_SOURCE_DIR}/assets/textures ${PORT_TEXTURES_DIR})

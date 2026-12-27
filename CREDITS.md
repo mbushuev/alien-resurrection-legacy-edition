@@ -1,4 +1,4 @@
-# Alien Resurrection: Legacy Edition — credits
+# Alien Resurrection: Reborn — credits
 
 ## Original game and rights
 
@@ -8,9 +8,9 @@ Argonaut Games developed the original PlayStation game, published by Fox Interac
 
 This project is an independent fork of [AlienReRecomp](https://github.com/DiegoDeDios/AlienReRecomp) by Diego de Dios and contributors. The exact starting revision is [df8e5e0c924b8c63ce93e58d4176cd6a2218ea1c](https://github.com/DiegoDeDios/AlienReRecomp/commit/df8e5e0c924b8c63ce93e58d4176cd6a2218ea1c). Its recompiler, MIPS interpreter, BIOS and hardware models, GPU renderer, launcher, settings overlay, gameplay extensions, reverse engineering and build tools form the technical foundation. The history also credits MajorSlaye and the JasonHababou pull requests for European disc support and view distance. Diego de Dios created the upstream replacement title logo. The inherited launcher artwork and optional in-game textures retain their original credits in the textures folder.
 
-## Legacy Edition
+## Reborn
 
-Legacy Edition introduced preservation defaults, application identity, storage protection and validation work. This project has no official affiliation or endorsement.
+Reborn introduced preservation defaults, application identity, storage protection and validation work. This project has no official affiliation or endorsement.
 
 ## Third-party contributions and references from AlienReRecomp
 

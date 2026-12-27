@@ -1,8 +1,13 @@
-# Alien Resurrection: Legacy Edition
+# Alien Resurrection: Reborn
+
+On first launch Reborn copies your previous `AlienResurrectionLE` profile into
+`AlienResurrectionReborn` if the new folder is absent. This includes settings,
+memory cards, screenshots, slots and backups. The old folder stays intact.
+An explicit `--save-dir` bypasses migration.
 
 *Original vision. Modern hardware.*
 
-Play Argonaut Games’ 2000 PlayStation survival horror game on a modern computer. **Legacy Edition** offers mouse controls, widescreen rendering and dynamic lighting. **Vanilla** keeps the original presentation and pacing available in the same application.
+Play Argonaut Games’ 2000 PlayStation survival horror game on a modern computer. **Reborn** offers mouse controls, widescreen rendering and dynamic lighting. **Vanilla** keeps the original presentation and pacing available in the same application.
 
 This independent, open-source fan port builds on [Diego de Dios’ AlienReRecomp](https://github.com/DiegoDeDios/AlienReRecomp). You need your own legally obtained disc image. The public interpreter reads the game from that image and leaves it untouched. Public builds do not include original game assets.
 
@@ -11,12 +16,12 @@ This independent, open-source fan port builds on [Diego de Dios’ AlienReRecomp
 ## Start playing
 
 1. Keep the original `.cue` and all its `.bin` tracks together. Testing focuses on the USA disc (`SLUS-00633`). The European path (`SLES-02913`) currently uses NTSC timing.
-2. Open `AlienResurrectionLE.exe` on Windows, `./AlienResurrectionLE` on Linux or `Alien Resurrection Legacy Edition.app` on macOS. See [build instructions](docs/BUILDING.md). No external emulator or BIOS is required to play.
+2. Open `AlienResurrectionReborn.exe` on Windows, `./AlienResurrectionReborn` on Linux or `Alien Resurrection Reborn.app` on macOS. See [build instructions](docs/BUILDING.md). No external emulator or BIOS is required to play.
 3. On a fresh profile, choose a mode. Choose **Select disc image** if the launcher did not find the CUE, then **Start game**. Windows also checks an `ISO` folder next to the unpacked package.
 
 ## Which mode should I choose?
 
-| | Legacy Edition · recommended for PC | Vanilla · original presentation |
+| | Reborn · recommended for PC | Vanilla · original presentation |
 | --- | --- | --- |
 | Display | 16:9, 2× internal resolution, stabilized geometry, filtered textures | 4:3, 1×, original geometry and textures |
 | Timing | Targets 60 FPS in USA gameplay. Original movie and menu timing | Original CPU budget and gameplay timing |
@@ -24,7 +29,7 @@ This independent, open-source fan port builds on [Diego de Dios’ AlienReRecomp
 | Light and interface | Per-pixel light and flashlight shadows. Optional HD interface and radial menus | Original lighting, HUD and text |
 | Save options | F2 slots and F5/F9 shortcuts | F2 slots. Shortcuts off by default |
 
-Choose **Play mode** in the launcher to switch. Existing profiles keep their settings. **Custom** means your selection differs from the presets. Choosing a preset replaces those options and keeps the disc, language, bindings and saves. Both presets turn off experimental **Extras** and the optional **Legacy balance** changes.
+Choose **Play mode** in the launcher to switch. Existing profiles keep their settings. **Custom** means your selection differs from the presets. Choosing a preset replaces those options and keeps the disc, language, bindings and saves. Both presets turn off experimental **Extras** and the optional **Reborn balance** changes.
 
 For Russian menus, select **Settings → Text language → Русский (RU)** in the launcher or F2. Both menus switch immediately. The language is saved even in Vanilla and works without the HD pack.
 
@@ -34,7 +39,7 @@ This preview has known [combat and timing differences](docs/STAGE3.md). The [60 
 
 ## Controls
 
-| Action | Legacy Edition | Vanilla |
+| Action | Reborn | Vanilla |
 | --- | --- | --- |
 | Move and look | WASD and mouse | Sticks or WASD and arrows |
 | Interact / reload | E / R | F for the original action |
@@ -46,7 +51,7 @@ See [controls and interface](docs/LEGACY_FEATURES.md) for wheel behavior and **C
 
 ## Save and resume
 
-Use **F2 → Save game** or **Load game**. The first entry is **Quicksave**. The nine manual slots are independent. In Legacy Edition, **F5** replaces only Quicksave and **F9** loads it. In the menu, select a row to see the screenshot, level, section and local time. Confirm loads and overwrites. Use **Left / Right** or the backup button on the load screen to switch between the current entry and its previous version.
+Use **F2 → Save game** or **Load game**. The first entry is **Quicksave**. The nine manual slots are independent. In Reborn, **F5** replaces only Quicksave and **F9** loads it. In the menu, select a row to see the screenshot, level, section and local time. Confirm loads and overwrites. Use **Left / Right** or the backup button on the load screen to switch between the current entry and its previous version.
 
 The original `quicksave.state` still works. Older saves show a placeholder until you save again. Keep each `.state` file with its `.preview` and any `.bak` files when copying a profile. Missing images do not block loading. If a save is damaged or incompatible, try its backup and save to an empty slot.
 
@@ -54,24 +59,24 @@ Snapshots wait for a safe point and depend on disc and runtime compatibility. **
 
 ## Progress and profiles
 
-| Platform | Default ARLE directory |
+| Platform | Default Reborn directory |
 | --- | --- |
-| Windows | `%APPDATA%\AlienResurrectionLE\` |
-| Linux | `$XDG_DATA_HOME/AlienResurrectionLE/` or `~/.local/share/AlienResurrectionLE/` |
-| macOS | `~/Library/Application Support/AlienResurrectionLE/` |
+| Windows | `%APPDATA%\AlienResurrectionReborn\` |
+| Linux | `$XDG_DATA_HOME/AlienResurrectionReborn/` or `~/.local/share/AlienResurrectionReborn/` |
+| macOS | `~/Library/Application Support/AlienResurrectionReborn/` |
 
-ARLE keeps its own `config.ini`, raw cards, snapshot slots and texture overrides. It never searches upstream profiles. On Windows, launches without a console log to `AlienResurrectionLE.log`. Run `--version` for the build ID.
+Reborn keeps its own `config.ini`, raw cards, snapshot slots and texture overrides. It never searches upstream profiles. On Windows, launches without a console log to `AlienResurrectionReborn.log`. Run `--version` for the build ID.
 
 Save normally at a station. For a one-time import, close the game and run the following from the Windows package directory, substituting your own raw 128 KiB card path.
 
 ```powershell
-.\AlienResurrectionLE.exe --import-card "D:\My saves\old.mcd"
+.\AlienResurrectionReborn.exe --import-card "D:\My saves\old.mcd"
 ```
 
-This copies the whole card to `memcard0.mcr` only if that file is absent. Header and directory checks are performed before writing. No configuration or quick state is imported. An existing card, even a blank one, blocks import. To keep two profiles use `--save-dir "D:\My saves\ARLE second profile"` for the import and each subsequent launch. Choose a new folder dedicated to ARLE. Do not share a writable directory across applications or running instances. Importing a card can restore the original game's saved options.
+This copies the whole card to `memcard0.mcr` only if that file is absent. Header and directory checks are performed before writing. No configuration or quick state is imported. An existing card, even a blank one, blocks import. To keep two profiles use `--save-dir "D:\My saves\Reborn second profile"` for the import and each subsequent launch. Choose a new folder dedicated to Reborn. Do not share a writable directory across applications or running instances. Importing a card can restore the original game's saved options.
 
 ## Project history and rights
 
-The local fork starts at [DiegoDeDios/AlienReRecomp, df8e5e0](https://github.com/DiegoDeDios/AlienReRecomp/commit/df8e5e0c924b8c63ce93e58d4176cd6a2218ea1c). Diego de Dios and the upstream contributors developed the recompiler, interpreter, hardware runtime, renderer and launcher. [Credits](CREDITS.md) list their work, the game's authors and additional licenses. [Changes](CHANGELOG.md) track Legacy Edition separately. The [project brief](docs/PROJECT.md) records the identity and preservation requirements. The [MIT license](LICENSE) covers the port's own source and documentation. Game content, trademarks and third-party artwork retain their respective rights.
+The local fork starts at [DiegoDeDios/AlienReRecomp, df8e5e0](https://github.com/DiegoDeDios/AlienReRecomp/commit/df8e5e0c924b8c63ce93e58d4176cd6a2218ea1c). Diego de Dios and the upstream contributors developed the recompiler, interpreter, hardware runtime, renderer and launcher. [Credits](CREDITS.md) list their work, the game's authors and additional licenses. [Changes](CHANGELOG.md) track Reborn separately. The [project brief](docs/PROJECT.md) records the identity and preservation requirements. The [MIT license](LICENSE) covers the port's own source and documentation. Game content, trademarks and third-party artwork retain their respective rights.
 
 This is an independent fan project with no affiliation with or endorsement from Argonaut Games, Fox Interactive, 20th Century Studios or the original rights holders.

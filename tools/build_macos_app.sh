@@ -1,7 +1,7 @@
 #!/bin/sh
 # Build the macOS release: a universal (Apple Silicon + Intel)
-# Alien Resurrection Legacy Edition.app containing no game code, packaged as
-#   build-mac/release/AlienResurrectionLE-<version>-macos.zip
+# Alien Resurrection Reborn.app containing no game code, packaged as
+#   build-mac/release/AlienResurrectionReborn-<version>-macos.zip
 #
 # Needs: Xcode command line tools, cmake, ninja, curl. No disc image is
 # needed: players point the app at their own copy of the game.
@@ -44,7 +44,7 @@ cmake -S . -B $OUT -G Ninja -DCMAKE_BUILD_TYPE=Release -DGAME_CODE=interpreted \
     -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 -DCMAKE_PREFIX_PATH="$SDL_ROOT" >/dev/null
 cmake --build $OUT -j "$JOBS"
 
-APP="$OUT/Alien Resurrection Legacy Edition.app"
+APP="$OUT/Alien Resurrection Reborn.app"
 mkdir -p "$APP/Contents/Frameworks"
 rm -rf "$APP/Contents/Frameworks/SDL3.framework"
 ditto "$SDL_ROOT/SDL3.xcframework/macos-arm64_x86_64/SDL3.framework" \
@@ -56,11 +56,11 @@ codesign --force --deep --sign - "$APP"
 codesign --verify --deep --strict "$APP"
 
 VERSION=$(cat VERSION)
-NAME=AlienResurrectionLE-$VERSION-macos
+NAME=AlienResurrectionReborn-$VERSION-macos
 PKG=$OUT/release/$NAME
 rm -rf "$PKG" "$PKG.zip"
 mkdir -p "$PKG/licenses"
-ditto "$APP" "$PKG/Alien Resurrection Legacy Edition.app"
+ditto "$APP" "$PKG/Alien Resurrection Reborn.app"
 cp packaging/macos/README.txt "$PKG/README.txt"
 cp LICENSE "$PKG/LICENSE.txt"
 cp CREDITS.md "$PKG/CREDITS.md"

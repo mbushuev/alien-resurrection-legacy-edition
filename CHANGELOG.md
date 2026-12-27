@@ -1,4 +1,4 @@
-# Alien Resurrection: Legacy Edition changelog
+# Alien Resurrection: Reborn changelog
 
 ## Development build, Stage 3
 

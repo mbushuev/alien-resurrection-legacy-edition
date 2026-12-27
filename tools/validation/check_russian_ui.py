@@ -34,7 +34,7 @@ def main():
     # Configuration IDs, toolkit identifiers, technical names and units.
     keep = set("rows cell en ru de fr es it auto vulkan direct3d12 Xbox PlayStation Switch "
                "Vanilla Vulkan JINC2".split())
-    keep.update({"Legacy Edition", "LEGACY EDITION", "Direct3D 12", "MMPX 2x", "MMPX 4x",
+    keep.update({"Reborn", "REBORN", "Direct3D 12", "MMPX 2x", "MMPX 4x",
                  "%s", "%.1f", "%.0f%%", "%%.0f°", "%d_%d"})
     required = {key for key in required if re.search("[a-zA-Z]", key)
                 and not re.fullmatch(r"\d+x( \(\d+p\))?", key) and key not in keep}

@@ -2,7 +2,7 @@
  * Native frontend (SDL3): window/presentation, input, audio, frame pacing,
  * and the vblank driver that ties the emulated hardware timing to the host.
  *
- * Usage: AlienResurrectionLE [options]
+ * Usage: AlienResurrectionReborn [options]
  *   --cue PATH       disc image cue sheet
  *   --exe NAME       start executable (default SLUS_006.33; ALIEN.BIN skips
  *                    the intro movies)
@@ -98,7 +98,7 @@ static bool g_gpu_ok;
 static SDL_AudioStream *g_audio;
 static bool g_refill_audio;
 /* The SPU emits blocks of 32 stereo frames. Amortise the stream
- * lock over up to eight blocks in Legacy gameplay. Never carry a
+ * lock over up to eight blocks in Reborn gameplay. Never carry a
  * partial group beyond VBlank or into a restored state. */
 static int16_t g_pending_audio[256 * 2];
 static int g_pending_frames;
@@ -633,7 +633,7 @@ static void audio_rate_control(void) {
 }
 
 /* SDL's own log (e.g. why a GPU backend was rejected) goes where ours goes:
- * the console, or AlienResurrectionLE.log on Windows */
+ * the console, or AlienResurrectionReborn.log on Windows */
 static void SDLCALL sdl_log_output(void *ud, int category, SDL_LogPriority prio, const char *msg) {
     (void)ud, (void)category, (void)prio;
     fprintf(stderr, "[SDL] %s\n", msg);
@@ -652,7 +652,7 @@ void platform_show_gpu_error(SDL_Window *win) {
              "support, and neither could be used.\n\n"
              "Update the graphics driver. In a virtual machine, make sure 3D "
              "acceleration is enabled.\n\n"
-             "Details are in AlienResurrectionLE.log in:\n%s", platform_data_dir()
+             "Details are in AlienResurrectionReborn.log in:\n%s", platform_data_dir()
 #else
              ARLE_TITLE " needs a Vulkan graphics driver, and none could be "
              "used.\n\n"
@@ -669,6 +669,18 @@ void platform_show_gpu_error(SDL_Window *win) {
 const char *platform_data_dir(void) {
     static char dir[1024];
     if (!dir[0]) {
+        if (!opt.save_dir) {
+            extern bool migrate_profile(const char *parent);
+            char *base = SDL_GetPrefPath(NULL, "");
+            bool ok = base && *base && migrate_profile(base);
+            SDL_free(base);
+            if (!ok) {
+                SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, ARLE_TITLE,
+                    "Unable to import the previous profile. Check free space and permissions. "
+                    "Your original saves are still in " ARLE_PREVIOUS_ID ".", NULL);
+                exit(1);
+            }
+        }
         char *pref = opt.save_dir ? NULL : SDL_GetPrefPath(NULL, ARLE_ID);
         const char *path = opt.save_dir ? opt.save_dir : pref;
         if (!path || !*path || SDL_strlcpy(dir, path, sizeof dir) >= sizeof dir) {
@@ -847,7 +859,7 @@ static void apply_live(void) {
         c->modern_hud != a->modern_hud || c->crosshair != a->crosshair || c->pgxp != a->pgxp || c->modern_lighting != a->modern_lighting ||
         c->contrast_lighting != a->contrast_lighting) {
         apply_legacy_features(c, true);
-        LOGI("overlay", "Legacy features: hd_text=%d lang=%s prompts=%d controls=%d hud=%d lighting=%d contrast=%d",
+        LOGI("overlay", "Reborn features: hd_text=%d lang=%s prompts=%d controls=%d hud=%d lighting=%d contrast=%d",
              (int)g_hd_text_enabled, g_hd_text_lang, (int)g_hd_text_plat,
              (int)g_modern_controls, (int)g_modern_hud, (int)g_modern_lighting, (int)g_contrast_lighting);
     }
@@ -1657,7 +1669,7 @@ static void parse_args(int argc, char **argv) {
                    "  --sharp         nearest-neighbour scaling to the window\n"
                    "  --no-vsync      present immediately (may tear, lowest latency)\n"
                    "  --crosshair 0..5      PS1, aperture, dot, ring, cross, hidden (HD HUD)\n"
-                   "  --profile vanilla|legacy|modern  original, Stage 3 or current Legacy preset\n"
+                   "  --profile vanilla|legacy|reborn  original, Stage 3 or current Reborn preset\n"
                    "  --loc en|ru|de|es|fr|it    HD text with local presentation assets\n"
                    "  --prompt-style pc|ps|xbox|switch  action icons\n"
                    "  --modern-controls, --modern-hud, --modern-lighting (requires PGXP)\n"
@@ -1801,7 +1813,7 @@ static void parse_args(int argc, char **argv) {
              * recompiled build (as interpreted release builds do) */
             g_interp_only = true;
         } else if (!strcmp(a, "--profile") && v) {
-            if (!strcmp(v, "modern")) settings_preset(&g_cfg, PRESET_LEGACY);
+            if (!strcmp(v, "modern") || !strcmp(v, "reborn")) settings_preset(&g_cfg, PRESET_LEGACY);
             else if (!strcmp(v, "legacy")) {
                 /* Keep archived Stage 3 validation commands reproducible. */
                 settings_preset(&g_cfg, PRESET_LEGACY);
@@ -2149,7 +2161,7 @@ int main(int argc, char **argv) {
 #endif
     /* settings: defaults, then config.ini (interactive runs only, so test
      * runs are reproducible), then command-line overrides */
-    SDL_SetAppMetadata(ARLE_TITLE, ARLE_BUILD, "org.alien-resurrection-legacy-edition.AlienResurrectionLE");
+    SDL_SetAppMetadata(ARLE_TITLE, ARLE_BUILD, "org.alien-resurrection-reborn.AlienResurrectionReborn");
     settings_defaults(&g_cfg);
     bool headless = false, window_test = false, tracing = false;
     for (int i = 1; i < argc; i++) {
@@ -2253,7 +2265,7 @@ int main(int argc, char **argv) {
     g_pgxp_world = g_pgxp_cpu && g_applied.pgxp_world;
     LOGI("ARLE", "Profile %s, Extras %d, PGXP CPU %d cull %d cache %d depth %d world %d",
          settings_profile(&g_cfg) == PRESET_VANILLA ? "Vanilla" :
-         settings_profile(&g_cfg) == PRESET_LEGACY ? "Legacy Edition" : "Custom",
+         settings_profile(&g_cfg) == PRESET_LEGACY ? "Reborn" : "Custom",
          g_applied.extras, g_pgxp_cpu, g_pgxp_cull, g_pgxp_cache, g_pgxp_depth, g_pgxp_world);
     LOGI("ARLE", "CPU %d%%, aspect %.3f, scale %dx, PGXP %d, HD %d, extra ammo %d, "
          "sprint %d%%, flashlight lock %d, map %d, quick save %d, flash limiter %d, "

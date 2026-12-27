@@ -1,4 +1,4 @@
-# Building Alien Resurrection: Legacy Edition
+# Building Alien Resurrection: Reborn
 
 Use an interpreted build for distribution. Local static recompilation requires your own disc. The working tree version comes from `VERSION`, independent of upstream releases.
 
@@ -40,7 +40,7 @@ the repository root. Add the SDL3 prefix and compiler options for your system.
 ```sh
 python -B tools/generate_local.py "../ISO/Alien Resurrection (USA) (Track 1).bin" build-local/gen
 cmake -S . -B build-local/rc -G Ninja -DCMAKE_BUILD_TYPE=Release -DGAME_CODE=recompiled -DGAME_GEN_DIR="$PWD/build-local/gen"
-cmake --build build-local/rc --target AlienResurrectionLE -j 8
+cmake --build build-local/rc --target AlienResurrectionReborn -j 8
 ```
 
 Use a new generated directory. The tool reads two programs from Track 1,
@@ -77,8 +77,8 @@ interpreted build.
 tools/build_macos_app.sh
 ```
 
-builds the release package `build-mac/release/AlienResurrectionLE-<version>-macos.zip`:
-a universal (Apple Silicon and Intel, macOS 11+) `Alien Resurrection Legacy Edition.app`
+builds the release package `build-mac/release/AlienResurrectionReborn-<version>-macos.zip`:
+a universal (Apple Silicon and Intel, macOS 11+) `Alien Resurrection Reborn.app`
 with SDL3's official framework inside, ad-hoc signed (not notarized), plus
 a README and the licenses. The app icon is original artwork
 (`tools/make_icons.sh`).
@@ -115,7 +115,7 @@ tools/build_windows.sh
 The script downloads SDL3's official MinGW development package (pinned
 version, checksum verified), builds into `build-win/` (interpreted; use
 `GAME_CODE=recompiled` for a local recompiled build), and packages
-`build-win/release/AlienResurrectionLE-<version>-windows-x64.zip`: the
+`build-win/release/AlienResurrectionReborn-<version>-windows-x64.zip`: the
 executable, `SDL3.dll`, a short README and the licenses. The executable
 needs no other DLLs (Windows 10/11 ship the C runtime). Building natively on
 Windows works the same way from an MSYS2 MinGW shell; MSVC is not supported
@@ -123,7 +123,7 @@ Windows works the same way from an MSYS2 MinGW shell; MSVC is not supported
 
 On Windows the renderer uses Vulkan and falls back to Direct3D 12 (Settings
 → Graphics API, or `--gpu-driver`); saves and `config.ini` live in
-`%APPDATA%\AlienResurrectionLE\`, along with `AlienResurrectionLE.log`
+`%APPDATA%\AlienResurrectionReborn\`, along with `AlienResurrectionReborn.log`
 when the game is not started from a terminal.
 
 ## Linux
@@ -132,7 +132,7 @@ when the game is not started from a terminal.
 tools/build_linux.sh
 ```
 
-builds `build-linux-x86_64/release/AlienResurrectionLE-<version>-linux-x86_64.tar.gz`
+builds `build-linux-x86_64/release/AlienResurrectionReborn-<version>-linux-x86_64.tar.gz`
 on a Linux machine (Ubuntu/Debian build dependencies:
 `sudo tools/linux/install_deps_ubuntu.sh`). It compiles SDL3 from the
 official source release (pinned, checksum verified) and ships it in `lib/`
@@ -145,7 +145,7 @@ On macOS (or anywhere with Docker, e.g. `brew install colima docker`),
 container (`ARCH=arm64` for arm64).
 
 The renderer uses Vulkan; settings and saves live in
-`~/.local/share/AlienResurrectionLE/`.
+`~/.local/share/AlienResurrectionReborn/`.
 
 ## Shaders
 
@@ -168,7 +168,7 @@ Options override `config.ini` for one run; most are for testing.
 | Option | Meaning |
 | --- | --- |
 | `--version` | print the build ID and exit |
-| `--import-card PATH` | copy a raw 128 KiB card to an unoccupied ARLE slot and exit |
+| `--import-card PATH` | copy a raw 128 KiB card to an unoccupied Reborn slot and exit |
 | `--pgxp`, `--hd-textures`, `--automap`, `--extra-ammo`, `--limit-flashes`, `--infinite-flashlight` | opt into individual features |
 | `--play` | start the game directly, without the launcher |
 | `--disc PATH` | disc image: the `.cue` file or its folder (looks for `ISO/` in the working directory, `../ISO/` beside the application, then `AlienResurrectionBinary/`) |
@@ -230,6 +230,6 @@ docs/             building, architecture and reverse-engineering notes
 docs/media/       README screenshots and animations
 ```
 
-Local comparison media in `out/AlienResurrectionLE-media` can be captured from your own disc with
+Local comparison media in `out/AlienResurrectionReborn-media` can be captured from your own disc with
 `tools/make_media.sh` (headless runs of the port, scripted input, and
 ffmpeg), so they can be regenerated after changes.

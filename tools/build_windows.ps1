@@ -14,7 +14,7 @@ $sdk = (Resolve-Path -LiteralPath $SdlPrefix).Path
 $version = (Get-Content -LiteralPath (Join-Path $root 'VERSION') -Raw).Trim()
 if (!$OutputDir) { $OutputDir = Join-Path $BuildDir 'release' }
 $suffix = if ($PrivateSources) { '-private' } else { '' }
-$package = Join-Path $OutputDir "AlienResurrectionLE-$version-windows-x64$suffix"
+$package = Join-Path $OutputDir "AlienResurrectionReborn-$version-windows-x64$suffix"
 if (Test-Path -LiteralPath $package) {
     throw "Choose a fresh OutputDir to preserve the existing package $package"
 }
@@ -32,12 +32,12 @@ if ($PrivateSources) {
 cmake -S $root -B $BuildDir -G Ninja -DCMAKE_BUILD_TYPE=Release @game `
     -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++ "-DCMAKE_PREFIX_PATH=$sdk"
 if ($LASTEXITCODE) { throw 'CMake configuration failed' }
-cmake --build $BuildDir --target AlienResurrectionLE -j $Jobs
+cmake --build $BuildDir --target AlienResurrectionReborn -j $Jobs
 if ($LASTEXITCODE) { throw 'Compilation failed' }
 
 $null = New-Item -ItemType Directory -Path (Join-Path $package 'licenses')
-$exe = Join-Path $package 'AlienResurrectionLE.exe'
-Copy-Item -LiteralPath (Join-Path $BuildDir 'AlienResurrectionLE.exe') -Destination $exe
+$exe = Join-Path $package 'AlienResurrectionReborn.exe'
+Copy-Item -LiteralPath (Join-Path $BuildDir 'AlienResurrectionReborn.exe') -Destination $exe
 strip.exe $exe
 if ($LASTEXITCODE) { throw 'Could not strip the executable' }
 Copy-Item -LiteralPath (Join-Path $sdk 'bin/SDL3.dll') -Destination $package

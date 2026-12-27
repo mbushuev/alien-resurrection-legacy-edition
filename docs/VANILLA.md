@@ -1,10 +1,10 @@
 # Vanilla Restoration
 
-Alien Resurrection: Legacy Edition uses the USA PlayStation release as its first reference. The [research log](research/2026-12-26-windows.md) separates observations from the upstream port, local ARLE runs and the supplied DuckStation build.
+Alien Resurrection: Reborn uses the USA PlayStation release as its first reference. The [research log](research/2026-12-26-windows.md) separates observations from the upstream port, local Reborn runs and the supplied DuckStation build.
 
 ## What changes on a clean profile
 
-| Area | AlienReRecomp at the fork | ARLE v0.1.0-dev |
+| Area | AlienReRecomp at the fork | Reborn v0.1.0-dev |
 | --- | --- | --- |
 | Rendering | Widescreen, 4×, PGXP, replacement artwork and filtered scaling | 4:3, 1×, original geometry, disc textures, sharp scaling |
 | Timing | 300% adaptive, load cap bypass | 100% with RAM, instruction cache and GPU waits, original VSync(3) during section loads |
@@ -41,7 +41,7 @@ Reserve `vanilla-baseline` until this work is verified.
 
 ## Identity audit
 
-The project, CMake executable target, Windows and Linux binaries, metadata, launcher and overlay, configuration root, logging, diagnostics, package scripts, media output, documentation and CI use the ARLE identity. `VERSION` is independent of upstream tags. GitHub Actions only builds interpreted packages. No publishing or tag deletion workflow is enabled.
+The project, CMake executable target, Windows and Linux binaries, metadata, launcher and overlay, configuration root, logging, diagnostics, package scripts, media output, documentation and CI use the Reborn identity. `VERSION` is independent of upstream tags. GitHub Actions only builds interpreted packages. No publishing or tag deletion workflow is enabled.
 
 Keep the following references intact.
 

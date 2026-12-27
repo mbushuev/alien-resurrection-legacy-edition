@@ -1,5 +1,5 @@
 /*
- * Alien Resurrection: Legacy Edition — Localization & Prompt Tokenizer Engine
+ * Alien Resurrection: Reborn — Localization & Prompt Tokenizer Engine
  * C99 implementation (zero external dependencies).
  */
 #include "loc_engine.h"

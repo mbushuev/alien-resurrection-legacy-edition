@@ -1,4 +1,4 @@
-Alien Resurrection: Legacy Edition
+Alien Resurrection: Reborn
 Original vision. Modern hardware.
 
 This is a development build. This unofficial independent
@@ -17,13 +17,13 @@ Requirements
 Getting started
 ---------------
 1. Keep the package contents together.
-2. Open Alien Resurrection Legacy Edition.app.
-3. On a fresh profile choose Legacy Edition or Vanilla.
+2. Open Alien Resurrection Reborn.app.
+3. On a fresh profile choose Reborn or Vanilla.
 4. Choose Select disc image if needed, then Start game.
 
 Use Play mode to switch later. Existing settings stay until you pick
 a preset. Both presets keep the original damage and ammo settings.
-- Legacy Edition for PC. Widescreen 16:9, 2x resolution, mouse look,
+- Reborn for PC. Widescreen 16:9, 2x resolution, mouse look,
   modern controls, dynamic lighting and a 60 FPS target in USA gameplay.
   HD text, HUD and wheels require the separate presentation pack.
 - Vanilla for the original 4:3 presentation, controls and timing.
@@ -32,7 +32,7 @@ F2 opens the host menu. F11 toggles fullscreen.
 Use F2 > Save game or Load game for Quicksave and nine manual slots.
 Select a slot for its picture and date. Use Left or Right on Load game
 to switch to the backup after an overwrite. F5 and F9 use only Quicksave
-and are enabled in Legacy Edition. Older snapshots have no picture
+and are enabled in Reborn. Older snapshots have no picture
 until saved again. Keep using memory card stations for long-term saves.
 
 The original contains flashing lights. Settings offers a limiter
@@ -42,7 +42,7 @@ The development app is ad-hoc signed and has not been notarized.
 
 Files
 -----
-~/Library/Application Support/AlienResurrectionLE/
+~/Library/Application Support/AlienResurrectionReborn/
 Settings are in config.ini. Save at a station to write memcard0.mcr.
 With the game closed, use --import-card PATH to copy a raw 128 KiB card
 only if memcard0.mcr is absent. Use --save-dir DIR for a new profile.

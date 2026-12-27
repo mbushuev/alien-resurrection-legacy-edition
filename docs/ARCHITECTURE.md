@@ -1,6 +1,6 @@
-# Alien Resurrection: Legacy Edition — architecture
+# Alien Resurrection: Reborn — architecture
 
-This document builds on the original AlienReRecomp technical notes by Diego de Dios and contributors. Historical verification figures describe upstream experiments. See [Vanilla Restoration](VANILLA.md) for active defaults and [local measurements](research/2026-12-26-windows.md) for ARLE test coverage.
+This document builds on the original AlienReRecomp technical notes by Diego de Dios and contributors. Historical verification figures describe upstream experiments. See [Vanilla Restoration](VANILLA.md) for active defaults and [local measurements](research/2026-12-26-windows.md) for Reborn test coverage.
 
 The port keeps the original game logic intact by translating the MIPS
 machine code to C, and replaces everything *underneath* the game (BIOS,
@@ -576,7 +576,7 @@ The game restores its own saved options at boot. No upstream config files are im
 
 ### Storage
 
-`SDL_GetPrefPath(NULL, "AlienResurrectionLE")` or the explicit `--save-dir` selects
+`SDL_GetPrefPath(NULL, "AlienResurrectionReborn")` or the explicit `--save-dir` selects
 the root for settings, quick state and cards. Blank slots stay in memory until a
 write. `--import-card` checks size, MC signature, checksums and block references
 before creating the first slot exclusively. The runtime refuses to replace
@@ -589,7 +589,7 @@ image in the same folder and check for external edits before renaming it.
   `tools/build_windows.sh`); MSVC is not supported because the generated
   code uses GNU C extensions.
 * GUI program (`SDL_main.h` supplies `WinMain`). Started from a terminal it
-  respects redirection or attaches to that console. Otherwise output goes to `AlienResurrectionLE.log` in the
+  respects redirection or attaches to that console. Otherwise output goes to `AlienResurrectionReborn.log` in the
   data folder (`src/platform/win32.c`).
 * The manifest selects UTF-8 as the process code page, so `fopen`,
   `opendir` and friends accept the UTF-8 paths SDL hands out (user names or

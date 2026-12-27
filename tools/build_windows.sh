@@ -1,6 +1,6 @@
 #!/bin/sh
 # Build the Windows release: cross-compile with MinGW-w64 and package
-#   build-win/release/AlienResurrectionLE-<version>-windows-x64.zip
+#   build-win/release/AlienResurrectionReborn-<version>-windows-x64.zip
 #
 # The release contains no game code (GAME_CODE=interpreted): players point
 # it at their own disc image. Needs MinGW-w64 (brew install mingw-w64, or
@@ -45,12 +45,12 @@ if [ "$GAME_CODE" != interpreted ]; then
     exit 0
 fi
 VERSION=$(cat VERSION)
-NAME=AlienResurrectionLE-$VERSION-windows-x64
+NAME=AlienResurrectionReborn-$VERSION-windows-x64
 PKG=$OUT/release/$NAME
 rm -rf "$PKG" "$PKG.zip"
 mkdir -p "$PKG/licenses"
-cp $OUT/AlienResurrectionLE.exe "$PKG/"
-x86_64-w64-mingw32-strip "$PKG/AlienResurrectionLE.exe"
+cp $OUT/AlienResurrectionReborn.exe "$PKG/"
+x86_64-w64-mingw32-strip "$PKG/AlienResurrectionReborn.exe"
 cp "$SDL_PREFIX/bin/SDL3.dll" "$PKG/"
 cp -R $OUT/textures "$PKG/"
 cp packaging/windows/README.txt "$PKG/README.txt"

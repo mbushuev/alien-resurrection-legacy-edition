@@ -3,7 +3,7 @@
 #
 #   tools/make_media.sh
 #
-# Needs a built ./build/AlienResurrectionLE, ffmpeg, and the disc image in
+# Needs a built ./build/AlienResurrectionReborn, ffmpeg, and the disc image in
 # ../ISO/ (or DISC=path). Most captures are headless and
 # take seconds; the launcher and in-game overlay captures open a window
 # (about a minute; don't move the mouse over it). Uses a scratch save
@@ -24,9 +24,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-BIN=${BIN:-./build/AlienResurrectionLE}
+BIN=${BIN:-./build/AlienResurrectionReborn}
 DISC=${DISC:-../ISO}
-OUT=out/AlienResurrectionLE-media
+OUT=out/AlienResurrectionReborn-media
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 mkdir -p "$OUT"

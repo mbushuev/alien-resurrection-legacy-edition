@@ -1,9 +1,9 @@
 [Desktop Entry]
 Type=Application
-Name=Alien Resurrection: Legacy Edition
+Name=Alien Resurrection: Reborn
 Comment=Unofficial preservation project based on AlienReRecomp. Requires your own disc.
 # Replace /path/to with the folder you extracted the game to
-Exec=/path/to/AlienResurrectionLE
-Icon=/path/to/AlienResurrectionLE.png
+Exec=/path/to/AlienResurrectionReborn
+Icon=/path/to/AlienResurrectionReborn.png
 Terminal=false
 Categories=Game;ActionGame;

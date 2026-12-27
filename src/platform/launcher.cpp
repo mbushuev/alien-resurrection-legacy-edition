@@ -518,7 +518,7 @@ void draw_modes(ImDrawList *dl) {
         dl->AddRect(card.Min, card.Max, active ? C_ACCENT : C_FAINT, 5*u, 0, active ? 2*u : u);
         float tx = left+24*u;
         label(dl, tx, y+135*u, 16, i ? C_TEXT : C_ACCENT, i ? ui_text("ORIGINAL PRESENTATION", "КАК НА PLAYSTATION") : ui_text("RECOMMENDED FOR PC", "РЕКОМЕНДУЕМ ДЛЯ ПК"));
-        dl->AddText(L.f_title, 32*u, {tx,y+170*u}, C_HOT, i ? "VANILLA" : "LEGACY EDITION");
+        dl->AddText(L.f_title, 32*u, {tx,y+170*u}, C_HOT, i ? "VANILLA" : "REBORN");
         dl->AddLine({tx,y+222*u}, {left+444*u,y+222*u}, C_FAINT);
         const char *legacy[] = {ui_text("16:9   /   2x   /   Stabilized geometry", "16:9   /   2×   /   Стабилизация геометрии"), ui_text("60 FPS target in USA gameplay", "Цель — 60 кадров/с в версии США"),
                                 ui_text("Mouse look and modern controls", "Обзор мышью и управление для ПК"), ui_text("Dynamic lighting and optional HD HUD", "Динамический свет и HD-интерфейс с пакетом")};
@@ -531,7 +531,7 @@ void draw_modes(ImDrawList *dl) {
     if (!L.first_run && (nav_back() || hot_rect(dl, {{x,y+482*u},{x+170*u,y+527*u}}, false, ui_text("BACK", "НАЗАД"))))
         open_page(PAGE_MAIN);
     if (hot_rect(dl, {{x+605*u,y+482*u},{x+960*u,y+527*u}}, true,
-                 L.mode_sel ? ui_text("CHOOSE VANILLA", "ВЫБРАТЬ VANILLA") : ui_text("CHOOSE LEGACY", "ВЫБРАТЬ LEGACY"))) chosen = L.mode_sel;
+                 L.mode_sel ? ui_text("CHOOSE VANILLA", "ВЫБРАТЬ VANILLA") : ui_text("CHOOSE REBORN", "ВЫБРАТЬ REBORN"))) chosen = L.mode_sel;
     if (chosen >= 0) {
         int mode = chosen ? PRESET_VANILLA : PRESET_LEGACY;
         settings_preset(L.cfg, mode);
@@ -546,7 +546,7 @@ void draw_modes(ImDrawList *dl) {
 void draw_main(ImDrawList *dl) {
     enum { M_START, M_DISC, M_MODE, M_SETTINGS, M_CONTROLS, M_ABOUT, M_QUIT, M_COUNT };
     const int preset = settings_profile(L.cfg);
-    const char *mode = preset == PRESET_LEGACY ? ui_text("PLAY MODE   /   LEGACY", "РЕЖИМ   /   LEGACY") :
+    const char *mode = preset == PRESET_LEGACY ? ui_text("PLAY MODE   /   REBORN", "РЕЖИМ   /   REBORN") :
                        preset == PRESET_VANILLA ? ui_text("PLAY MODE   /   VANILLA", "РЕЖИМ   /   VANILLA") : ui_text("PLAY MODE   /   CUSTOM", "РЕЖИМ   /   СВОЙ");
     const char *const items[M_COUNT] = {ui_text("START GAME", "НАЧАТЬ ИГРУ"), ui_text("SELECT DISC IMAGE", "ВЫБРАТЬ ОБРАЗ ДИСКА"), mode, ui_text("SETTINGS", "НАСТРОЙКИ"),
                                                ui_text("CONTROLS", "УПРАВЛЕНИЕ"), ui_text("ABOUT", "О ПРОЕКТЕ"), ui_text("QUIT", "ВЫХОД")};
@@ -555,7 +555,7 @@ void draw_main(ImDrawList *dl) {
     float step = size * L.U * 1.38f;
     float y0 = fminf(L.S.y * 0.61f, L.S.y * 0.90f - step * M_COUNT);
     text_spaced(dl, L.f_title, 21 * L.U, L.S.x * 0.5f, y0 - 43 * L.U, C_ACCENT,
-                L.art ? "LEGACY EDITION" : ARLE_TITLE, 5 * L.U);
+                L.art ? "REBORN" : ARLE_TITLE, 5 * L.U);
     const bool dim[M_COUNT] = {!ok};
     int activate = menu(dl, items, M_COUNT, &L.menu_sel, y0, dim, size);
     switch (activate) {
@@ -580,13 +580,13 @@ void draw_main(ImDrawList *dl) {
             "Original vision. Modern hardware.\n\n"
             "Original PlayStation game by Argonaut Games (2000).\n"
             "Recompilation and runtime by Diego de Dios and the AlienReRecomp contributors.\n"
-            "Legacy Edition adds modern graphics alongside a separate Vanilla reference.\n\n"
+            "Reborn adds modern graphics alongside a separate Vanilla reference.\n\n"
             "Unofficial fan project with no affiliation or endorsement.\n"
             "Game content and trademarks belong to their respective owners.",
             ARLE_TITLE "\n" ARLE_BUILD "  /  Независимый фанатский проект\n\n"
             "Оригинальную игру для PlayStation выпустила Argonaut Games в 2000 году.\n"
             "Рекомпилятор и среду выполнения разработали Диего де Диос и участники AlienReRecomp.\n"
-            "Legacy Edition добавляет современные возможности и сохраняет исходный режим Vanilla.\n\n"
+            "Reborn добавляет современные возможности и сохраняет исходный режим Vanilla.\n\n"
             "Проект не связан с правообладателями и не получил их официального одобрения.\n"
             "Права на игру и товарные знаки принадлежат их владельцам."), L.win);
         break;
@@ -621,7 +621,7 @@ void draw_main(ImDrawList *dl) {
         SDL_strlcpy(ctl, tr("Keyboard & mouse"), sizeof ctl);
     }
     SDL_free(pads);
-    const char *ver = "ARLE  " ARLE_BUILD;
+    const char *ver = "REBORN  " ARLE_BUILD;
     float vw = text_size(L.f_body, fs, ver).x;
     dl->AddText(L.f_body, fs, ImVec2(L.S.x - mx - vw, fy), C_DIM, ver);
     float cw = text_size(L.f_body, fs, ctl).x;
@@ -759,7 +759,7 @@ void draw_pause(ImDrawList *dl) {
     float step = 34 * L.U * 1.38f;
     float y0 = L.S.y * 0.5f - step * P_COUNT * 0.5f + 30 * L.U;
     menu_panel(dl, y0 - 128 * L.U, y0 + step * P_COUNT + 14 * L.U, 560 * L.U);
-    header(dl, ui_text("ARLE  /  PAUSED", "ARLE  /  ПАУЗА"), L.S.x * 0.5f, y0 - 92 * L.U);
+    header(dl, ui_text("REBORN  /  PAUSED", "REBORN  /  ПАУЗА"), L.S.x * 0.5f, y0 - 92 * L.U);
     int activate = menu(dl, names, P_COUNT, &L.menu_sel, y0, nullptr);
     if (nav_back()) activate = P_RESUME;
     switch (activate) {
@@ -778,7 +778,7 @@ void draw_pause(ImDrawList *dl) {
     float fs = 17 * L.U, fy = L.S.y - fs - 18 * L.U, mx = 28 * L.U;
     dl->AddText(L.f_body, fs, ImVec2(mx, fy), C_DIM,
                 ui_text("F2 or Select + Start on a controller: resume", "F2 или Select + Start на геймпаде для возврата в игру"));
-    const char *ver = "ARLE  " ARLE_BUILD;
+    const char *ver = "REBORN  " ARLE_BUILD;
     float vw = text_size(L.f_body, fs, ver).x;
     dl->AddText(L.f_body, fs, ImVec2(L.S.x - mx - vw, fy), C_DIM, ver);
 }
@@ -1029,7 +1029,7 @@ void description(ImDrawList *dl, const ImRect &r) {
 void draw_settings(ImDrawList *dl) {
     Settings *c = L.cfg;
     nav_begin();
-    ImRect cr = panel(dl, "ALIEN RESURRECTION LE  /  SETTINGS");
+    ImRect cr = panel(dl, "ALIEN RESURRECTION: REBORN  /  SETTINGS");
     float desc_h = 76 * L.U;
     ImGui::SetCursorScreenPos(cr.Min);
     ImGui::BeginChild("rows", ImVec2(cr.GetWidth(), cr.GetHeight() - desc_h), ImGuiChildFlags_None,
@@ -1040,17 +1040,17 @@ void draw_settings(ImDrawList *dl) {
 
     if (!ig) {
         section("PLAY PROFILE");
-        static const char *const modes[] = {"Vanilla", "Legacy Edition", "Custom"};
+        static const char *const modes[] = {"Vanilla", "Reborn", "Custom"};
         int mode = settings_profile(c);
         if (choice("Preset", &mode, modes, mode == PRESET_CUSTOM ? 3 : 2,
-                   "Vanilla restores the original PS1 experience. Legacy Edition targets 60 FPS with "
+                   "Vanilla restores the original PS1 experience. Reborn targets 60 FPS with "
                    "modern controls, HD HUD, HD text, and per-pixel lighting.")) {
             settings_preset(c, mode);
             settings_preset(L.saved, mode);
             L.dirty = true;
         }
     }
-    section("LEGACY EDITION");
+    section("REBORN");
     ImGui::BeginDisabled(hw_only);
     hw_only_tag();
     if (toggle("HD text & localization", &c->hd_text,
@@ -1295,12 +1295,12 @@ void draw_settings(ImDrawList *dl) {
         mark(&c->show_fps);
 
     section("GAMEPLAY");
-    if (toggle("Legacy 60 FPS", &c->legacy_60,
+    if (toggle("Reborn 60 FPS", &c->legacy_60,
                "Target 60 FPS in USA gameplay and menus. With PGXP, the hardware renderer smooths demo camera motion between recorded updates.")) {
         if (c->legacy_60) c->cpu_pct = 100;
         mark(&c->legacy_60);
     }
-    if (toggle("Legacy balance", &c->legacy_balance,
+    if (toggle("Reborn balance", &c->legacy_balance,
                "Optional USA changes to pistol damage, late ammo pickups and selected enemy waves. "
                "Off keeps original values. Completed waves and collected ammo persist in saves."))
         mark(&c->legacy_balance);
@@ -1314,9 +1314,9 @@ void draw_settings(ImDrawList *dl) {
                     "effect the next time the game starts."
                   : "Start at the title menu, skipping the logos and the opening movie."))
         mark(&c->skip_intro);
-    section("EXTRAS / LEGACY FORK OPTIONS");
+    section("EXTRAS / REBORN OPTIONS");
     if (toggle("Enable experimental modifiers", &c->extras,
-               "Outside the Legacy Edition preset. These upstream options can affect balance and stability."))
+               "Outside the Reborn preset. These upstream options can affect balance and stability."))
         mark(&c->extras);
     ImGui::PushFont(L.f_body, 17 * L.U);
     ImGui::TextColored(ImVec4(1.0f,0.73f,0.35f,1.0f),
@@ -1468,7 +1468,7 @@ bool bind_cell(const char *id, const char *text, int row, int col, float x, floa
 void draw_controls(ImDrawList *dl) {
     Settings *c = L.cfg;
     nav_begin();
-    ImRect cr = panel(dl, "ALIEN RESURRECTION LE  /  CONTROLS");
+    ImRect cr = panel(dl, "ALIEN RESURRECTION: REBORN  /  CONTROLS");
     float desc_h = 76 * L.U;
     ImGui::SetCursorScreenPos(cr.Min);
     ImGui::BeginChild("rows", ImVec2(cr.GetWidth(), cr.GetHeight() - desc_h), ImGuiChildFlags_None,

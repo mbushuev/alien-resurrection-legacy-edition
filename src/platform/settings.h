@@ -68,7 +68,7 @@ typedef struct Settings {
     char gpu_driver[16];     /* Windows: "auto", "vulkan" or "direct3d12" */
     /* gameplay */
     bool legacy_60, legacy_balance;
-    /* Legacy Edition features (live-toggleable in F2 overlay & saved to config.ini) */
+    /* Reborn features (live-toggleable in F2 overlay & saved to config.ini) */
     bool hd_text;            /* HD UTF-8 typography, localization & 2K 16:9 screens */
     char loc_lang[8];        /* "en", "ru", "de", "fr", "es", "it" */
     int crosshair;          /* 0 original, 1..4 HD, 5 hidden */
