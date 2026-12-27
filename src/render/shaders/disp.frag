@@ -6,6 +6,7 @@ layout(set = 2, binding = 0) uniform sampler2D vram;
 layout(set = 2, binding = 1) uniform sampler2D glow_near;
 layout(set = 2, binding = 2) uniform sampler2D glow_wide;
 layout(set = 2, binding = 3) uniform sampler2D optics;
+layout(set = 2, binding = 4) uniform sampler2D weapon_mask;
 layout(set = 3, binding = 0) uniform DUni {
     vec4 rect;
     float scale; uint rgb24; uint filter_id; uint downsample;
@@ -99,7 +100,13 @@ void main() {
         float relief = mix(0.13, 1.0, smoothstep(0.015, 0.26, peak));
         vec3 indirect = lens.rgb - 64.0/255.0;
         vec3 light = halo * u.glow + indirect * relief;
-        vec3 streak = vec3(0.12, 0.49, 1.0) * lens.a;
-        o_col.rgb += (1.0 - peak) * mask * light + (1.0 - c) * streak * mask;
+        // The coverage belongs to the displayed PSX page, including any
+        // active-area crop. Mask the composite after filtering.
+        if (u.has_optics > 1.5) {
+            vec2 page = vec2(mod(u.rect.x, 384.0), u.rect.y) + v_uv * u.rect.zw;
+            mask *= 1.0 - texture(weapon_mask, page / vec2(384.0, 240.0)).r;
+        }
+        vec3 streak = vec3(0.38, 0.63, 0.86) * lens.a;
+        o_col.rgb += ((1.0 - peak) * light + (1.0 - c) * streak) * mask;
     }
 }

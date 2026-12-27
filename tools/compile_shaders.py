@@ -21,7 +21,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC = os.path.join(ROOT, 'src', 'render', 'shaders')
 OUT = os.path.join(ROOT, 'src', 'render', 'shaders_gen.h')
 SHADERS = ['draw.vert', 'draw.frag', 'blit.vert', 'blit.frag', 'disp.vert', 'disp.frag', 'glow.frag', 'hd.frag',
-           'receiver.vert', 'receiver.frag', 'optics.frag',
+           'receiver.vert', 'receiver.frag', 'coverage.frag', 'optics.frag',
            'flashlight_shadow.vert', 'flashlight_shadow.frag', 'flashlight_flux.frag',
            'lighting_perpixel.vert', 'lighting_perpixel.frag']
 

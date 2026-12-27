@@ -5,6 +5,7 @@ layout(location = 0) in vec2 v_uv;
 layout(location = 0) out vec4 o_col;
 layout(set = 2, binding = 0) uniform sampler2D src;
 layout(set = 2, binding = 1) uniform sampler2D surface;
+layout(set = 2, binding = 2) uniform sampler2D world_color;
 layout(set = 3, binding = 0, std140) uniform Params {
     vec4 rect;
     vec4 page;
@@ -26,7 +27,15 @@ void main() {
             seed.y += (texture(src,p+vec2(0,1.3)/size).a +
                        texture(src,p-vec2(0,1.3)/size).a) * (0.5*weight);
         }
-        sum.rg = max(vec2(0),seed/49.0 - 0.97 * broad);
+        // A wall or a white-hot flame has a much larger footprint than
+        // a lamp. Reject its edges as well as its centre.
+        vec2 d = vec2(6.0) / size;
+        float surround = max(max(texture(surface, v_uv + d).a, texture(surface, v_uv - d).a),
+                             max(texture(surface, v_uv + vec2(d.x,-d.y)).a,
+                                 texture(surface, v_uv + vec2(-d.x,d.y)).a));
+        float compact = (1.0 - smoothstep(0.10, 0.36, broad)) *
+                        (1.0 - smoothstep(0.20, 0.57, surround));
+        sum.rg = max(vec2(0), seed/49.0 - 0.80 * broad) * compact;
     } else if (u.rect.z > 0.0) {
         vec2 center = u.rect.xy + v_uv * u.rect.zw;
         vec2 step_px = u.rect.zw / vec2(384.0, 216.0) / 3.0;
@@ -35,18 +44,26 @@ void main() {
                 vec2 p = clamp(center + vec2(i,j) * step_px,
                                u.rect.xy + 0.5, u.rect.xy + u.rect.zw - 0.5);
                 vec3 c = texture(src, p / size).rgb;
+                // Continue the world through the viewmodel. Never blur a
+                // black cutout or turn the gun itself into a light source.
+                float covered = 0.0;
+                if (u.page.z > 0.0) {
+                    vec2 q = (u.page.xy + (p-u.rect.xy) * u.page.zw / u.rect.zw) / vec2(384.0,240.0);
+                    covered = textureLod(surface, q, 0.0).r;
+                    if (covered > 0.0) {
+                        vec4 world = textureLod(world_color, q, 0.0);
+                        c = mix(c, world.rgb / max(world.a, 0.001), covered * world.a);
+                    }
+                }
                 float peak = max(c.r, max(c.g,c.b));
                 // The blue coating catches hot luminous cores, not all
                 // saturated paint. Preserve this signal through the pyramid.
                 float energy = dot(c, vec3(0.32, 0.56, 0.12));
-                float core = smoothstep(0.42, 0.74, energy) * smoothstep(0.53, 0.83, peak);
+                float neutral = 1.0 - smoothstep(0.025, 0.105, max(c.r, c.g) - c.b);
+                float core = smoothstep(0.78, 0.96, energy) * smoothstep(0.84, 0.98, peak) * neutral * (1.0 - covered);
                 sum += vec4(c * smoothstep(0.20, 0.77, peak), core);
             }
         sum /= 9.0;
-        if (u.page.z > 0.0) {
-            vec2 q = (u.page.xy + v_uv * u.page.zw) / vec2(384.0,240.0);
-            if (textureLod(surface, q, 0.0).w < 0.0) sum = vec4(0);
-        }
     } else {
         for (int j = -1; j <= 1; ++j)
             for (int i = -1; i <= 1; ++i) {

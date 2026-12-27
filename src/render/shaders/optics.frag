@@ -10,7 +10,7 @@ layout(set = 2, binding = 4) uniform sampler2D surface;
 layout(set = 3, binding = 0, std140) uniform Lens {
     vec4 rect;
     vec4 cam;
-    vec4 enable; // geometry, lens, specular, bounce
+    vec4 enable; // inverse room fade distance (zero disables geometry), lens, specular, bounce
 } u;
 
 float edge(vec2 p) {
@@ -63,26 +63,32 @@ vec3 reflection() {
     vec2 focal = u.cam.zw / u.rect.zw;
     vec3 eye = vec3((v_uv - center) / focal, 1.0);
     if (dot(n,eye) > 0.0) n = -n;
-    vec3 ambient = contact(eye,n,s.w,focal);
-    if (u.enable.z < 0.5 || finish <= 0.255) return ambient;
+    // At grazing angles a pixel may span several floor panels. Fade
+    // before contact taps and ray intersections become under-sampled.
+    float range = s.w * length(eye) * u.enable.x;
     float nv = abs(dot(normalize(eye), n));
+    float valid = (1.0 - smoothstep(0.60, 1.95, range)) * smoothstep(0.045, 0.19, nv);
+    if (valid <= 0.0) return vec3(0);
+    vec3 ambient = contact(eye,n,s.w,focal) * valid;
+    if (u.enable.z < 0.5 || finish <= 0.255) return ambient;
     vec3 r = reflect(eye, n);
     // Project the ray in reciprocal depth. Linear screen steps correspond
     // to perspective-correct differences in 1/z, including tilted decks.
     vec2 delta = (r.xy - eye.xy * r.z) * focal;
     float speed = length(delta);
     if (speed < 0.025 || r.z < -0.5) return ambient;
-    float weight = smoothstep(0.25, 0.95, finish) * (1.0 - smoothstep(0.65, 0.98, nv));
+    float weight = valid * smoothstep(0.25, 0.95, finish) * (1.0 - smoothstep(0.65, 0.98, nv));
     vec3 light = vec3(0);
-    // Wide materials also see sources in the cone around the central
-    // reflection. Smooth screen-edge fade bounds this approximation.
+    // A small diffuse lobe keeps nearby flame reflections on rough decks.
+    // Normalize by the complete kernel, so a partially hidden footprint
+    // fades away instead of amplifying the remaining taps.
     vec3 soft = vec3(0);
-    for (int i=1; i<=9; ++i) {
-        vec2 p = v_uv + (0.047 * float(i)) * delta/speed;
+    for (int i = 1; i <= 5; ++i) {
+        vec2 p = v_uv + (0.070 * float(i)) * delta/speed;
         float zratio = receiver(p).w / s.w;
-        // A foreground silhouette ends the cone, not a new light source.
-        if (zratio < 0.55) break;
-        soft += textureLod(far_light, p, 0.0).rgb * edge(p) * smoothstep(0.55,0.93,zratio);
+        if (zratio < 0.55 || edge(p) <= 0.0) break;
+        float w = (6.0 - float(i)) / 15.0;
+        soft += textureLod(far_light, p, 0.0).rgb * (w * edge(p) * smoothstep(0.55,0.93,zratio));
     }
     float previous = 0.0;
     for (int i = 1; i <= 16; ++i) {
@@ -91,7 +97,6 @@ vec3 reflection() {
         float inv = 1.0 - t * r.z;
         if (inv < 0.12 || edge(uv) <= 0.0) break;
         float z = receiver(uv).w;
-        if (z < 0.0) break;
         if (z > 0.0 && z * inv <= s.w) {
             // Refine the first intersection. Reject foreground silhouettes
             // and the back of a wall rather than stretching them across a floor.
@@ -112,7 +117,7 @@ vec3 reflection() {
         previous = t;
     }
     float fresnel = 0.34 + 0.66 * (1.0 - nv) * (1.0 - nv);
-    vec3 reflected = (0.56 * light + 0.26 * soft) * weight * fresnel;
+    vec3 reflected = (0.56 * light + 0.28 * soft) * weight * fresnel;
     return ambient + reflected / (1.0 + 1.9 * reflected);
 }
 
@@ -122,14 +127,14 @@ float flare() {
     // The horizontal prefilter is wider than the spacing between taps.
     // Avoid dotted trails on subpixel lamps, even when panning slowly.
     float energy = 0.0;
-    for (int i = -16; i <= 16; ++i) {
-        float t = float(i) / 16.0;
-        vec2 p = v_uv + vec2(t*0.215,0.0);
-        float envelope = (1.0-abs(t)) * (1.0-0.58*abs(t));
+    for (int i = -8; i <= 8; ++i) {
+        float t = float(i) / 8.0;
+        vec2 p = v_uv + vec2(t*0.10,0.0);
+        float envelope = (1.0-abs(t)) * (1.0-abs(t));
         vec2 source = textureLod(streaks, p, 0.0).rg;
-        energy += (source.r * 0.235 + source.g * 0.11) * envelope * edge(p);
+        energy += (source.r * 0.18 + source.g * 0.08) * envelope * edge(p);
     }
-    return energy / (1.0 + energy * 1.68);
+    return energy / (1.0 + energy * 10.0);
 }
 
 void main() {

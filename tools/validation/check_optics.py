@@ -59,13 +59,21 @@ def measure(root):
             d = compare(f"s{i}", f"off{i}")
             if d.min() < 0:
                 raise ValueError(f"lens flare darkened the scene in {i}")
-            if i in (0, 1, 3, 4) and d[:, :, 2].max() < 15:
-                raise ValueError(f"missing lens streak in {i}")
+            # The beam on a wall and the floor grille used to trigger
+            # 71 and 60 levels of blue. Keep one positive hot-core control.
+            if d.max() > 12 or (d.max(axis=2) > 3).sum() > 2000:
+                raise ValueError(f"excessive lens streak in {i}")
+            if i == 3 and d[:, :, 2].max() < 2:
+                raise ValueError("no response at the clipped white core")
+            if i == 4 and d.max() > 1:
+                raise ValueError("blue flare on an amber lamp")
         for tick in PAN:
-            if compare("pan", "panoff", tick).min() < 0:
-                raise ValueError("non-additive streak during turn")
-        if compare("soft", "softoff")[:, :, 2].max() < 12:
-            raise ValueError("flare switch coupled to contrast")
+            d = compare("pan", "panoff", tick)
+            if d.min() < 0 or d.max() > 1:
+                raise ValueError(f"amber lamp triggered a streak during turn at {tick}")
+        d = compare("soft", "softoff")
+        if d.min() < 0 or not 0 < d.max() <= 8:
+            raise ValueError("invalid flare response without contrast lighting")
         if compare("guest", "guestoff").any():
             raise ValueError("changed original lighting")
         if (compare("depth", "s0").mean(axis=2) > 8).sum() < 500:
@@ -75,6 +83,12 @@ def measure(root):
         deck = d[h*55//100:h*71//100, w//5:w*4//5]
         if (deck.mean(axis=2) > 12).sum() < 500:
             raise ValueError("missing flame highlight on deck")
+        if deck.mean() > 9 or np.percentile(deck.mean(axis=2), 95) > 19:
+            raise ValueError("reflection washes out the distant deck")
+        # A patch of shadowed wall just above the barrels. Sampling the
+        # finished gun as scene light roughly doubles this patch's mean.
+        if frame("s4")[540:565, 935:975].mean() > 20:
+            raise ValueError("weapon colour leaking into wall bloom")
 
 
 def main():

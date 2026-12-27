@@ -506,7 +506,10 @@ void main() {
                 float pole = abs(dot(ray, u.cube_axis[1].xyz));
                 float area = smoothstep(0.18, 0.86, pole);
                 float edge_light = 1.0 - clamp(dot(N, V), 0.0, 1.0);
-                float sheen = 0.045 + 1.20 * area + 1.74 * edge_light * edge_light;
+                // Match the footprint limit of the screen reflection. Keep
+                // real GGX light sources independent of this approximation.
+                float fade = 1.0 - smoothstep(0.60, 1.95, cam_dist / max(u.fog_start, 1.0));
+                float sheen = (0.045 + 1.20 * area + 1.74 * edge_light * edge_light) * fade;
                 float coat = (1.0 - roughness) * (1.0 - roughness);
                 lit_spec += baked * (support * sheen * coat * 0.57 * u.specular_strength);
             }
