@@ -120,7 +120,8 @@ static struct {
     bool shadow_clear;
     uint64_t shadow_frame;
     SDL_GPUGraphicsPipeline *blit_pipe;
-    SDL_GPUGraphicsPipeline *disp_pipe, *disp_off_pipe;
+    SDL_GPUGraphicsPipeline *disp_pipe, *disp_off_pipe, *glow_pipe;
+    SDL_GPUTexture *glow[4];
     SDL_GPUSampler *nearest, *linear, *image_sampler, *texture_sampler;
     SDL_GPUGraphicsPipeline *image_pipe;
     SDL_GPUTexture *images[MAX_IMAGES];
@@ -359,9 +360,10 @@ static SDL_GPUGraphicsPipeline *make_blit_pipeline(void) {
     return p;
 }
 
-static SDL_GPUGraphicsPipeline *make_display_pipeline(SDL_GPUTextureFormat fmt) {
+static SDL_GPUGraphicsPipeline *make_display_pipeline(SDL_GPUTextureFormat fmt, bool glow) {
     SDL_GPUShader *vs = make_shader(&k_disp_vert, SDL_GPU_SHADERSTAGE_VERTEX, 0, 0);
-    SDL_GPUShader *fs = make_shader(&k_disp_frag, SDL_GPU_SHADERSTAGE_FRAGMENT, 1, 1);
+    SDL_GPUShader *fs = make_shader(glow ? &k_glow_frag : &k_disp_frag,
+                                    SDL_GPU_SHADERSTAGE_FRAGMENT, glow ? 1 : 3, 1);
     SDL_GPUColorTargetDescription ctd = {.format = fmt};
     SDL_GPUGraphicsPipelineCreateInfo ci = {
         .vertex_shader = vs,
@@ -1396,7 +1398,10 @@ static void hw_triangle(const GpuState *s, const GVtx v[3], uint32_t flags,
             ? depth_tile(tpage, v[0].uv_rect) : TILE_OTHER;
         if (tile == TILE_SIGN) {
             /* Outrank even the last of the 32 grid layers. */
-            for (int k = 0; k < 3; k++) hv[k].w *= 1.0f - 33.0f / 65536.0f;
+            for (int k = 0; k < 3; k++) {
+                hv[k].info[0] |= 1u << 27; /* Painted directional sign. */
+                hv[k].w *= 1.0f - 33.0f / 65536.0f;
+            }
         } else if (tile == TILE_OTHER && v[0].grid && v[1].grid && v[2].grid) {
             grid_order(hv, tpage, clut);
         }
@@ -1413,6 +1418,7 @@ static void hw_triangle(const GpuState *s, const GVtx v[3], uint32_t flags,
             float amount = tile == TILE_RAIL_SIDE ? 0.00032f : 0.00016f;
             float center = ((v[0].uv_rect >> 8) & 255) + 15.5f;
             for (int k = 0; k < 3; k++) {
+                hv[k].info[0] |= 1u << 26; /* Thin, overlapping ladder trim. */
                 float vdist = (hv[k].v - center) * (upright ? 1.0f : -1.0f);
                 hv[k].w += vdist * amount * fminf(hv[k].w, 19.0f);
             }
@@ -1916,6 +1922,33 @@ static void init_hd_overlay(void) {
         fatal("HD overlay: %s", SDL_GetError());
 }
 
+/* Run on the resolved game image before drawing HD overlays. No history,
+ * so rotating past a light cannot smear it over doors or the next frame. */
+static bool prepare_glow(const DisplayInfo *d) {
+    if (!g_modern_lighting || !g_contrast_lighting || !d->enabled || d->rgb24 ||
+        hd_screen_is_active() || !stage4_is_gameplay_live())
+        return false;
+    if (!H.glow_pipe)
+        H.glow_pipe = make_display_pipeline(SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, true);
+    for (int i = 0; i < 4; ++i) {
+        if (!H.glow[i])
+            H.glow[i] = make_texture(384 >> i, 216 >> i, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET |
+                                                          SDL_GPU_TEXTUREUSAGE_SAMPLER);
+        SDL_GPUColorTargetInfo ct = {.texture = H.glow[i], .cycle = true,
+            .load_op = SDL_GPU_LOADOP_DONT_CARE, .store_op = SDL_GPU_STOREOP_STORE};
+        SDL_GPURenderPass *rp = SDL_BeginGPURenderPass(H.cmd, &ct, 1, NULL);
+        SDL_BindGPUGraphicsPipeline(rp, H.glow_pipe);
+        SDL_GPUTextureSamplerBinding ts = {i ? H.glow[i-1] : H.vram, H.linear};
+        SDL_BindGPUFragmentSamplers(rp, 0, &ts, 1);
+        float s = i ? 0.0f : (float)H.S;
+        float rect[4] = {d->x*s, d->y*s, d->w*s, d->h*s};
+        SDL_PushGPUFragmentUniformData(H.cmd, 0, rect, sizeof rect);
+        SDL_DrawGPUPrimitives(rp, 3, 1, 0, 0);
+        SDL_EndGPURenderPass(rp);
+    }
+    return true;
+}
+
 static void display_pass(SDL_GPUTexture *target, SDL_GPUGraphicsPipeline *pipe,
                          int tw, int th) {
     DisplayInfo d;
@@ -1940,6 +1973,7 @@ static void display_pass(SDL_GPUTexture *target, SDL_GPUGraphicsPipeline *pipe,
             hd_ready = true;
         }
     }
+    bool glow = prepare_glow(&d);
     SDL_GPUColorTargetInfo ct = {.texture = target,
                                  .clear_color = {0, 0, 0, 1},
                                  .load_op = SDL_GPU_LOADOP_CLEAR,
@@ -1949,18 +1983,26 @@ static void display_pass(SDL_GPUTexture *target, SDL_GPUGraphicsPipeline *pipe,
         SDL_GPUViewport vp = {((float)tw - dw) / 2, ((float)th - dh) / 2, dw, dh, 0, 1};
         SDL_SetGPUViewport(rp, &vp);
         SDL_BindGPUGraphicsPipeline(rp, pipe);
-        SDL_GPUTextureSamplerBinding ts = {H.vram,
-                                           H.cfg.smooth ? H.linear : H.nearest};
-        SDL_BindGPUFragmentSamplers(rp, 0, &ts, 1);
+        SDL_GPUTextureSamplerBinding ts[] = {
+            {H.vram, H.cfg.smooth ? H.linear : H.nearest},
+            {glow ? H.glow[1] : H.vram, H.linear},
+            {glow ? H.glow[3] : H.vram, H.linear}};
+        SDL_BindGPUFragmentSamplers(rp, 0, ts, 3);
         RenderLayer source = d.rgb24 ? LAYER_FMV : LAYER_UI_2D;
         if (source == LAYER_FMV) H.layers[source]++;
         int mode = source == LAYER_FMV ? H.cfg.video.fmv_scaler : H.cfg.video.scaler;
         if (!d.rgb24 && !mode && H.cfg.smooth)
             mode = SCALE_LINEAR;
+        /* A wide torch patch already fills a large part of the screen.
+         * Compress its halo continuously, including during lamp warm-up. */
+        const Stage6FrameState *scene = stage6_get_frame();
+        float gain = glow ? 1.0f : 0.0f;
+        if (glow && scene->light_count && (scene->lights[0].flags & STAGE6_LIGHT_SPOT))
+            gain /= 1.0f + 2.0f * scene->lights[0].intensity;
         struct { float rect[4]; float scale; uint32_t rgb24, filter, down; float size[4]; } u = {
             {(float)d.x, (float)d.y, (float)d.w, (float)d.h},
             (float)H.S, d.rgb24 ? 1u : 0u, (unsigned)mode, (unsigned)H.cfg.video.downsample,
-            {dw, dh, 0, 0}};
+            {dw, dh, gain, 0}};
         SDL_PushGPUFragmentUniformData(H.cmd, 0, &u, sizeof u);
         SDL_DrawGPUPrimitives(rp, 3, 1, 0, 0);
         if (hd_ready)
@@ -2181,13 +2223,13 @@ bool render_init(SDL_Window *win, const RenderConfig *cfg) {
     H.S = cfg->software ? 1 : (cfg->scale < 1 ? 1 : cfg->scale);
     H.win = win;
     static const ShaderBlob *const shaders[] = {&k_draw_vert, &k_draw_frag, &k_blit_vert,
-                                                &k_blit_frag, &k_disp_vert, &k_disp_frag,
+                                                &k_blit_frag, &k_disp_vert, &k_disp_frag, &k_glow_frag,
                                                 &k_hd_frag};
     static const SDL_GPUShaderStage stages[] = {
         SDL_GPU_SHADERSTAGE_VERTEX, SDL_GPU_SHADERSTAGE_FRAGMENT, SDL_GPU_SHADERSTAGE_VERTEX,
         SDL_GPU_SHADERSTAGE_FRAGMENT, SDL_GPU_SHADERSTAGE_VERTEX, SDL_GPU_SHADERSTAGE_FRAGMENT,
-        SDL_GPU_SHADERSTAGE_FRAGMENT};
-    render_require_shaders(shaders, stages, 7);
+        SDL_GPU_SHADERSTAGE_FRAGMENT, SDL_GPU_SHADERSTAGE_FRAGMENT};
+    render_require_shaders(shaders, stages, 8);
     H.dev = render_create_device();
     H.d3d12 = H.dev && !strcmp(SDL_GetGPUDeviceDriver(H.dev), "direct3d12");
     render_require_shaders(NULL, NULL, 0);
@@ -2312,9 +2354,9 @@ bool render_init(SDL_Window *win, const RenderConfig *cfg) {
     if (!cfg->software && g_modern_lighting)
         init_lighting();
     H.blit_pipe = make_blit_pipeline();
-    H.disp_off_pipe = make_display_pipeline(SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM);
+    H.disp_off_pipe = make_display_pipeline(SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, false);
     if (win && !cfg->headless)
-        H.disp_pipe = make_display_pipeline(SDL_GetGPUSwapchainTextureFormat(H.dev, win));
+        H.disp_pipe = make_display_pipeline(SDL_GetGPUSwapchainTextureFormat(H.dev, win), false);
     init_hd_overlay();
 
     /* clear VRAM textures */
@@ -2361,6 +2403,9 @@ void render_shutdown(void) {
         LOGI("render", "Cache hits=%u uploads=%u bypass=%u MMPX=%u evictions=%u peak_bytes=%u deferred=%u",
             stats.hits, stats.uploads, stats.fallback, stats.magnified, stats.evictions, stats.peak, stats.deferred);
     hd_text_gpu_shutdown(H.dev);
+    if (H.glow_pipe) SDL_ReleaseGPUGraphicsPipeline(H.dev, H.glow_pipe);
+    for (int i = 0; i < 4; ++i)
+        if (H.glow[i]) SDL_ReleaseGPUTexture(H.dev, H.glow[i]);
     if (H.flux_pipe) SDL_ReleaseGPUGraphicsPipeline(H.dev, H.flux_pipe);
     if (H.surface_map) SDL_ReleaseGPUTexture(H.dev, H.surface_map);
     if (H.room_depth) SDL_ReleaseGPUTexture(H.dev, H.room_depth);

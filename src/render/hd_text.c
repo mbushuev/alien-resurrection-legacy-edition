@@ -2094,7 +2094,16 @@ static void trace_panel(const char *name, uint32_t first, float x, float y,
          name, x, y, w, h, l-border, t-border, r-border, b-border);
 }
 
-static void emit_stage4_hud(float vp_w, float vp_h) {
+static void format_ammo(char *out, size_t size, const Stage4SlotInfo *slot) {
+    char mag[16], reserve[16];
+    if (slot->magazine < 0) snprintf(mag, sizeof mag, "INF");
+    else snprintf(mag, sizeof mag, "%d%s", slot->magazine, slot->mag_pct ? "%" : "");
+    if (slot->amount < 0) snprintf(reserve, sizeof reserve, "INF");
+    else snprintf(reserve, sizeof reserve, "%d", slot->amount);
+    snprintf(out, size, "%s / %s", mag, reserve);
+}
+
+static void emit_stage4_hud(float vp_w, float vp_h, float dw, float dh) {
     if (!g_modern_controls && !g_modern_hud) return;
     Stage4HudState hud;
     stage4_snapshot_hud(&hud);
@@ -2493,7 +2502,9 @@ static void emit_stage4_hud(float vp_w, float vp_h) {
                            sel ? 244 : 130, sel ? 255 : 154, sel ? 246 : 138, wa);
 
         char stat_buf[48];
-        if (sel && hud.wheel_mode == S4_WHEEL_ITEM && sel->item_code >= 67u && sel->item_code <= 73u) {
+        if (sel && hud.wheel_mode == S4_WHEEL_WEAPON) {
+            format_ammo(stat_buf, sizeof stat_buf, sel);
+        } else if (sel && hud.wheel_mode == S4_WHEEL_ITEM && sel->item_code >= 67u && sel->item_code <= 73u) {
             snprintf(stat_buf, sizeof stat_buf, "%s", is_ru ? "ДОПУСК" : "PASS");
         } else if (sel) {
             snprintf(stat_buf, sizeof stat_buf, "%d", sel->amount < 0 ? 999 : sel->amount);
@@ -2547,11 +2558,10 @@ static void emit_stage4_hud(float vp_w, float vp_h) {
                                     96, 255, 146, wa);
                 }
 
-                /* Leave room for the bottom-right quantity and its drop
-                 * shadow, including at the native 240-line output. */
+                /* Weapon counts need a full line below the art. */
                 if (hud.wheel_mode == S4_WHEEL_WEAPON) {
-                    draw_weapon_art((int)sl->item_code, sl->icon_id, sx - 3*u*wscale, sy,
-                                    card_w - 54.0f * u * wscale, card_h - 28.0f * u * wscale,
+                    draw_weapon_art((int)sl->item_code, sl->icon_id, sx, sy - 7*u*wscale,
+                                    card_w - 54*u*wscale, 24*u*wscale,
                                     is_sel ? 255 : 228, is_sel ? 255 : 244, is_sel ? 255 : 234,
                                     wa, is_sel);
                 } else {
@@ -2561,14 +2571,27 @@ static void emit_stage4_hud(float vp_w, float vp_h) {
                                    75, 245, 122, is_sel ? (uint8_t)(125.0f * anim) : (uint8_t)(45.0f * anim));
                 }
 
-                char qty[16];
-                if (hud.wheel_mode == S4_WHEEL_ITEM && sl->item_code >= 67u && sl->item_code <= 73u)
-                    snprintf(qty, sizeof qty, "ID");
-                else
-                    snprintf(qty, sizeof qty, "%d", sl->amount < 0 ? 999 : sl->amount);
-                draw_ui_string_mid(qty, 2, 11.5f * u * wscale,
-                                   c1x - 16.0f * u * wscale, c1y - 19.0f * u * wscale, 1,
-                                   is_sel ? 160 : 240, is_sel ? 255 : 200, is_sel ? 188 : 112, wa);
+                char qty[36];
+                if (hud.wheel_mode == S4_WHEEL_WEAPON) {
+                    format_ammo(qty, sizeof qty, sl);
+                    float font = 13*u*wscale;
+                    float width = measure_ui_string_w(qty, 2, font);
+                    if (width > card_w - 28*u*wscale)
+                        font *= (card_w - 28*u*wscale) / width;
+                    float inset = fmaxf(19*u*wscale, 6.4f);
+                    draw_ui_string_mid(qty, 2, font, sx, c1y - inset, 2,
+                                       sl->magazine ? 218 : 255, sl->magazine ? 255 : 114,
+                                       sl->magazine ? 230 : 84, wa);
+                    if (g_trace_hud_layout) LOGI("ammo", "%d %s", sl->item_code, qty);
+                } else {
+                    if (sl->item_code >= 67u && sl->item_code <= 73u)
+                        snprintf(qty, sizeof qty, "ID");
+                    else
+                        snprintf(qty, sizeof qty, "%d", sl->amount < 0 ? 999 : sl->amount);
+                    draw_ui_string_mid(qty, 2, 11.5f * u * wscale,
+                                       c1x - 16.0f * u * wscale, c1y - 19.0f * u * wscale, 1,
+                                       is_sel ? 160 : 240, is_sel ? 255 : 200, is_sel ? 188 : 112, wa);
+                }
                 trace_panel("slot", content, c0x, c0y, card_w, card_h, cb);
             } else {
                 /* Unowned bay: dim recessed empty slot — ZERO silhouettes, ZERO spoilers */
@@ -2610,6 +2633,17 @@ static void emit_stage4_hud(float vp_w, float vp_h) {
         uint32_t content = T.nverts;
         draw_ui_string_mid(legend, 1, 13.5f * u, cx, ly + lh * 0.5f, 2, 212, 236, 220, wa);
         trace_panel("legend", content, cx-lw*0.5f, ly, lw, lh, 8*u);
+    }
+    if (hud.hud_visible && hud.sight >= 1 && hud.sight <= 4 && hud.wheel_mode == S4_WHEEL_NONE) {
+        /* Sample the same centre as the guest line pixel. Its projection
+         * already includes widescreen compensation. Keep a square shape. */
+        float x = (hud.aim_x + 0.5f) * vp_w / dw;
+        float y = (hud.aim_y + 0.5f) * vp_h / dh;
+        float r = fmaxf(10.0f, 16*u);
+        uint32_t begin = T.nverts;
+        push_quad(HD_TEX_FONT, x-r, y-r, x+r, y+r, -16, -16, 16, 16, 113, 244, 179, 255);
+        for (uint32_t i = begin; i < T.nverts; i++) T.verts[i].info[0] = hud.sight;
+        if (g_trace_hud_layout) LOGI("sight", "%d %d %d %.2f %.2f", hud.sight, hud.aim_x, hud.aim_y, x, y);
     }
     tint_hud(first, &hud);
 }
@@ -2926,7 +2960,7 @@ void hd_text_prepare(SDL_GPUDevice *dev, SDL_GPUCommandBuffer *cmd,
                            136, 214, 162, 225);
     }
 
-    emit_stage4_hud(vp_w, vp_h);
+    emit_stage4_hud(vp_w, vp_h, dw, dh);
 
     if (T.nverts == 0) return;
     uint32_t bytes = T.nverts * (uint32_t)sizeof(HdQuadVert);

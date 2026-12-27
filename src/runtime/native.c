@@ -736,11 +736,73 @@ static int fov_h_offset(void) {
 }
 
 void ALIEN_8001EEC0__orig(CPU *c);
+/* The standing camera follows the ground plane's normal. At a seam its
+ * horizontal offset can change by 30 world units in a single tick even
+ * with steady movement. Filter that offset, not the player's path or aim.
+ * Vertical steps use a shorter absolute filter to catch one-tick pits.
+ * Apply only to the PGXP render copy, never to the simulation or gun. */
+static void settle_eye(bool reset) {
+    static uint32_t previous, actor, room, last_move;
+    static float base[3], first[3], second[3];
+    uint32_t p = mem_r32(PLAYER_OBJ_PTR) & 0x1fffffu;
+    uint32_t cam = mem_r32(0xa49fc) & 0x1fffffu;
+    uint32_t tick = mem_r32(0xa86a8);
+    uint32_t area = mem_r16(0xa4612);
+    for (int j = 0; j < 3; j++) g_camera.step[j] = 0;
+    if (!g_modern_controls || !g_pgxp_cpu || g_region != REGION_USA ||
+        p < 0x10000 || p > 0x1ffe00 || cam < 0x10000 || cam > 0x1fffc0 ||
+        mem_r8(p + 0x171) != 0 || !stage4_is_gameplay_live()) {
+        actor = 0;
+        return;
+    }
+    unsigned dt = tick - previous;
+    reset |= actor != p || area != room || dt > 4;
+    float target[3], origin[3], delta[3];
+    for (int j = 0; j < 3; ++j) {
+        origin[j] = (int32_t)mem_r32(p + 48 + 4*j) / 4096.0f;
+        float eye = (int32_t)mem_r32(cam + 48 + 4*j) / 4096.0f;
+        target[j] = j == 1 ? eye : eye - origin[j];
+        if (fabsf(origin[j] - base[j]) > 0.125f) last_move = tick;
+        if (fabsf(origin[j] - base[j]) > 48 || fabsf(eye - origin[j]) > (j == 1 ? 155 : 52))
+            reset = true;
+    }
+    /* Idle turns already have a correct eye pivot. Give the filter time
+     * to settle after a stop, but don't delay the pivot while standing. */
+    if (reset) last_move = tick - 40;
+    reset |= tick - last_move >= 40;
+    for (int j = 0; j < 3; ++j) {
+        base[j] = origin[j];
+        float a = j == 1 ? 0.48f : 0.22f;
+        if (reset) first[j] = second[j] = target[j];
+        else for (unsigned n = 0; n < dt; ++n) {
+            first[j] += a * (target[j] - first[j]);
+            second[j] += a * (first[j] - second[j]);
+        }
+        delta[j] = target[j] - second[j];
+    }
+    previous = tick;
+    actor = p;
+    room = area;
+    for (int i = 0; i < 3; ++i) {
+        const float *v = g_camera.view[i];
+        g_camera.step[i] = v[0]*delta[0] + v[1]*delta[1] + v[2]*delta[2];
+        g_camera.view[i][3] += g_camera.step[i];
+    }
+    if (g_trace_hud_layout)
+        LOGI("ground", "%u %u %.3f %.3f %.3f %.3f %.3f %.3f", tick, (unsigned)g_gpu_flip_counter,
+             origin[0]+second[0], second[1], origin[2]+second[2],
+             g_camera.step[0], g_camera.step[1], g_camera.step[2]);
+}
+
 void ALIEN_8001EEC0(CPU *c) {
     if (g_camera.fov_deg > 0)
         mem_w16(CAMERA_H_OFFSET, (uint16_t)(int16_t)fov_h_offset());
     ALIEN_8001EEC0__orig(c);
-    if (g_pgxp) camera_observe(c->gte.ctrl, false);
+    if (g_pgxp) {
+        bool reset = !g_camera.view_valid;
+        camera_observe(c->gte.ctrl, false);
+        settle_eye(reset);
+    }
 }
 
 void ALIEN_80020848__orig(CPU *c);
@@ -898,15 +960,27 @@ void ALIEN_800343FC(CPU *c) {
  * squashed: the shift cancels what the squash does to its position. */
 void ALIEN_80034A50__orig(CPU *c);
 void ALIEN_80034A50(CPU *c) {
-    if (!g_ws_enabled) {
-        ALIEN_80034A50__orig(c);
-        return;
-    }
     uint32_t from = mem_r32(PACKET_PTR);
     ALIEN_80034A50__orig(c);
-    if (!g_ws_wide_display)
-        return;
     int x = (int16_t)mem_r16(c->r[28] + CROSSHAIR_X_GP);
+    int y = (int16_t)mem_r16(c->r[28] + CROSSHAIR_X_GP + 2);
+    uint32_t end = mem_r32(PACKET_PTR);
+    /* Let the game project and smooth the target, including aim assist.
+     * Suppress only its eight line packets, keeping every OT link intact.
+     * Unknown packet layouts fall back to the original. */
+    bool replace = g_modern_hud && g_crosshair && !mem_r32(DEMO_PLAYBACK) && end - from == 128;
+    for (uint32_t p = from; replace && p != end; p += 16)
+        replace = mem_r32(p) >> 24 == 3 && (mem_r32(p+4) >> 24 & 0xfc) == LINE_F2;
+    if (g_trace_hud_layout)
+        LOGI("aim", "%u %d %d %u %d %08x", (unsigned)g_gpu_flip_counter, x, y, end-from,
+             (int)replace, c->r[28] + CROSSHAIR_X_GP);
+    if (replace) {
+        for (uint32_t p = from; p != end; p += 16)
+            mem_w32(p, mem_r32(p) & 0xffffffu);
+        stage4_aim(x, y);
+        return;
+    }
+    if (!g_ws_enabled || !g_ws_wide_display) return;
     int dx = (int)lroundf((float)(x - HUD_MIDDLE) * (1.0f - g_ws_k) / g_ws_k);
     shift_packets(from, mem_r32(PACKET_PTR), dx, dx, 0);
 }
@@ -1231,10 +1305,10 @@ bool native_enabled(uint32_t addr) {
     case 0x8004DEA8: case 0x800519D0: return damage_enabled();
     case 0x80032530: return g_stick_direct || g_modern_controls;
     case 0x8005ECBC: return g_stick_direct || g_mouse_look || g_scripted_mouse || g_modern_controls;
-    case 0x8001EEC0: case 0x80020848: return g_camera.fov_deg > 0 || g_modern_lighting || g_trace_lighting;
+    case 0x8001EEC0: case 0x80020848: return g_camera.fov_deg > 0 || g_modern_lighting || g_trace_lighting || (g_modern_controls && g_pgxp_cpu);
     case 0x80033A9C: return g_ws_enabled || g_automap_enabled || g_modern_hud || g_modern_controls;
     case 0x800343FC: return g_ws_enabled || g_modern_hud || g_modern_controls;
-    case 0x80034A50: return g_ws_enabled;
+    case 0x80034A50: return g_ws_enabled || g_modern_hud;
     default: return false;
     }
 }

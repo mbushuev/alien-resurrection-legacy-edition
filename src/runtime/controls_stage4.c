@@ -34,6 +34,17 @@
 
 bool g_modern_controls = false;
 bool g_modern_hud = false;
+int g_crosshair = 1;
+/* Native line packets enter the ordering table two display flips before
+ * scan-out. Index by flip so duplicate presents reuse the same point. */
+static struct { uint64_t flip; int x, y; } aim[3];
+void stage4_aim(int x, int y) {
+    uint64_t display = g_gpu_flip_counter + 2;
+    unsigned i = (unsigned)(display % 3);
+    aim[i].x = x;
+    aim[i].y = y;
+    aim[i].flip = display;
+}
 bool g_trace_controls = false;
 int g_rumble_pct = 100;
 
@@ -328,6 +339,7 @@ bool stage4_is_gameplay_live(void) {
 }
 
 void stage4_reset(void) {
+    memset(aim, 0, sizeof aim);
     pulse.actor = 0;
     C4.interact_cur = C4.interact_prev = false;
     C4.reload_cur = C4.reload_prev = false;
@@ -854,6 +866,12 @@ void stage4_snapshot_hud(Stage4HudState *out) {
     out->in_gameplay = hud_gameplay_visible();
     if (!out->in_gameplay) return;
     out->hud_visible = (mem_r32(HUD_HIDDEN_FLAG) == 0u);
+    unsigned idx = (unsigned)(g_gpu_flip_counter % 3);
+    if (g_modern_hud && g_gpu_flip_counter && aim[idx].flip == g_gpu_flip_counter) {
+        out->sight = g_crosshair;
+        out->aim_x = aim[idx].x;
+        out->aim_y = aim[idx].y;
+    }
 
     /* Authentic PS1 HUD tint & fade from 0x8010C550 (handles desaturated/faded/dimmed HUD states!) */
     uint32_t hud_col = mem_r32(rg(0x8010C550u));
@@ -998,6 +1016,10 @@ void stage4_snapshot_hud(Stage4HudState *out) {
             out->slots[i].owned = owned;
             out->slots[i].active = (owned && out->active_weapon == k_weapons[i].code);
             out->slots[i].amount = ammo;
+            if (owned) {
+                int mag = inv_read_item(inv, k_weapons[i].code);
+                out->slots[i].magazine = scale_hud_amount(k_weapons[i].code, mag, &out->slots[i].mag_pct);
+            }
         }
     } else if (out->wheel_mode == S4_WHEEL_ITEM) {
         for (int i = 0; i < 8; i++) {

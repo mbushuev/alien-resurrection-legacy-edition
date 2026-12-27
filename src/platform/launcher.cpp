@@ -1091,14 +1091,20 @@ void draw_settings(ImDrawList *dl) {
                "Compact USM Auriga HD HUD with live ECG vitals, stamina bar, flashlight gauge, "
                "infection and oxygen gauges, Motion Tracker and quick item. Off restores the original PS1 HUD."))
         mark(&c->modern_hud);
+    ImGui::BeginDisabled(!c->modern_hud);
+    static const char *const sights[] = {"PS1", "Brackets", "Dot", "Broken ring", "Fine cross", "Hidden"};
+    if (choice("Crosshair", &c->crosshair, sights, 6,
+               "Follows the game's aim point. Choose the original crosshair, an HD design, or hide it."))
+        mark(&c->crosshair);
+    ImGui::EndDisabled();
     if (toggle("Modern lighting & shadows", &c->modern_lighting,
                "Requires PGXP. Per-pixel room lighting, GGX surface reflections, and 2048x2048 dynamic flashlight "
                "shadow map. Off restores original PS1 Gouraud vertex lighting."))
         mark(&c->modern_lighting);
     ImGui::BeginDisabled(!c->modern_lighting);
     if (toggle("High-contrast lighting", &c->contrast_lighting,
-               "Deeper shadows, a focused beam and textured highlights. Material detail uses the decoded "
-               "texture cache. Turn off to restore the softer lighting."))
+               "Deeper shadows, a focused beam, soft glow around lights and textured highlights. "
+               "Material detail uses the decoded texture cache. Turn off to restore the softer lighting."))
         mark(&c->contrast_lighting);
     ImGui::EndDisabled();
     ImGui::EndDisabled();

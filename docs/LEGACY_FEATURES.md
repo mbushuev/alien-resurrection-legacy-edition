@@ -21,6 +21,17 @@ The original third-stage comparison is documented in [Stage 3](STAGE3.md).
 | Shift | Sprint while stamina lasts |
 | Enter / Escape | Confirm / back in menus |
 
+Each weapon card and the selected weapon in the centre show **magazine / reserve**.
+A red count warns of an empty magazine. A percentage shows charge and
+`INF` denotes an unlimited supply. With the HD HUD enabled, use **F2 →
+Legacy Edition → Crosshair** to select brackets, a dot, a broken ring,
+a fine cross, the original PS1 sight or no sight. The game still aims
+and moves the reticle.
+
+On the US disc, modern controls with CPU PGXP smooth the standing camera
+over changes in floor slope. The player's collision position and the
+weapon continue to follow the game.
+
 The HUD reads the game's weapon, ammo, key cards, auto-doc and tracker data.
 On the US disc, the amber infection bar shows the time **remaining** after
 implantation. Treatment clears it. The blue oxygen bar appears when the
@@ -63,11 +74,14 @@ is synthesized locally, with no external sample or music.
 
 The 2048² lamp shadow uses opaque and cutout geometry submitted to the
 renderer. Alpha-blended particles, HUD sprites and the weapon do not
-cast world shadows. The lamp is the only shadow-map source. Native point and line lights retain the game's vertex illumination.
-The USA renderer reads the game's visibility masks for local highlights.
-The shader uses a matte base, untinted reflections and reduced bump at
-texture edges. It cannot
-recover missing geometry or provide light transport through glass.
+cast world shadows. The USA renderer reads native visibility masks for
+point and line lights and can shadow up to four local sources.
+
+**High-contrast lighting** adds a wider falloff for native lights,
+a material response to baked vertex colours and a soft glow from bright
+pixels before the HD overlay. Where only baked colours exist, the sheen
+is a local estimate. It cannot recover missing lamp positions, geometry
+or light transport through glass.
 
 ## Command line
 
@@ -75,7 +89,9 @@ recover missing geometry or provide light transport through glass.
 - `--profile legacy` preserves the old Stage 3 benchmark preset.
 - `--profile modern` selects the current Legacy preview.
 - `--loc ru --prompt-style pc` selects Russian HD text and keyboard prompts.
+- `--crosshair 0..5` selects PS1, brackets (default), dot, broken ring, fine cross or hidden.
 - `--no-modern-lighting` restores original lighting.
+- `--no-contrast-lighting` keeps modern shadows with the softer light preset.
 - `--no-flashlight-shadows` keeps the new beam but skips its shadow pass.
 - `--force-flashlight` tests rendering at full brightness and bypasses the
   battery and switch for the beam. Leave it off during normal play.

@@ -403,6 +403,7 @@ static void rtp(CPU *c, int v, int sf, int lm, int last) {
             else if (g_camera.view_valid) {
                 /* The camera setup can leave the preceding frame's matrix
                  * loaded until the next room draw, especially during turns. */
+                for (int i = 0; i < 3; ++i) pos[i] += g_camera.step[i];
                 if (memcmp(eye.ctrl, C, sizeof eye.ctrl))
                     observe_eye(C);
                 if (eye.valid) {

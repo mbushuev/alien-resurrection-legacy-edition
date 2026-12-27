@@ -23,6 +23,8 @@ typedef struct Stage4SlotInfo {
     int icon_id;             /* UiIconId from ui_icons_atlas.h */
     bool owned;              /* currently present in PS1 inventory */
     bool active;             /* currently equipped / toggled on */
+    int magazine;
+    bool mag_pct;
     int amount;              /* ammo count or item quantity / battery % */
 } Stage4SlotInfo;
 
@@ -40,6 +42,7 @@ typedef struct Stage4Gauge {
 
 typedef struct Stage4HudState {
     bool in_gameplay;
+    int sight, aim_x, aim_y;
     bool hud_visible;
     float hud_fade;          /* 0.0..1.0 authentic PS1 HUD fade/brightness from 0x8010C550 */
     float hud_tint_r;        /* 0.0..1.0 authentic PS1 stage/fade RGB tint */
@@ -83,6 +86,8 @@ typedef struct Stage4HudState {
 } Stage4HudState;
 
 extern bool g_modern_controls;
+extern int g_crosshair;
+void stage4_aim(int x, int y);
 extern bool g_modern_hud;    /* true = suppress old PS1 HUD & draw unified FATHER HD HUD */
 extern bool g_trace_controls;
 extern int g_rumble_pct;     /* 0..100 */

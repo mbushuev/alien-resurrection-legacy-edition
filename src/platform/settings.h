@@ -71,6 +71,7 @@ typedef struct Settings {
     /* Legacy Edition features (live-toggleable in F2 overlay & saved to config.ini) */
     bool hd_text;            /* HD UTF-8 typography, localization & 2K 16:9 screens */
     char loc_lang[8];        /* "en", "ru", "de", "fr", "es", "it" */
+    int crosshair;          /* 0 original, 1..4 HD, 5 hidden */
     int prompt_style;        /* 0=pc, 1=xbox, 2=ps, 3=switch */
     bool modern_controls;    /* split E/R/F, radial wheels, stamina sprint, mouse wheel */
     bool modern_hud;         /* compact HD USM Auriga HUD (off = original PS1 HUD) */

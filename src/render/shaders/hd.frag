@@ -8,7 +8,39 @@ layout(location = 2) flat in uvec4 v_info;
 layout(location = 0) out vec4 o_col;
 layout(set = 2, binding = 0) uniform sampler2D image;
 
+// Signed distances in 720-line HUD units. The dark keyline keeps a
+// precise white centre legible over lamps as well as dark corridors.
+float capsule(vec2 p, vec2 a, vec2 b) {
+    vec2 d = b-a;
+    return length(p-a-d*clamp(dot(p-a,d)/dot(d,d), 0.0, 1.0));
+}
+
 void main() {
+    if (v_info.x >= 1u && v_info.x <= 4u) {
+        vec2 p = abs(v_uv);
+        float radius = length(p);
+        float dot_d = radius - (v_info.x == 2u ? 1.85 : 1.08);
+        float arms = 32.0;
+        if (v_info.x == 1u) {
+            // Chamfered open brackets and short range marks.
+            arms = min(capsule(p, vec2(8,0), vec2(8,3.8)),
+                       capsule(p, vec2(8,3.8), vec2(5.8,6))) - 0.68;
+            arms = min(arms, capsule(p, vec2(10.5,0), vec2(12,0)) - 0.55);
+        } else if (v_info.x == 3u) {
+            arms = max(abs(radius-7.8)-0.69, 1.9-min(p.x,p.y));
+            arms = min(arms, capsule(vec2(max(p.x,p.y),min(p.x,p.y)),
+                                    vec2(6.6,0), vec2(10,0)) - 0.57);
+        } else if (v_info.x == 4u) {
+            arms = capsule(vec2(max(p.x,p.y),min(p.x,p.y)), vec2(4,0), vec2(10,0))-0.54;
+        }
+        float aa = max(fwidth(v_uv.x), 0.25);
+        float d = min(arms, dot_d);
+        float stroke = 1.0 - smoothstep(-0.56*aa, 0.56*aa, d);
+        float coverage = 1.0 - smoothstep(-0.64*aa, 0.64*aa, d - 1.0);
+        vec3 pigment = dot_d < arms ? vec3(1.0) : v_col.rgb;
+        o_col = vec4(mix(vec3(0.01),pigment,stroke)*coverage, coverage) * v_col.a;
+        return;
+    }
     vec4 t = texture(image, v_uv);
     o_col = vec4(t.rgb * v_col.rgb, t.a) * v_col.a;
 }

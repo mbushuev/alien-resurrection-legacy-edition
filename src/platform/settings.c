@@ -153,6 +153,7 @@ void settings_defaults(Settings *s) {
     s->stick_curve = 1;
     s->hd_text = false;
     snprintf(s->loc_lang, sizeof s->loc_lang, "en");
+    s->crosshair = 1;
     s->prompt_style = 0;
     s->modern_controls = false;
     s->modern_hud = false;
@@ -479,6 +480,7 @@ bool settings_load(Settings *s, const char *path) {
                 else if (!SDL_strcasecmp(v, "switch")) s->prompt_style = 3;
                 else s->prompt_style = 0;
             } else if (!strcmp(k, "modern_controls")) s->modern_controls = parse_bool(v);
+            else if (!strcmp(k, "crosshair")) s->crosshair = clampi(atoi(v), 0, 5);
             else if (!strcmp(k, "modern_hud")) s->modern_hud = parse_bool(v);
             else if (!strcmp(k, "contrast_lighting")) s->contrast_lighting = parse_bool(v);
             else if (!strcmp(k, "modern_lighting")) s->modern_lighting = parse_bool(v);
@@ -569,9 +571,9 @@ bool settings_save(const Settings *s, const char *path) {
     static const char *const prompt_names[] = {"pc", "xbox", "ps", "switch"};
     int ps = (s->prompt_style >= 0 && s->prompt_style < 4) ? s->prompt_style : 0;
     fprintf(f, "[legacy]\nhd_text = %s\nloc_lang = %s\nprompt_style = %s\n"
-               "modern_controls = %s\nmodern_hud = %s\nmodern_lighting = %s\ncontrast_lighting = %s\n\n",
+               "modern_controls = %s\nmodern_hud = %s\ncrosshair = %d\nmodern_lighting = %s\ncontrast_lighting = %s\n\n",
             tf[s->hd_text], s->loc_lang[0] ? s->loc_lang : "en", prompt_names[ps],
-            tf[s->modern_controls], tf[s->modern_hud], tf[s->modern_lighting], tf[s->contrast_lighting]);
+            tf[s->modern_controls], tf[s->modern_hud], s->crosshair, tf[s->modern_lighting], tf[s->contrast_lighting]);
     fprintf(f, "[gameplay]\nquick_save = %s\nlegacy_60 = %s\nlegacy_balance = %s\n\n",
             tf[s->quick_save], tf[s->legacy_60], tf[s->legacy_balance]);
     fprintf(f, "# Noncanonical upstream modifiers can affect stability and balance.\n"

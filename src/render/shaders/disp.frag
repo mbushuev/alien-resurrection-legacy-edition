@@ -3,10 +3,12 @@
 layout(location = 0) in vec2 v_uv;
 layout(location = 0) out vec4 o_col;
 layout(set = 2, binding = 0) uniform sampler2D vram;
+layout(set = 2, binding = 1) uniform sampler2D glow_near;
+layout(set = 2, binding = 2) uniform sampler2D glow_wide;
 layout(set = 3, binding = 0) uniform DUni {
     vec4 rect;
     float scale; uint rgb24; uint filter_id; uint downsample;
-    vec2 output_size; vec2 pad;
+    vec2 output_size; float glow; float pad;
 } u;
 #include "common.glsl"
 
@@ -37,7 +39,7 @@ float kernel(float x, uint mode) {
     return sin(a)*sin(a*0.5)*2.0/(a*a);
 }
 
-void main() {
+void resolve_scene() {
     vec2 size = u.rect.zw*(u.rgb24 != 0u ? 1.0 : u.scale);
     ivec2 extent = ivec2(size);
     vec2 pos = v_uv*size;
@@ -79,4 +81,17 @@ void main() {
         }
     }
     o_col = vec4(clamp(sum/max(total,0.00001),0.0,1.0),1.0);
+}
+
+void main() {
+    resolve_scene();
+    if (u.glow > 0.0) {
+        vec3 halo = 0.27 * texture(glow_near, v_uv).rgb + 0.49 * texture(glow_wide, v_uv).rgb;
+        // Keep the original hue of high-chroma safety paint and beacons.
+        vec3 c = o_col.rgb;
+        float peak = max(c.r, max(c.g, c.b));
+        float sat = peak - min(c.r, min(c.g, c.b));
+        float mask = 1.0 - 0.97 * smoothstep(0.10, 0.40, sat);
+        o_col.rgb += (1.0 - peak) * halo * (mask * u.glow);
+    }
 }

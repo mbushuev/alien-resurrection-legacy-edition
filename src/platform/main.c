@@ -805,6 +805,7 @@ static void apply_legacy_features(const Settings *c, bool live) {
     }
     g_modern_controls = want_controls;
     g_modern_hud = want_hud;
+    g_crosshair = c->crosshair;
     g_modern_lighting = want_lighting;
     g_contrast_lighting = want_lighting && c->contrast_lighting;
     if (!want_hd_text && !want_hud)
@@ -835,7 +836,7 @@ static void apply_live(void) {
     apply_extras(c);
     if (c->hd_text != a->hd_text || strcmp(c->loc_lang, a->loc_lang) != 0 ||
         c->prompt_style != a->prompt_style || c->modern_controls != a->modern_controls ||
-        c->modern_hud != a->modern_hud || c->pgxp != a->pgxp || c->modern_lighting != a->modern_lighting ||
+        c->modern_hud != a->modern_hud || c->crosshair != a->crosshair || c->pgxp != a->pgxp || c->modern_lighting != a->modern_lighting ||
         c->contrast_lighting != a->contrast_lighting) {
         apply_legacy_features(c, true);
         LOGI("overlay", "Legacy features: hd_text=%d lang=%s prompts=%d controls=%d hud=%d lighting=%d contrast=%d",
@@ -1409,6 +1410,13 @@ void platform_vblank(void) {
              valid ? (int32_t)mem_r32(obj + 0x30) : 0,
              valid ? (int32_t)mem_r32(obj + 0x34) : 0,
              valid ? (int32_t)mem_r32(obj + 0x38) : 0);
+        uint32_t cam = mem_r32(0x800A49FCu) & 0x1fffffu;
+        if (valid && cam >= 0x10000 && cam < 0x1fff80)
+            LOGI("eye", "%ld %u %d %d %d %d %d %d %d %d %d %d",
+                 g_frame, cam, (int32_t)mem_r32(cam+48), (int32_t)mem_r32(cam+52), (int32_t)mem_r32(cam+56),
+                 (int32_t)mem_r32(obj+68), (int32_t)mem_r32(obj+72), (int32_t)mem_r32(obj+76),
+                 (int16_t)mem_r16(obj+0x142), mem_r8(obj+0x171), (int16_t)mem_r16(cam+0x15a),
+                 (int16_t)mem_r16(cam+0x158));
         if (opt.trace_actors && valid) trace_actors();
         uint32_t inv = mem_r32(0x800A49F0u) & 0x1fffffu;
         uint32_t state = mem_r32(0x800A49ECu) & 0x1fffffu;
@@ -1640,6 +1648,7 @@ static void parse_args(int argc, char **argv) {
                    "  --renderer sw   software renderer\n"
                    "  --sharp         nearest-neighbour scaling to the window\n"
                    "  --no-vsync      present immediately (may tear, lowest latency)\n"
+                   "  --crosshair 0..5      PS1, brackets, dot, ring, cross, hidden (HD HUD)\n"
                    "  --profile vanilla|legacy|modern  original, Stage 3 or current Legacy preset\n"
                    "  --loc en|ru|de|es|fr|it    HD text with local presentation assets\n"
                    "  --prompt-style pc|ps|xbox|switch  action icons\n"
@@ -1986,6 +1995,9 @@ static void parse_args(int argc, char **argv) {
             if (g_cfg.sprint_pct <= 135) g_cfg.sprint_pct = 185;
         } else if (!strcmp(a, "--no-modern-controls")) {
             g_cfg.modern_controls = false;
+        } else if (!strcmp(a, "--crosshair") && v) {
+            g_cfg.crosshair = atoi(argv[++i]);
+            if (g_cfg.crosshair < 0 || g_cfg.crosshair > 5) fatal("Invalid crosshair");
         } else if (!strcmp(a, "--modern-hud")) {
             g_cfg.modern_hud = true;
         } else if (!strcmp(a, "--classic-hud")) {

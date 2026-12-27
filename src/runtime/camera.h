@@ -22,6 +22,7 @@ typedef struct CameraState {
     float aspect;
     uint16_t h, weapon_h;
     float view[3][4], weapon_view[3][4];
+    float step[3]; /* render-only correction in view space */
     bool view_valid, weapon_valid, drawing_weapon;
 } CameraState;
 extern CameraState g_camera;

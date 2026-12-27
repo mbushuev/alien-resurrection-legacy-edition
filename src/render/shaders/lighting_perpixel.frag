@@ -137,7 +137,7 @@ float beam_tap(vec2 st, vec2 off, float z, vec2 slope) {
     return filtered_visibility(blockers(d, st, off, z, slope), st + off);
 }
 
-float sample_flashlight_shadow(vec4 sc, vec3 Ng, vec3 ray, vec3 axis) {
+float sample_flashlight_shadow(vec4 sc, vec3 Ng, vec3 ray, vec3 axis, bool trim) {
     if (sc.w <= 0.001) return 1.0;
     vec3 proj = sc.xyz / sc.w;
     vec2 uv = vec2(proj.x * 0.5 + 0.5, 0.5 - proj.y * 0.5);
@@ -154,6 +154,10 @@ float sample_flashlight_shadow(vec4 sc, vec3 Ng, vec3 ray, vec3 axis) {
                  (du * q * sc.w / min(dot(Ng, ray), -0.01 * sc.w));
     // Allow only interpolation round-off and subpixel raster snapping.
     float z = proj.z + q * 0.000055 + 0.030 * length(slope);
+    // Front and side strips share edges with each other and their backing.
+    // Allow one small depth tolerance on the receiver only. Keep the same
+    // shadow casters, including the rungs and objects in front of the rail.
+    if (trim) z += q * min(0.012, 9.0 / max(sc.w, 1.0)) + 0.95 * length(slope);
     vec2 st = uv / u.shadow_texel_size - 0.5;
     vec4 gap = blockers(beam_depths(st), st, vec2(0), z, slope);
     float center = filtered_visibility(gap, st);
@@ -319,6 +323,7 @@ void main() {
     bool setmask  = (pflags & 8u) != 0u;
 
     bool contrast = (u.flags & F_CONTRAST) != 0u;
+    bool trim = (pflags & 1024u) != 0u;
     bool mapped = contrast && (pflags & 512u) != 0u;
     vec4 material = vec4(128.0/255.0,128.0/255.0,0.0,1.0);
     vec3 dpdx = dFdx(v_view_pos.xyz), dpdy = dFdy(v_view_pos.xyz);
@@ -407,6 +412,11 @@ void main() {
         }
         roughness = min(0.90, roughness + 0.10 * edge + 0.075 * distant);
 
+        if (trim) {
+            N = Ng;
+            roughness = 0.83;
+            cavity = 1.0;
+        }
         vec3 lit_diff = max(baked, u.ambient_rgb);
         // Preserve the artist's coloured ambient floor and bright signs.
         // Leave headroom for local light instead of brightening every wall.
@@ -418,6 +428,24 @@ void main() {
         vec3 room_base = lit_diff;
         vec3 lit_spec = vec3(0.0);
         vec3 blocked_room = vec3(0.0);
+        // Much of the ship has vertex lighting only. Use its local colour
+        // and energy for diffuse fill and a broad view-dependent reflection
+        // of the deck/ceiling. Black rooms stay black. No invented point
+        // lights, and hence no extra light crossing partitions.
+        if (contrast && !weapon && textured && !semi && !trim && (pflags & 2048u) == 0u) {
+            float power = max(baked.r, max(baked.g, baked.b));
+            float support = smoothstep(0.025, 0.62, power);
+            lit_diff += baked * cavity * (0.32 * support * (1.0 - smoothstep(0.75, 1.6, power)));
+            if ((u.flags & F_ENABLE_SPECULAR) != 0u) {
+                vec3 ray = reflect(-V, N);
+                float pole = abs(dot(ray, u.cube_axis[1].xyz));
+                float area = smoothstep(0.18, 0.86, pole);
+                float edge_light = 1.0 - clamp(dot(N, V), 0.0, 1.0);
+                float sheen = 0.05 + 1.16 * area + 0.95 * edge_light * edge_light;
+                float coat = (1.0 - roughness) * (1.0 - roughness);
+                lit_spec += baked * (support * sheen * coat * 0.18 * u.specular_strength);
+            }
+        }
         uint cell_lights = 0u;
         bool have_cell = false;
 
@@ -473,7 +501,7 @@ void main() {
                 tint *= mix(vec3(0.965, 0.985, 1.0), vec3(1.075, 1.015, 0.98), core);
                 if (weapon) atten *= 0.26;
                 float visibility = ((u.flags & F_ENABLE_SHADOWS) != 0u)
-                    ? sample_flashlight_shadow(v_shadow_coord, Ng, -to_light, L.dir) : 1.0;
+                    ? sample_flashlight_shadow(v_shadow_coord, Ng, -to_light, L.dir, trim) : 1.0;
                 if ((u.flags & F_ENABLE_BOUNCE) != 0u && atten > 0.005 && v_shadow_coord.w > 0.01) {
                     vec3 indirect = local_bounce(v_shadow_coord, Ng, -to_light, L.dir);
                     lit_diff += tint * indirect * (L.intensity * atten);
@@ -484,11 +512,15 @@ void main() {
                 // The native wall already includes its diffuse light. Bound
                 // the supplemental per-pixel detail by the local illumination.
                 float support = dot(baked, tint) / max(dot(tint, vec3(1.0)), 0.001);
-                atten *= smoothstep(0.008, 0.18, support);
                 if (contrast && !weapon) {
-                    // Concentrate the lamp on the light-facing surface.
-                    atten *= 1.32 / (1.0 + 0.6 * r2);
-                    reflectance *= 1.18;
+                    // Smooth fade through the outer half of the same radius.
+                    // Keep the original BSP mask and shadow test for each light.
+                    float falloff = 1.0 - r2 * r2;
+                    atten = 1.30 * falloff * falloff / (1.0 + 2.0 * r2);
+                    atten *= smoothstep(0.006, 0.135, support);
+                    reflectance *= 1.48;
+                } else {
+                    atten *= smoothstep(0.008, 0.18, support);
                 }
                 if (!weapon && L.shadow_slot != 0u) {
                     float vis = room_visibility(-to_light, Ng, L.radius, L.shadow_slot);
@@ -501,7 +533,7 @@ void main() {
                 }
                 vec3 direct = tint * (L.intensity * atten);
                 if (contrast && !weapon)
-                    lit_diff += min(direct * (0.84 * ndotl), baked * 1.25);
+                    lit_diff += min(direct * (0.96 * ndotl), baked * 1.60);
                 else
                     lit_diff += min(direct * (0.16 * ndotl), baked * 0.18);
                 if ((L.flags & LIGHT_SEGMENT) != 0u) reflectance *= 0.78;
