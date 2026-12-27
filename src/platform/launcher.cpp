@@ -1139,6 +1139,19 @@ void draw_settings(ImDrawList *dl) {
         mark(&c->contrast_lighting);
     ImGui::EndDisabled();
     ImGui::EndDisabled();
+    section("AUDIO");
+    {
+        static const char *const modes[] = {"Classic PS1", "Enhanced", "3D Binaural (HRTF)"};
+        bool vanilla = settings_profile(c) == PRESET_VANILLA;
+        int selected = vanilla ? 0 : c->audio_mode;
+        ImGui::BeginDisabled(vanilla);
+        if (choice("Audio mode", &selected, modes, 3,
+                   "Enhanced uses a floating-point mixer and room reverb. Use binaural audio with headphones. Vanilla keeps the PS1 mixer.")) {
+            c->audio_mode = selected;
+            mark(&c->audio_mode);
+        }
+        ImGui::EndDisabled();
+    }
     section("GRAPHICS");
     ImGui::BeginDisabled(hw_only);
     hw_only_tag();

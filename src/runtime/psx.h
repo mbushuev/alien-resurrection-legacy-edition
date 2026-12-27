@@ -225,6 +225,7 @@ int cdrom_audio_pull(int16_t *out, int frames);
 
 /* ---- SPU ---- */
 void spu_init(void);
+void spu_set_mix(int mode, bool trace);
 uint32_t spu_read16(uint32_t addr);
 void spu_write16(uint32_t addr, uint32_t v);
 void spu_dma_write(uint32_t addr, uint32_t words);

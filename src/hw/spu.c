@@ -8,6 +8,8 @@
 
 #include "psx.h"
 #include "savestate.h"
+#include "camera.h"
+#include "spu_mix.h"
 
 #define SPU_RAM_SIZE 0x80000
 #define CYCLES_PER_SAMPLE 768
@@ -41,6 +43,63 @@ typedef struct {
 } Voice;
 
 static Voice V[24];
+static int mix_mode;
+static bool trace_spatial;
+static struct {
+    Room room;
+    SpatialVoice voice[24];
+    unsigned refresh;
+    bool reverb;
+} fx;
+
+void spu_set_mix(int mode, bool trace) {
+    if (g_region != REGION_USA || mode < 0 || mode > 2) mode = 0;
+    if (mode != mix_mode) memset(&fx,0,sizeof fx);
+    mix_mode = mode;
+    trace_spatial = trace;
+    LOGI("audio","SPU mixer %d (0 PS1, 1 enhanced, 2 headphones)",mode);
+}
+
+static uint32_t sound_ptr(uint32_t addr) {
+    uint32_t p = mem_r32(addr) & 0x1fffffffu;
+    return p >= 0x10000 && p <= 0x1ffc00 && !(p&3) ? p : 0;
+}
+
+/* US ALIEN.BIN. 800278FC allocates a 20-byte voice node, 800279C8
+ * publishes both links. 80028364 updates emitter XYZ in Q12 and bypasses
+ * position for flag 400. Never spatialize a stolen or detached channel. */
+static void locate_voices(void) {
+    uint32_t manager = sound_ptr(0xa468c);
+    uint32_t pool = manager ? sound_ptr(manager+0x38) : 0;
+    uint32_t eye = sound_ptr(0xa49fc);
+    bool valid = g_camera.view_valid && eye && pool && mem_r32(pool+4)==24 &&
+                 (mem_r32(manager+8)&0x1fffffff)==0x28e6c;
+    for (unsigned i=0; i<24; ++i) {
+        SpatialVoice *v = fx.voice+i;
+        uint32_t node = pool+0x88+20*i;
+        uint32_t link = valid && V[i].phase != ADSR_OFF && mem_r16(node+12)==i
+                        ? sound_ptr(node+8) : 0;
+        uint32_t owner = link ? link-4 : 0;
+        if (!link || sound_ptr(owner+12) != node || (mem_r32(owner+0x48)&0x401)!=1 ||
+            !(mem_r32(owner+0x34)|mem_r32(owner+0x38)|mem_r32(owner+0x3c))) {
+            v->owner = 0;
+            continue;
+        }
+        float delta[3], local[3];
+        for (int j=0; j<3; ++j)
+            delta[j] = ((float)(int32_t)mem_r32(owner+0x34+j*4) -
+                        (float)(int32_t)mem_r32(eye+0x30+j*4))/4096.f;
+        for (int j=0; j<3; ++j) {
+            const float *row = g_camera.view[j];
+            local[j] = row[0]*delta[0]+row[1]*delta[1]+row[2]*delta[2];
+        }
+        if (trace_spatial && v->owner != owner)
+            LOGI("hrtf","voice %u owner %x flags %x XYZ %.1f %.1f %.1f vol %04x %04x",
+                 i,owner,mem_r32(owner+0x48),local[0],local[1],local[2],V[i].vol_l,V[i].vol_r);
+        v->owner = owner;
+        spatial_target(v,local[0],local[1],local[2]);
+    }
+}
 
 static struct {
     uint16_t main_l, main_r, rev_l, rev_r;
@@ -239,6 +298,10 @@ static void adsr_step(Voice *v) {
 }
 
 static void key_on(int i) {
+    if (mix_mode == 2) {
+        memset(fx.voice+i,0,sizeof fx.voice[i]);
+        fx.refresh = 0;
+    }
     Voice *v = &V[i];
     v->cur = (uint32_t)v->start * 8;
     v->counter = 0;
@@ -267,7 +330,7 @@ static inline int16_t voice_sample_at(Voice *v, int idx) {
     return v->hist[4 + idx];
 }
 
-static int32_t voice_tick(int i, int32_t prev_out) {
+static int32_t voice_tick(int i, int32_t prev_out, float *smooth) {
     Voice *v = &V[i];
     if (!v->decoded)
         decode_block(v);
@@ -287,6 +350,14 @@ static int32_t voice_tick(int i, int32_t prev_out) {
     adsr_step(v);
     int32_t out = (sample * v->adsr_level) >> 15;
     v->last_out = (int16_t)out;
+    /* Modulation, envelopes, decoding, IRQ and RAM keep the native path. */
+    if (mix_mode) {
+        int p = (int)(v->counter >> 12);
+        float x = ((S.non >> i)&1) ? (float)sample :
+            cubic_sample(voice_sample_at(v,p-3),voice_sample_at(v,p-2),
+                         voice_sample_at(v,p-1),voice_sample_at(v,p),(v->counter&4095)/4096.f);
+        *smooth = x*(v->adsr_level/32768.f);
+    }
 
     /* advance */
     uint32_t step = v->pitch;
@@ -416,13 +487,20 @@ static inline int16_t clamp16(int32_t v) {
     return (int16_t)(v > 32767 ? 32767 : (v < -32768 ? -32768 : v));
 }
 
+static float gain(uint16_t vol) {
+    return ((vol & 0x8000) ? 32767 : (int16_t)(vol<<1)) / 32768.f;
+}
+
 void spu_generate(int16_t *out, int frames) {
     int16_t cdbuf[BATCH * 2];
     for (int f0 = 0; f0 < frames; f0 += BATCH) {
         int n = frames - f0 < BATCH ? frames - f0 : BATCH;
         cdrom_audio_pull(cdbuf, n);
+        if (mix_mode == 2 && fx.refresh == 0) locate_voices();
+        fx.refresh = (fx.refresh+1)&7;
         for (int k = 0; k < n; k++) {
             int32_t ml = 0, mr = 0, rl = 0, rr = 0;
+            float left=0, right=0, send_l=0, send_r=0;
             noise_tick();
             int32_t prev = 0;
             for (int i = 0; i < 24; i++) {
@@ -432,7 +510,17 @@ void spu_generate(int16_t *out, int frames) {
                     prev = 0;
                     continue;
                 }
-                int32_t s = voice_tick(i, prev);
+                float smooth=0;
+                int32_t s = voice_tick(i,prev,&smooth);
+                if (mix_mode) {
+                    float gl=gain(v->vol_l), gr=gain(v->vol_r);
+                    float a=smooth*gl, b=smooth*gr;
+                    if (mix_mode==2 && (fx.voice[i].owner || fx.voice[i].level))
+                        spatial_mix(fx.voice+i,smooth*sqrtf(.5f*(gl*gl+gr*gr)),&a,&b);
+                    left+=a;
+                    right+=b;
+                    if ((S.eon>>i)&1) { send_l+=a; send_r+=b; }
+                }
                 prev = s;
                 int32_t l = apply_vol(s, v->vol_l), r = apply_vol(s, v->vol_r);
                 ml += l;
@@ -446,6 +534,13 @@ void spu_generate(int16_t *out, int frames) {
                 /* CD input volume is a plain signed 16-bit factor */
                 int32_t cl = (cdbuf[k * 2] * (int16_t)S.cd_l) >> 15;
                 int32_t cr = (cdbuf[k * 2 + 1] * (int16_t)S.cd_r) >> 15;
+                if (mix_mode) {
+                    float a=cdbuf[k*2]*((int16_t)S.cd_l/32768.f);
+                    float b=cdbuf[k*2+1]*((int16_t)S.cd_r/32768.f);
+                    left+=a;
+                    right+=b;
+                    if (S.ctrl&4) { send_l+=a; send_r+=b; }
+                }
                 ml += cl;
                 mr += cr;
                 if (S.ctrl & 4) {
@@ -457,6 +552,22 @@ void spu_generate(int16_t *out, int frames) {
             S.rev_phase = !S.rev_phase;
             if (S.rev_phase)
                 reverb_tick(clamp16(rl), clamp16(rr));
+            if (mix_mode) {
+                if (S.ctrl&0x80) {
+                    float wet_l,wet_r;
+                    room_tick(&fx.room,send_l,send_r,&wet_l,&wet_r);
+                    left+=wet_l*((int16_t)S.rev_l/32768.f);
+                    right+=wet_r*((int16_t)S.rev_r/32768.f);
+                    fx.reverb=true;
+                } else if (fx.reverb) {
+                    memset(&fx.room,0,sizeof fx.room);
+                    fx.reverb=false;
+                }
+                if ((S.ctrl&0xc000)!=0xc000) left=right=0;
+                out[(f0+k)*2]=finish_sample(left*gain(S.main_l));
+                out[(f0+k)*2+1]=finish_sample(right*gain(S.main_r));
+                continue;
+            }
             ml += mul(S.rev_out_l, (int16_t)S.rev_l);
             mr += mul(S.rev_out_r, (int16_t)S.rev_r);
             ml = apply_vol(clamp16(ml), S.main_l);
@@ -491,9 +602,11 @@ void spu_state(StateIO *s) {
     STATE(s, g_sram);
     STATE(s, V);
     STATE(s, S);
+    if (s->loading) memset(&fx,0,sizeof fx);
 }
 
 void spu_init(void) {
+    memset(&fx,0,sizeof fx);
     memset(V, 0, sizeof V);
     memset(&S, 0, sizeof S);
     memset(g_sram, 0, sizeof g_sram);

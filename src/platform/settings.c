@@ -156,6 +156,7 @@ void settings_defaults(Settings *s) {
     s->crosshair = 1;
     s->prompt_style = 0;
     s->modern_controls = false;
+    s->audio_mode = 0;
     s->modern_hud = false;
     s->modern_lighting = false;
     s->contrast_lighting = true;
@@ -195,6 +196,7 @@ void settings_preset(Settings *s, int preset) {
     s->internal_scale = preset == PRESET_LEGACY ? 2 : 1;
     s->hd_text = (preset == PRESET_LEGACY);
     s->modern_controls = (preset == PRESET_LEGACY);
+    s->audio_mode = (preset == PRESET_LEGACY);
     s->modern_hud = (preset == PRESET_LEGACY);
     s->modern_lighting = (preset == PRESET_LEGACY);
     s->contrast_lighting = true;
@@ -405,6 +407,7 @@ bool settings_load(Settings *s, const char *path) {
     FILE *f = fopen(path, "r");
     if (!f)
         return false;
+    bool audio_set = false;
     char line[1300], sect[32] = "";
     while (fgets(line, sizeof line, f)) {
         trim(line);
@@ -480,6 +483,10 @@ bool settings_load(Settings *s, const char *path) {
                 else if (!SDL_strcasecmp(v, "switch")) s->prompt_style = 3;
                 else s->prompt_style = 0;
             } else if (!strcmp(k, "modern_controls")) s->modern_controls = parse_bool(v);
+            else if (!strcmp(k, "audio_mode")) {
+                s->audio_mode = clampi(atoi(v),0,2);
+                audio_set = true;
+            }
             else if (!strcmp(k, "crosshair")) s->crosshair = clampi(atoi(v), 0, 5);
             else if (!strcmp(k, "modern_hud")) s->modern_hud = parse_bool(v);
             else if (!strcmp(k, "contrast_lighting")) s->contrast_lighting = parse_bool(v);
@@ -534,6 +541,7 @@ bool settings_load(Settings *s, const char *path) {
         }
     }
     fclose(f);
+    if (!audio_set) s->audio_mode = s->legacy_60 ? 1 : 0;
     if (s->mouse_sens < 0.5f) s->mouse_sens = 0.5f;
     if (s->mouse_sens > 30.0f) s->mouse_sens = 30.0f;
     return true;
@@ -571,9 +579,9 @@ bool settings_save(const Settings *s, const char *path) {
     static const char *const prompt_names[] = {"pc", "xbox", "ps", "switch"};
     int ps = (s->prompt_style >= 0 && s->prompt_style < 4) ? s->prompt_style : 0;
     fprintf(f, "[legacy]\nhd_text = %s\nloc_lang = %s\nprompt_style = %s\n"
-               "modern_controls = %s\nmodern_hud = %s\ncrosshair = %d\nmodern_lighting = %s\ncontrast_lighting = %s\n\n",
+               "audio_mode = %d\nmodern_controls = %s\nmodern_hud = %s\ncrosshair = %d\nmodern_lighting = %s\ncontrast_lighting = %s\n\n",
             tf[s->hd_text], s->loc_lang[0] ? s->loc_lang : "en", prompt_names[ps],
-            tf[s->modern_controls], tf[s->modern_hud], s->crosshair, tf[s->modern_lighting], tf[s->contrast_lighting]);
+            s->audio_mode, tf[s->modern_controls], tf[s->modern_hud], s->crosshair, tf[s->modern_lighting], tf[s->contrast_lighting]);
     fprintf(f, "[gameplay]\nquick_save = %s\nlegacy_60 = %s\nlegacy_balance = %s\n\n",
             tf[s->quick_save], tf[s->legacy_60], tf[s->legacy_balance]);
     fprintf(f, "# Noncanonical upstream modifiers can affect stability and balance.\n"

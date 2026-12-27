@@ -54,6 +54,8 @@ int main(int argc, char **argv) {
     s.cpu_pct = 400;
     settings_gate_extras(&s);
     assert(s.cpu_pct == 100);
+    assert(s.audio_mode == 1);
+    s.audio_mode = 2;
     s.crosshair = 3;
     s.contrast_lighting = false;
     s.video.msaa = 4;
@@ -67,6 +69,7 @@ int main(int argc, char **argv) {
     assert(!memcmp(&s.video,&t.video,sizeof s.video) && t.pgxp_depth && !t.pgxp_world && t.extras && t.automap);
     assert(t.legacy_60 && t.legacy_balance);
     assert(t.mouse_look && t.quick_save && t.widescreen && !strcmp(t.loc_lang,"ru"));
+    assert(t.audio_mode == 2);
     assert(t.modern_lighting && !t.contrast_lighting && t.crosshair == 3);
     char text[64];
     assert(!strcmp(action_label(&t,ACT_RELOAD,0,SDL_GAMEPAD_TYPE_UNKNOWN,text,sizeof text),"Wheel Up"));
@@ -82,6 +85,7 @@ int main(int argc, char **argv) {
     settings_preset(&t,PRESET_VANILLA);
     assert(settings_profile(&t) == PRESET_VANILLA && !t.pgxp && !t.extras && !t.automap);
     assert(t.key[ACT_RELOAD][0] == BIND_WHEEL_UP && t.video.msaa == 0);
+    assert(t.audio_mode == 0);
     assert(!t.legacy_60 && !t.legacy_balance);
     assert(!t.mouse_look && !t.quick_save && !t.widescreen && !t.modern_hud);
     assert(!t.video.texture_cache && !t.video.mipmaps && !strcmp(t.loc_lang,"ru"));

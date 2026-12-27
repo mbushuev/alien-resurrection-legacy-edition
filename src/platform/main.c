@@ -96,6 +96,7 @@ static struct {
 
 static SDL_Window *g_win;
 static bool g_gpu_ok;
+static bool trace_spatial;
 static SDL_AudioStream *g_audio;
 static bool g_refill_audio;
 /* The SPU emits blocks of 32 stereo frames. Amortise the stream
@@ -198,7 +199,7 @@ void platform_state_loaded(void) {
  * "WAITn" and "SHOT" (window image with overlay, see --overlay-shot). One
  * token is processed every few ticks: a tick is a vblank while the game
  * runs and a frame while the overlay is open. */
-enum { TOK_KEY, TOK_PAD, TOK_WAIT, TOK_SHOT, TOK_VIDEO };
+enum { TOK_KEY, TOK_PAD, TOK_WAIT, TOK_SHOT, TOK_VIDEO, TOK_AUDIO };
 static struct {
     long start;
     struct { int kind, code, arg; } tok[128];
@@ -879,6 +880,9 @@ static void apply_live(void) {
     Settings active = g_cfg;
     settings_gate_extras(&active);
     Settings *c = &active, *a = &g_applied;
+    if (c->audio_mode != a->audio_mode ||
+        (settings_profile(c)==PRESET_VANILLA) != (settings_profile(a)==PRESET_VANILLA))
+        spu_set_mix(settings_profile(c)==PRESET_VANILLA ? 0 : c->audio_mode,trace_spatial);
     apply_precision(c);
     if (!render_live_video(&c->video, c->vsync)) {
         LOGW("overlay", "VSync change failed: %s", SDL_GetError());
@@ -1010,6 +1014,8 @@ static void script_parse(const char *v) {
         if (!strncmp(tok, "WAIT", 4)) {
             t->kind = TOK_WAIT;
             t->arg = tok[4] ? atoi(tok + 4) : 1;
+        } else if (!strcmp(tok, "AUDIO")) {
+            t->kind = TOK_AUDIO;
         } else if (!strcmp(tok, "VIDEO")) {
             t->kind = TOK_VIDEO;
         } else if (!strcmp(tok, "SHOT")) {
@@ -1122,6 +1128,10 @@ static void script_tick(void) {
         break;
     case TOK_WAIT:
         next = k + 1 >= t->arg;
+        break;
+    case TOK_AUDIO:
+        if (opt.window_test) g_cfg.audio_mode = (g_cfg.audio_mode+1)%3;
+        next = true;
         break;
     case TOK_VIDEO:
         /* Isolated F2 regression fixture. No changes to the saved config. */
@@ -1720,6 +1730,7 @@ static void parse_args(int argc, char **argv) {
                    "Settings given here override config.ini for this run.\n"
                    "  --play          start the game directly (no launcher)\n"
                    "  --disc PATH     disc image: the .cue file or the folder containing it\n"
+                   "  --audio-mode N  0 classic PS1, 1 enhanced, 2 headphones\n"
                    "  --skip-intro    skip the boot loader and intro movies\n"
                    "  --language ID   European disc: en, fr, de, it or es\n"
                    "  --fullscreen    start in fullscreen\n"
@@ -1883,8 +1894,14 @@ static void parse_args(int argc, char **argv) {
                 g_cfg.modern_hud = g_cfg.modern_lighting = false;
             }
             else if (!strcmp(v, "vanilla")) settings_preset(&g_cfg, PRESET_VANILLA);
-            else { fprintf(stderr, "Expected vanilla or legacy\n"); exit(1); }
+            else { fprintf(stderr, "Expected vanilla, reborn or legacy\n"); exit(1); }
             i++;
+        } else if (!strcmp(a, "--audio-mode") && v) {
+            if (v[0]<'0' || v[0]>'2' || v[1]) fatal("Expected --audio-mode 0, 1 or 2");
+            g_cfg.audio_mode = v[0]-'0';
+            ++i;
+        } else if (!strcmp(a, "--trace-spatial")) {
+            trace_spatial = true;
         } else if (!strcmp(a, "--texture-cache")) {
             g_cfg.video.texture_cache = true;
         } else if (!strcmp(a, "--mipmaps")) {
@@ -2444,6 +2461,7 @@ int main(int argc, char **argv) {
     cdrom_init();
     if (g_region == REGION_USA && g_gpu_ok) movie_init();
     spu_init();
+    spu_set_mix(settings_profile(&g_cfg)==PRESET_VANILLA ? 0 : g_cfg.audio_mode,trace_spatial);
     mdec_init();
     sio_init();
     sched_register(EV_VBLANK, vblank_event);

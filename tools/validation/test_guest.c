@@ -407,7 +407,10 @@ int legacy_guest_test(int argc, char **argv) {
     CHECK((int16_t)mem_r16(PLAYER+0x15a)==-4607);
     CHECK(!beacon());
     CHECK(!saturated_wave());
-    CHECK(!speech_irq());
+    for (int mix=0; mix<3; ++mix) {
+        spu_set_mix(mix,false);
+        CHECK(!speech_irq());
+    }
     CHECK(cpu.r[29]==0x801fff00u);
     printf("%s: all site words, inventory, beacon, full pool, speech IRQ and breath passed\n",
            g_interp_only ? "interpreter" : "recompiled");

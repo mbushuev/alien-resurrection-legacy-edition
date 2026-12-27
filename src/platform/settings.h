@@ -74,6 +74,7 @@ typedef struct Settings {
     int crosshair;          /* 0 original, 1..4 HD, 5 hidden */
     int prompt_style;        /* 0=pc, 1=xbox, 2=ps, 3=switch */
     bool modern_controls;    /* split E/R/F, radial wheels, stamina sprint, mouse wheel */
+    int audio_mode;          /* 0 = classic, 1 = enhanced, 2 = binaural */
     bool modern_hud;         /* compact HD USM Auriga HUD (off = original PS1 HUD) */
     bool contrast_lighting;  /* stronger local lighting and material maps */
     bool modern_lighting;    /* per-pixel lighting + 2048x2048 flashlight shadow map */
