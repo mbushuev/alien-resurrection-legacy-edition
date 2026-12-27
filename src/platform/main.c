@@ -190,6 +190,7 @@ void platform_state_loaded(void) {
     {
         hd_text_scan_loaded_banks();
         stage4_reset();
+        stage6_reset_history();
         if (g_modern_lighting) stage6_extract_frame_lights();
     }
 }

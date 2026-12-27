@@ -68,6 +68,7 @@ const uint F_ENABLE_SHADOWS  = 2u;
 const uint F_ENABLE_SPECULAR = 4u;
 const uint F_ENABLE_FOG      = 8u;
 const uint F_CONTRAST = 64u;
+const uint F_REFLECTIONS = 128u;
 const uint F_ENABLE_BOUNCE = 32u;
 const uint F_DITHER_PS1      = 16u;
 
@@ -487,12 +488,11 @@ void main() {
         }
         vec3 room_base = lit_diff;
         vec3 lit_spec = vec3(0.0);
+        vec3 emitters = vec3(0);
         vec3 air = vec3(0);
         vec3 blocked_room = vec3(0.0);
-        // Much of the ship has vertex lighting only. Use its local colour
-        // and energy for diffuse fill and a broad view-dependent reflection
-        // of the deck/ceiling. Black rooms stay black. No invented point
-        // lights, and hence no extra light crossing partitions.
+        // Vertex lighting carries diffuse fill. It cannot identify a
+        // direction to a source, so do not give it a specular lobe.
         if (contrast && !weapon && textured && !semi && !marking) {
             float power = max(baked.r, max(baked.g, baked.b));
             float support = smoothstep(0.025, 0.62, power);
@@ -501,18 +501,6 @@ void main() {
             float exposed = smoothstep(0.06,0.65,power);
             lit_diff *= mix(vec3(0.84,0.96,1.10), vec3(1), max(exposed,1.0-neutral));
             lit_diff += baked * cavity * (0.43 * support * (1.0 - smoothstep(0.75, 1.6, power)));
-            if ((u.flags & F_ENABLE_SPECULAR) != 0u) {
-                vec3 ray = reflect(-V, N);
-                float pole = abs(dot(ray, u.cube_axis[1].xyz));
-                float area = smoothstep(0.18, 0.86, pole);
-                float edge_light = 1.0 - clamp(dot(N, V), 0.0, 1.0);
-                // Match the footprint limit of the screen reflection. Keep
-                // real GGX light sources independent of this approximation.
-                float fade = 1.0 - smoothstep(0.60, 1.95, cam_dist / max(u.fog_start, 1.0));
-                float sheen = (0.045 + 1.20 * area + 1.74 * edge_light * edge_light) * fade;
-                float coat = (1.0 - roughness) * (1.0 - roughness);
-                lit_spec += baked * (support * sheen * coat * 0.57 * u.specular_strength);
-            }
         }
         uint cell_lights = 0u;
         bool have_cell = false;
@@ -530,8 +518,10 @@ void main() {
                 to_light += L.dir * t;
             }
             float d2 = dot(to_light, to_light);
-            if (d2 >= L.radius * L.radius || d2 < 1e-6) continue;
             bool beam = (L.flags & LIGHT_CAST_SHADOW) != 0u;
+            bool area_light = contrast && (u.flags & F_REFLECTIONS) != 0u &&
+                              !beam && !weapon && textured && !semi && !marking;
+            if (d2 >= (area_light ? 4.0 : 1.0)*L.radius*L.radius || d2 < 1e-6) continue;
             if (beam && contrast && !weapon && !marking)
                 air += L.color * (0.050 * L.intensity * beam_air(v_shadow_coord, cam_dist / L.radius));
             if (!beam && L.mask != 0u && u.cell_count != 0u) {
@@ -550,6 +540,7 @@ void main() {
             float r2 = d2 / (L.radius * L.radius);
             float window = 1.0 - r2;
             float atten = window * window / (1.0 + (beam ? 1.55 : 2.4) * r2);
+            float visibility_room = 1.0;
             vec3 tint = L.color;
             float reflectance = u.specular_strength * (beam ? 1.15 : 1.85);
 
@@ -586,10 +577,10 @@ void main() {
                 if (contrast && !weapon) {
                     // Smooth fade through the outer half of the same radius.
                     // Keep the original BSP mask and shadow test for each light.
-                    float falloff = 1.0 - r2 * r2;
+                    float falloff = max(0.0, 1.0 - r2 * r2);
                     atten = 1.30 * falloff * falloff / (1.0 + 2.0 * r2);
                     atten *= smoothstep(0.006, 0.135, support);
-                    reflectance *= 2.45;
+                    reflectance *= 1.15;
                 } else {
                     atten *= smoothstep(0.008, 0.18, support);
                 }
@@ -600,6 +591,7 @@ void main() {
                     // source's colour channels. Never darken the torch.
                     float removal = contrast ? 0.97 : 0.50;
                     blocked_room += tint * (removal * L.intensity * atten * ndotl * (1.0 - vis));
+                    visibility_room = vis;
                     atten *= vis;
                 }
                 vec3 direct = tint * (L.intensity * atten);
@@ -612,6 +604,21 @@ void main() {
                 if ((L.flags & LIGHT_SEGMENT) != 0u) reflectance *= 0.78;
             }
 
+            // A finite emitter centred on the physical light. The
+            // reflected ray can meet it even outside the camera frustum.
+            // Use the same cell mask and visibility as its diffuse light.
+            if (area_light && visibility_room > 0.0) {
+                vec3 ray = reflect(-V, Ng);
+                float forward = max(0.0, dot(ray, to_light));
+                vec3 miss = to_light - ray * forward;
+                float width = L.radius * 0.24 + forward * 0.105;
+                float q = dot(miss, miss) / (width * width);
+                float lobe = 1.0 / (1.0 + q * (2.0 + q));
+                float coat = mix(0.40, 1.0, finish) * (1.0 - 0.25 * edge);
+                float reach = (1.0 - smoothstep(0.42, 4.0, r2)) * visibility_room;
+                float gain = 0.90 * lobe * coat * horizon * L.intensity * reach;
+                emitters += tint * gain;
+            }
             if ((u.flags & F_ENABLE_SPECULAR) != 0u && atten > 0.0) {
                 vec3 response = eval_ggx_specular(N, V, ldir, roughness, F0);
                 lit_spec += tint * response * (reflectance * L.intensity * atten * horizon);
@@ -642,6 +649,10 @@ void main() {
         if (contrast && (pflags & 2048u) != 0u)
             preserve += 0.30 * smoothstep(0.10,0.30,chroma);
         rgb = mix(film, combined * (mapped_peak / max(peak, 1e-5)), preserve);
+        // Keep the emitter colour independent of the tone curve on
+        // diffuse paint. One shoulder bounds overlapping sources.
+        float energy = max(emitters.r, max(emitters.g, emitters.b));
+        rgb += emitters * ((1.0 - mapped_peak) * cavity / (1.0 + 2.8 * energy));
     }
 
     if (v_view_pos.w > 0.5 && (u.flags & F_ENABLE_FOG) != 0u && u.fog_end > u.fog_start) {

@@ -31,6 +31,7 @@ extern "C" {
 #define STAGE6_F_ENABLE_SHADOWS  (1u << 1)
 #define STAGE6_F_ENABLE_SPECULAR (1u << 2)
 #define STAGE6_F_ENABLE_FOG      (1u << 3)
+#define STAGE6_F_REFLECTIONS     (1u << 7)
 #define STAGE6_F_CONTRAST        (1u << 6)
 #define STAGE6_F_ENABLE_BOUNCE   (1u << 5)
 #define STAGE6_F_DITHER_PS1      (1u << 4)

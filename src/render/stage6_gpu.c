@@ -179,7 +179,93 @@ static uint32_t light_bit(uint32_t p) {
         ? 1u << (offset / 56u) : 0;
 }
 
+/* Attached effects can strobe by toggling radius and RGB independently.
+ * Filter their controls once per guest update. Keep the influence volume
+ * while a light dips briefly, so a flicker cannot cut a plane across a wall. */
+typedef struct {
+    uint32_t owner, kind, frame;
+    uint16_t pos[3], rgb[3], radius;
+    float reach, color[3];
+} LightPulse;
+
+static LightPulse pulses[32];
+static uint16_t pulse_section;
+
+void stage6_reset_history(void) {
+    memset(pulses, 0, sizeof pulses);
+    pulse_section = mem_r16(rg(0x800A4612u));
+    ++S6.epoch;
+}
+
+static LightPulse *pulse_for(uint32_t p) {
+    uint32_t offset = (p & 0x1fffffffu) - 0xB8AC8u;
+    if (g_region != REGION_USA || offset >= 32u*56u || offset % 56u) return NULL;
+    return &pulses[offset / 56u];
+}
+
+static bool same_node(const LightPulse *e, uint32_t p) {
+    if (!e->owner || e->owner != mem_r32(p + 0x10) || e->kind != mem_r32(p + 8)) return false;
+    for (int j = 0; j < 3; j++)
+        if (e->pos[j] != mem_r16(p + 0x18 + 2*j)) return false;
+    return true;
+}
+
+uint16_t stage6_traversal_radius(uint32_t p, uint16_t raw) {
+    if (pulse_section != mem_r16(rg(0x800A4612u))) stage6_reset_history();
+    LightPulse *e = pulse_for(p);
+    if (!e) return raw;
+    uint32_t flags = mem_r32(p + 0x0c);
+    // The owner-following effects in the USA levels have flag 2. Bit 4
+    // controls detachment/decay. Never extend a detached flash or beam.
+    if (!g_modern_lighting || !raw || raw > 32767 || !mem_r8(p + 0x34) ||
+        !mem_r32(p + 0x10) || (flags & 6u) != 2u || mem_r32(p + 8) > 1) {
+        e->owner = 0;
+        return raw;
+    }
+    uint32_t frame = (uint32_t)g_gpu_flip_counter;
+    bool reset = !same_node(e,p) || frame - e->frame > 1u;
+    if (!reset && frame == e->frame) return e->radius;
+    if (reset) {
+        e->owner = mem_r32(p + 0x10);
+        e->kind = mem_r32(p + 8);
+        for (int j = 0; j < 3; j++) e->pos[j] = mem_r16(p + 0x18 + 2*j);
+        e->reach = raw;
+    }
+    // A fast rise and a slower release retain natural changes. Attenuate
+    // colour as well so an intentionally dark interval really goes dark.
+    float relative = fminf(1, raw / e->reach);
+    e->reach += (raw - e->reach) * (raw > e->reach ? 0.24f : 0.045f);
+    e->radius = (uint16_t)(e->reach + 0.5f);
+    for (int j = 0; j < 3; j++) {
+        float target = fmaxf(0,(int16_t)mem_r16(p + 0x2c + 2*j)) * relative;
+        if (reset) e->color[j] = target;
+        else e->color[j] += (target - e->color[j]) * (target > e->color[j] ? 0.19f : 0.085f);
+        e->rgb[j] = (uint16_t)(e->color[j] + 0.5f);
+    }
+    e->frame = frame;
+    if (g_trace_lighting)
+        LOGI("pulse", "%u %08x %u %u %u %u %u %u %u %u", frame, light_bit(p), raw, e->radius,
+             mem_r16(p+0x2c),mem_r16(p+0x2e),mem_r16(p+0x30),e->rgb[0],e->rgb[1],e->rgb[2]);
+    return e->radius;
+}
+
+// The native vertex path shades a scratch copy, never the light pool.
+bool stage6_vertex_light(uint32_t p, uint16_t out[4]) {
+    if (g_region != REGION_USA || !g_modern_lighting || p != 0x1F800068u) return false;
+    for (int i = 0; i < 32; ++i) {
+        const LightPulse *e = &pulses[i];
+        if (e->frame == (uint32_t)g_gpu_flip_counter && same_node(e,p)) {
+            out[0] = e->radius;
+            memcpy(out+1,e->rgb,sizeof e->rgb);
+            return true;
+        }
+    }
+    return false;
+}
+
 void stage6_extract_frame_lights(void) {
+    // Rooms with baked panels may have no dynamic lights to traverse.
+    if (pulse_section != mem_r16(rg(0x800A4612u))) stage6_reset_history();
     uint32_t head   = mem_r32(rg(0x800A45E8u));
     g_raw_light_count = 0;
     uint32_t lamp = lamp_pointer();
@@ -207,6 +293,9 @@ void stage6_extract_frame_lights(void) {
                  mem_r16(p + 0x2c), mem_r16(p + 0x2e));
         uint32_t kind = mem_r32(p + 8);
         if (active_b && inten > 0 && !is_player_fl && kind <= 1) {
+            LightPulse *e = pulse_for(p);
+            bool filtered = e && e->frame == (uint32_t)g_gpu_flip_counter && same_node(e,p);
+            if (filtered) inten = (int16_t)e->radius;
             RawWorldLight *rl = &g_raw_lights[g_raw_light_count];
             float peak_rgb = 0;
             for (int j = 0; j < 3; ++j) {
@@ -214,7 +303,8 @@ void stage6_extract_frame_lights(void) {
                 rl->pos[j] = (float)(int16_t)mem_r16(p + 0x18 + k);
                 rl->span[j] = kind == 1 ? (float)(int16_t)mem_r16(p + 0x26 + k) : 0;
                 // Overbright emergency colors exceed 255. Preserve their hue.
-                rl->color[j] = fmaxf(0, (float)(int16_t)mem_r16(p + 0x2c + k) / 255.0f);
+                float rgb = filtered ? e->color[j] : (float)(int16_t)mem_r16(p + 0x2c + k);
+                rl->color[j] = fmaxf(0, rgb / 255.0f);
                 peak_rgb = fmaxf(peak_rgb, rl->color[j]);
             }
             if (peak_rgb > 0) {

@@ -75,6 +75,19 @@ typedef struct {
     int image;          /* replacement image + 1, 0 = game textures */
 } DrawCmd;
 
+enum { PANEL_COUNT = 16 };
+typedef struct {
+    float center[3], size;
+    float rgb[3], age;
+} PanelLight;
+
+typedef struct {
+    float rect[4], camera[4], inv_fade, count, pad[2];
+    PanelLight lights[PANEL_COUNT];
+} PanelUniform;
+
+_Static_assert(sizeof(PanelUniform) == 48 + 32*PANEL_COUNT, "panel uniform layout");
+
 #define MAX_VERTS 65536
 #define MAX_DRAWS 8192
 /* upload staging: room for several flushes / uploads per frame */
@@ -130,11 +143,15 @@ static struct {
     SDL_GPUGraphicsPipeline *disp_pipe, *disp_off_pipe, *glow_pipe;
     SDL_GPUTexture *glow[4], *optics, *streaks;
     SDL_GPUTexture *reflection, *filtered;
+    PanelLight panels[PANEL_COUNT];
+    uint64_t panel_frame;
+    uint32_t panel_epoch;
     SDL_GPUGraphicsPipeline *reflection_pipe, *filter_pipe;
     SDL_GPUGraphicsPipeline *receiver_pipe, *coverage_pipe, *optics_pipe;
     struct {
         SDL_GPUTexture *color, *depth, *coverage, *scene;
         float cam[4], inv_fade;
+        PanelUniform panels;
         bool masked;
         uint64_t frame;
         bool valid;
@@ -387,7 +404,8 @@ static SDL_GPUGraphicsPipeline *make_blit_pipeline(void) {
 
 static SDL_GPUGraphicsPipeline *make_display_pipeline(SDL_GPUTextureFormat fmt, const ShaderBlob *fragment) {
     SDL_GPUShader *vs = make_shader(&k_disp_vert, SDL_GPU_SHADERSTAGE_VERTEX, 0, 0);
-    int samplers = fragment == &k_disp_frag ? 6 : fragment == &k_reflection_filter_frag ? 1 : 3;
+    int samplers = fragment == &k_disp_frag ? 6 :
+                   (fragment == &k_reflection_filter_frag || fragment == &k_reflection_frag) ? 1 : 3;
     int uniforms = fragment == &k_reflection_filter_frag ? 0 : 1;
     SDL_GPUShader *fs = make_shader(fragment, SDL_GPU_SHADERSTAGE_FRAGMENT, samplers, uniforms);
     SDL_GPUColorTargetDescription ctd = {.format = fmt};
@@ -647,6 +665,120 @@ static unsigned cube_faces(const DrawCmd *d, const Stage6GpuLight *l, const floa
     return faces;
 }
 
+/* Find the luminous patch in the original texture, never in the
+ * post-lit framebuffer. Interpolate the same UV point even when the
+ * panel is clipped or split into many triangles by the guest. */
+static void track_panel(const HwVertex *v, const PanelSeed *seed) {
+    if (v->view_pos[3] < 0.5f || v[1].view_pos[3] < 0.5f || v[2].view_pos[3] < 0.5f) return;
+    float du = seed->u - v->u, dv = seed->v - v->v;
+    float ax = v[1].u - v->u, ay = v[1].v - v->v;
+    float bx = v[2].u - v->u, by = v[2].v - v->v;
+    float det = ax*by - ay*bx;
+    if (fabsf(det) < 0.1f) return;
+    float a = (du*by - dv*bx)/det, b = (dv*ax - du*ay)/det;
+    if (a < -0.002f || b < -0.002f || a+b > 1.002f) return;
+    const Stage6FrameState *s = stage6_get_frame();
+    float scale = s->world_to_gte_scale;
+    float col[3] = {0}, pos[3] = {0};
+    float weights[3] = {1-a-b,a,b};
+    for (int i = 0; i < 3; ++i) {
+        col[0] += weights[i]*v[i].r;
+        col[1] += weights[i]*v[i].g;
+        col[2] += weights[i]*v[i].b;
+        for (int j = 0; j < 3; ++j) pos[j] += weights[i]*v[i].view_pos[j];
+    }
+    float peak = 0;
+    for (int j = 0; j < 3; ++j) {
+        col[j] *= seed->rgb[j] / 128.0f;
+        peak = fmaxf(peak,col[j]);
+    }
+    if (peak < 0.85f || pos[2] < scale || pos[2] > 4*s->fog_start) return;
+    float e1[3], e2[3];
+    for (int j = 0; j < 3; ++j) {
+        e1[j] = v[1].view_pos[j] - v->view_pos[j];
+        e2[j] = v[2].view_pos[j] - v->view_pos[j];
+    }
+    float area2 = 0;
+    for (int j = 0; j < 3; ++j) {
+        int k = (j+1)%3;
+        float c = e1[j]*e2[k] - e1[k]*e2[j];
+        area2 += c*c;
+    }
+    float width = sqrtf(seed->texels * sqrtf(area2) / fabsf(det)) / scale;
+    if (width < 10 || width > 380) return;
+    PanelLight panel = {.size = width, .age = 1};
+    for (int j = 0; j < 3; ++j) {
+        const float *row = s->view_to_world[j];
+        panel.center[j] = row[3] + row[0]*pos[0] + row[1]*pos[1] + row[2]*pos[2];
+        panel.rgb[j] = col[j] * fminf(1, (peak-0.73f) * 3.2f);
+    }
+    int slot = 0;
+    bool match = false;
+    for (int i = 0; i < PANEL_COUNT; ++i) {
+        float d2 = 0;
+        for (int j = 0; j < 3; ++j) {
+            float d = H.panels[i].center[j] - panel.center[j];
+            d2 += d*d;
+        }
+        if (H.panels[i].age > 0 && d2 < 24*24) { slot = i; match = true; break; }
+        if (H.panels[i].age < H.panels[slot].age) slot = i;
+    }
+    // A briefly clipped patch should return at the same brightness.
+    // Avoid evicting freshly visible fixtures for a single edge triangle.
+    PanelLight *old = H.panels + slot;
+    if (old->age >= 1.0f || (!match && old->age > 0.95f)) return;
+    if (match && old->age > 0.85f) {
+        for (int j = 0; j < 3; ++j)
+            panel.rgb[j] = old->rgb[j] + 0.24f*(panel.rgb[j] - old->rgb[j]);
+    }
+    *old = panel;
+}
+
+static void collect_panels(int page) {
+    PanelUniform *out = &H.receivers[page].panels;
+    out->count = 0;
+    if (!g_contrast_lighting || g_disable_room_relight || g_disable_light_specular || g_disable_reflections)
+        return;
+    const Stage6FrameState *s = stage6_get_frame();
+    // Age world positions once per flip, including off-screen emitters.
+    // No image history is read. Drop the cache after a level/state cut.
+    if (H.panel_frame != g_gpu_flip_counter || H.panel_epoch != s->epoch) {
+        if (H.panel_frame + 1 != g_gpu_flip_counter || H.panel_epoch != s->epoch)
+            memset(H.panels,0,sizeof H.panels);
+        H.panel_frame = g_gpu_flip_counter;
+        H.panel_epoch = s->epoch;
+        for (int i = 0; i < PANEL_COUNT; ++i)
+            H.panels[i].age = fmaxf(0, H.panels[i].age - 1.0f/42.0f);
+    }
+    for (uint32_t i = 0; i < H.ndraws; i++) {
+        const DrawCmd *d = H.draws+i;
+        if (!d->cached || !shadow_caster(d) || d->sx/384 != page) continue;
+        const HwVertex *v = H.verts+d->first;
+        for (uint32_t j = 0; j+2 < d->count; j+=3, v+=3) {
+            if ((v->info[0] >> 16) & (2u|4u|1024u|2048u)) continue;
+            const PanelSeed *seed = texcache_panel((uint16_t)v->info[0],(uint16_t)v->info[1],v->info[3],d->cached);
+            if (seed) track_panel(v,seed);
+        }
+    }
+    int count = 0;
+    for (int i = 0; i < PANEL_COUNT; ++i) {
+        const PanelLight *p = &H.panels[i];
+        if (p->age <= 0) continue;
+        PanelLight light = *p;
+        for (int j = 0; j < 3; ++j) {
+            const float *r = g_camera.view[j];
+            light.center[j] = r[3] + r[0]*p->center[0] + r[1]*p->center[1] + r[2]*p->center[2];
+        }
+        light.size *= s->world_to_gte_scale;
+        out->lights[count++] = light;
+        if (g_trace_lighting)
+            LOGI("panel", "%u %.0f %.0f %.0f %.0f %.2f %.2f %.2f %.2f",
+                 (unsigned)g_gpu_flip_counter,light.center[0],light.center[1],light.center[2],
+                 light.size,light.rgb[0],light.rgb[1],light.rgb[2],light.age);
+    }
+    out->count = (float)count;
+}
+
 /* Two 384-dot PSX pages. Keep the projection with the page that was drawn,
  * even when the guest is displaying the other page or reusing a field. */
 static void receiver_pass(uint32_t at, bool clear, bool coverage) {
@@ -703,7 +835,10 @@ static void receiver_pass(uint32_t at, bool clear, bool coverage) {
             H.sampler_count++;
             SDL_DrawGPUPrimitives(rp, d->count, 1, d->first, 0);
         }
-        if (rp) SDL_EndGPURenderPass(rp);
+        if (rp) {
+            SDL_EndGPURenderPass(rp);
+            if (!coverage) collect_panels(page);
+        }
     }
 }
 
@@ -1025,6 +1160,7 @@ static void flush_draws(void) {
                 sfu.flags = STAGE6_F_ENABLE_LIGHTING;
                 if (g_contrast_lighting) sfu.flags |= STAGE6_F_CONTRAST;
                 if (!g_disable_light_specular) sfu.flags |= STAGE6_F_ENABLE_SPECULAR;
+                if (!g_disable_light_specular && !g_disable_reflections) sfu.flags |= STAGE6_F_REFLECTIONS;
                 if (want_s6 == 1) {
                     sfu.flags |= STAGE6_F_ENABLE_FOG;
                     if (s6->has_shadow_caster) {
@@ -2271,7 +2407,8 @@ static bool prepare_glow(const DisplayInfo *d, SDL_GPUTexture **coverage,
     SDL_PushGPUFragmentUniformData(H.cmd, 0, params, sizeof params);
     SDL_DrawGPUPrimitives(rp, 3, 1, 0, 0);
     SDL_EndGPURenderPass(rp);
-    if (surface && g_contrast_lighting && !g_disable_light_specular && !g_disable_reflections) {
+    if (surface && g_contrast_lighting && !g_disable_light_specular && !g_disable_reflections &&
+        H.receivers[page].panels.count > 0) {
         if (!H.reflection_pipe) {
             SDL_GPUTextureCreateInfo ci = {
                 .type = SDL_GPU_TEXTURETYPE_2D, .format = SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT,
@@ -2286,10 +2423,13 @@ static bool prepare_glow(const DisplayInfo *d, SDL_GPUTexture **coverage,
         ct.texture = H.reflection;
         rp = SDL_BeginGPURenderPass(H.cmd, &ct, 1, NULL);
         SDL_BindGPUGraphicsPipeline(rp, H.reflection_pipe);
-        SDL_GPUTextureSamplerBinding rays[] = {
-            {H.receivers[page].color, H.nearest}, {H.glow[0], H.linear}, {H.glow[1], H.linear}};
-        SDL_BindGPUFragmentSamplers(rp, 0, rays, 3);
-        SDL_PushGPUFragmentUniformData(H.cmd, 0, params, sizeof params);
+        SDL_GPUTextureSamplerBinding rays = {H.receivers[page].color, H.nearest};
+        SDL_BindGPUFragmentSamplers(rp, 0, &rays, 1);
+        PanelUniform *panels = &H.receivers[page].panels;
+        memcpy(panels->rect, params, sizeof panels->rect);
+        memcpy(panels->camera, params+4, sizeof panels->camera);
+        panels->inv_fade = params[8];
+        SDL_PushGPUFragmentUniformData(H.cmd, 0, panels, sizeof *panels);
         SDL_DrawGPUPrimitives(rp, 3, 1, 0, 0);
         SDL_EndGPURenderPass(rp);
 

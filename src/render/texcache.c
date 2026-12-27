@@ -9,6 +9,7 @@
 enum { SLOTS = 2048, BUCKETS = 4096, BUDGET = 64 * 1024 * 1024, WIDTH = 1024 };
 typedef struct Entry {
     TextureKey key;
+    PanelSeed panel;
     SDL_GPUTexture *texture, *map;
     bool tried_map;
     uint64_t version, used;
@@ -234,6 +235,37 @@ static bool saturated(unsigned pixels, bool prominent) {
     return cache.uploads >= limit || cache.pixels + pixels > area;
 }
 
+/* Compact, unusually bright regions of a texture can describe a lamp
+ * even if the room has no dynamic light node. Measure once on decode,
+ * in texture coordinates, before MMPX and any flashlight modulation. */
+static PanelSeed panel_seed(const uint16_t *src, int w, int h, int u, int v) {
+    PanelSeed s = {0};
+    if (w < 8 || h < 8) return s;
+    unsigned count = 0, rgb[3] = {0}, x = 0, y = 0;
+    for (int j = 0; j < h; ++j) for (int i = 0; i < w; ++i) {
+        uint16_t p = src[j*w+i];
+        unsigned r = p & 31, g = (p >> 5) & 31, b = (p >> 10) & 31;
+        if (r < 27 && g < 27 && b < 27) continue;
+        rgb[0] += r; rgb[1] += g; rgb[2] += b;
+        x += i; y += j; ++count;
+    }
+    if (count < 8 || count*40 < (unsigned)(w*h) || count*2 > (unsigned)(w*h)) return s;
+    s.u = u + 0.5f + (float)x / count;
+    s.v = v + 0.5f + (float)y / count;
+    for (int i = 0; i < 3; ++i) s.rgb[i] = rgb[i] / (31.0f * count);
+    s.texels = (float)count;
+    return s;
+}
+
+const PanelSeed *texcache_panel(uint16_t page, uint16_t clut, uint32_t rect, SDL_GPUTexture *tex) {
+    page &= 0x19fu;
+    clut = ((page >> 7) & 3) < 2 ? clut & 0x7fffu : 0;
+    for (Entry *e = *bucket(page, clut, rect); e; e = e->next)
+        if (e->texture == tex && e->key.uv_rect == rect)
+            return e->panel.texels ? &e->panel : NULL;
+    return NULL;
+}
+
 SDL_GPUTexture *texcache_get(const uint16_t *vram, uint16_t page, uint16_t clut,
                               uint32_t rect, bool prominent, unsigned *passes) {
     return texcache_surface(vram, page, clut, rect, prominent, passes, NULL, NULL);
@@ -324,6 +356,7 @@ SDL_GPUTexture *texcache_surface(const uint16_t *vram, uint16_t page, uint16_t c
         detail = upload_map(decoded, w, h);
         if (detail) bytes += map_bytes;
     }
+    PanelSeed panel = panel_seed(decoded, w, h, u, v);
     for (int scale = 1; scale < cache.scale; scale *= 2) {
         uint16_t *up = scale == 1 ? doubled : decoded;
         magnify(pixels,up,w,h);
@@ -338,7 +371,7 @@ SDL_GPUTexture *texcache_surface(const uint16_t *vram, uint16_t page, uint16_t c
     }
     match = cache.available;
     cache.available = match->next;
-    *match = (Entry){.key = {page,clut,rect,hash}, .texture = texture, .map = detail,
+    *match = (Entry){.key = {page,clut,rect,hash}, .panel = panel, .texture = texture, .map = detail,
                      .tried_map = want_map, .version = stamp,
                      .bytes = bytes, .passes = kinds, .next = *head};
     touch(match);

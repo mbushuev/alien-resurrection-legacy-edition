@@ -22,5 +22,7 @@
 8002f364 wrap  # Stage 5: draw_text_rgb (HD UTF-8 typography & dynamic button icons)
 8002f2e4 wrap  # Stage 5: measure_text_width (HD UTF-8 string width measurement)
 8001db54 wrap  # Stage 6: lights_update (extract active 56-byte PsxDynLight list)
-8001d544 wrap  # Stage 6: cpu_vertex_light_bake (suppress CPU bake when GPU per-pixel active)
+8001d544 wrap  # Stage 6: light BSP traversal
+8001d0cc wrap  # Stage 6: point-light scratch copy during vertex shading
+8001cd10 wrap  # Stage 6: segment-light scratch copy during vertex shading
 80062f04 wrap  # Stage 4: weapon_update (split ACT_INTERACT vs ACT_RELOAD)

@@ -26,15 +26,17 @@ CASES.update({
     "matte": (3, ["--no-light-specular"]),
     "plain3": (3, ["--no-reflections"]),
     "plain4": (4, ["--no-reflections"]),
+    "pulse": (3, ["--no-lens-flares"]),
     "pan": (4, AIM),
     "panoff": (4, AIM + ["--no-lens-flares"]),
 })
+PULSE = range(18, 46)
 PAN = [15, 25, 39, 51, 74, 90, 110]
 
 
 def run(args, key):
     index, options = CASES[key]
-    ticks = PAN if key.startswith("pan") else [27]
+    ticks = PULSE if key == "pulse" else PAN if key.startswith("pan") else [27]
     capture(args, (key, index, ticks[-1]+8, ticks, options))
     log = (args.out / key / "run.log").read_text(encoding="utf-8", errors="replace")
     if f"GPU device: {args.driver}" not in log:
@@ -83,23 +85,34 @@ def measure(root):
         d = compare("s3", "matte")
         h, w = d.shape[:2]
         deck = d[h*55//100:h*71//100, w//5:w*4//5]
-        # --no-light-specular removes direct specular too. Keep this
-        # historical comparison, then isolate the reflected light.
-        if not (12 < deck.mean() < 28 and 30 < np.percentile(deck.mean(axis=2), 95) < 70):
-            raise ValueError("deck highlight missing or overexposed")
+        # Concentrate the highlight near the light instead of raising
+        # the mean across the entire deck as screen reflections did.
+        if not (0.8 < deck.mean() < 7 and 4 < np.percentile(deck.mean(axis=2), 95) < 21):
+            raise ValueError("deck highlight missing or coating the entire floor")
         fire = compare("s3", "plain3")
-        hot = fire[380:440, 540:730].mean(axis=(1, 2))
-        if hot.mean() < 15 or np.max(np.abs(np.diff(hot, n=2))) > 10:
-            raise ValueError("weak or discontinuous reflection below the flame")
-        if fire[490:580, 540:730].mean() > 2:
+        red, green, blue = fire[420:500, 530:755].mean(axis=(0, 1))
+        if not (7 < red < 22 and red > green > blue and green > 2):
+            raise ValueError("missing or discoloured fire reflection")
+        if np.abs(fire[570:635, 450:720]).mean() > 1:
             raise ValueError("secondary copy of flame across the near grating")
         amber = compare("s4", "plain4")
-        red, green, blue = amber[520:560, 530:755].mean(axis=(0, 1))
-        if not (red > 2.5 and red > green > blue and green > 1.8 * blue):
+        red, green, blue = amber[460:500, 530:755].mean(axis=(0, 1))
+        if not (5 < red < 22 and red > green > blue and green > 1.8 * blue):
             raise ValueError("lost amber reflection or reflected a cool streak")
         for reflected in (fire, amber):
-            if reflected.min() < 0 or reflected[585:630, 925:975].any():
-                raise ValueError("SSR darkened the scene or leaked onto the gun")
+            # A warmer surface suppresses some blue bloom in the composite.
+            if np.percentile(reflected.mean(axis=2), 1) < -2 or reflected[585:630, 925:975].any():
+                raise ValueError("reflection darkened the scene or leaked onto the gun")
+        samples = []
+        for tick in PULSE:
+            rgb = frame("pulse", tick)
+            samples.append([rgb[145:406, 229:421].mean(), rgb[390:437, 530:730].mean(),
+                            rgb[271:309, 639:759].mean()])
+        if np.abs(np.diff(samples, axis=0))[:, :2].max() > 7:
+            raise ValueError("abrupt illumination jump on the post or deck")
+        post, _, core = np.ptp(samples, axis=0)
+        if post < 1 or core < 5:
+            raise ValueError("frozen light or flame animation")
         # A patch of shadowed wall just above the barrels. Sampling the
         # finished gun as scene light roughly doubles this patch's mean.
         if frame("s4", 27)[540:565, 935:975].mean() > 20:

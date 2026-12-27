@@ -1319,6 +1319,26 @@ void ALIEN_8001DB54(CPU *c) {
     stage6_extract_frame_lights();
 }
 
+/* Only the private scratch copy used by the colour calculation changes.
+ * Leave the source's owner, update timer and save data intact. */
+static void shade_light(CPU *c, void (*shade)(CPU *)) {
+    uint32_t p = c->r[4];
+    uint16_t value[4], saved[4];
+    const unsigned offset[4] = {0x22,0x2c,0x2e,0x30};
+    if (!stage6_vertex_light(p, value)) { shade(c); return; }
+    for (int i = 0; i < 4; ++i) {
+        saved[i] = mem_r16(p + offset[i]);
+        mem_w16(p + offset[i], value[i]);
+    }
+    shade(c);
+    for (int i = 0; i < 4; ++i) mem_w16(p + offset[i], saved[i]);
+}
+
+void ALIEN_8001D0CC__orig(CPU *c);
+void ALIEN_8001D0CC(CPU *c) { shade_light(c, ALIEN_8001D0CC__orig); }
+void ALIEN_8001CD10__orig(CPU *c);
+void ALIEN_8001CD10(CPU *c) { shade_light(c, ALIEN_8001CD10__orig); }
+
 void ALIEN_8001D544__orig(CPU *c);
 void ALIEN_8001D544(CPU *c) {
     if (!g_modern_lighting) {
@@ -1330,9 +1350,13 @@ void ALIEN_8001D544(CPU *c) {
      * list from the previous tick, especially when slots are reused. */
     uint32_t p = c->r[5];
     uint8_t active = stage6_is_lamp(p) ? mem_r8(p + 0x34) : 0;
+    uint16_t raw = mem_r16(p + 0x22);
+    uint16_t radius = active ? raw : stage6_traversal_radius(p,raw);
+    if (radius != raw) mem_w16(p + 0x22, radius);
     if (active) mem_w8(p + 0x34, 0);
     ALIEN_8001D544__orig(c);
     if (active) mem_w8(p + 0x34, active);
+    if (radius != raw) mem_w16(p + 0x22, raw);
 }
 
 /* Use canonical addresses here. cpu.c translates the selected entries for
@@ -1344,6 +1368,7 @@ bool native_enabled(uint32_t addr) {
     case 0x80030134:
     case 0x8002F364: case 0x8002F2E4: return g_hd_text_enabled;
     case 0x8001DB54: return g_modern_lighting || g_trace_lighting;
+    case 0x8001D0CC: case 0x8001CD10:
     case 0x8001D544: return g_modern_lighting;
     case 0x80030E68: return boost || g_legacy_balance;
     case 0x8003DA88: return g_legacy_60;

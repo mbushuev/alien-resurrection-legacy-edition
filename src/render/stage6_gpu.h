@@ -30,6 +30,9 @@ extern bool g_disable_light_bounce;
 extern bool g_disable_light_specular;
 extern bool g_disable_reflections;
 bool stage6_is_lamp(uint32_t p);
+void stage6_reset_history(void);
+uint16_t stage6_traversal_radius(uint32_t p, uint16_t raw);
+bool stage6_vertex_light(uint32_t p, uint16_t out[4]);
 
 typedef struct Stage6FrameState {
     Stage6GpuLight lights[STAGE6_MAX_LIGHTS];
@@ -46,6 +49,7 @@ typedef struct Stage6FrameState {
     float light_view_proj[16]; /* column-major mat4 for GLSL */
     bool has_shadow_caster;
     float world_to_gte_scale;
+    uint32_t epoch;
 } Stage6FrameState;
 
 /* Called from ALIEN_8001DB54 (lights_update) to snapshot active lights */
