@@ -1,0 +1,14 @@
+--- a/src/runtime/gte.c
++++ b/src/runtime/gte.c
+@@ -9,2 +9,3 @@
+ #include "psx.h"
++#include <SDL3/SDL.h>
+ #include <math.h>
+@@ -363,2 +364,7 @@
+     z = mac_check(c, 3, z + M(c, 0, 2, 2) * vz);
++    if (g_gpu_frame_counter>19000 && !g_camera.drawing_weapon && sf) {
++        static int delta = -1;
++        if (delta < 0) delta = SDL_getenv("ARLE_PROBE_Z") ? SDL_atoi(SDL_getenv("ARLE_PROBE_Z")) : 0;
++        z += (int64_t)delta << 12;
++    }
+     D[MAC1] = (uint32_t)(int32_t)(x >> shift);
