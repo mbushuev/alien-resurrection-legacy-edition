@@ -63,7 +63,7 @@ static struct {
         long frame; long len; uint16_t button;
         bool sprint, map;
         bool s4_interact, s4_reload, s4_flashlight;
-        bool s4_wpn_wheel, s4_itm_wheel, s4_wheel_next;
+        bool s4_wpn_wheel, s4_itm_wheel, s4_wheel_next, s4_quick_item;
     } presses[256];
     int npresses;
     struct { long frame; long len; int lx, ly, rx, ry; } sticks[64];
@@ -275,7 +275,7 @@ static int g_s4_wheel_accum;
 
 static uint16_t scripted_buttons(bool *sprint, bool *map,
                                  bool *s4_int, bool *s4_rel, bool *s4_fl,
-                                 bool *s4_ww, bool *s4_iw, bool *s4_wn) {
+                                 bool *s4_ww, bool *s4_iw, bool *s4_wn, bool *s4_quick) {
     uint16_t b = 0;
     for (int i = 0; i < opt.npresses; i++)
         if (g_frame >= opt.presses[i].frame &&
@@ -289,6 +289,7 @@ static uint16_t scripted_buttons(bool *sprint, bool *map,
             *s4_ww  |= opt.presses[i].s4_wpn_wheel;
             *s4_iw  |= opt.presses[i].s4_itm_wheel;
             *s4_wn  |= opt.presses[i].s4_wheel_next;
+            *s4_quick |= opt.presses[i].s4_quick_item;
         }
     return b;
 }
@@ -360,9 +361,9 @@ static bool map_combo(bool *pressed) {
 static void poll_input(void) {
     bool sprint = false, map = false;
     bool s4_int = false, s4_rel = false, s4_fl = false;
-    bool s4_ww = false, s4_iw = false, s4_wn = false;
+    bool s4_ww = false, s4_iw = false, s4_wn = false, s4_quick = false;
     int s4_direct_wpn = 0;
-    uint16_t b = scripted_buttons(&sprint, &map, &s4_int, &s4_rel, &s4_fl, &s4_ww, &s4_iw, &s4_wn);
+    uint16_t b = scripted_buttons(&sprint, &map, &s4_int, &s4_rel, &s4_fl, &s4_ww, &s4_iw, &s4_wn, &s4_quick);
     uint8_t lx = 0x80, ly = 0x80, rx = 0x80, ry = 0x80;
     float mdx = 0, mdy = 0;
     float wheel_dx = 0, wheel_dy = 0;
@@ -518,7 +519,7 @@ static void poll_input(void) {
         bool s4_use_quick = !opt.headless && (kb2 && kb2[SDL_SCANCODE_G]);
         stage4_feed_input(s4_int, s4_rel, s4_fl, steps, s4_direct_wpn,
                           s4_ww && g_wheels_enabled, s4_iw && g_wheels_enabled, wheel_dx, wheel_dy, s4_wn,
-                          s4_confirm, s4_use_quick);
+                          s4_confirm, s4_use_quick || s4_quick);
         /* DualShock motor feedback -> SDL3 gamepad rumble */
         if (g_pad && g_rumble_pct > 0) {
             static uint16_t last_lo = 0, last_hi = 0;
@@ -1379,6 +1380,21 @@ void platform_vblank(void) {
                  (int16_t)mem_r16(0x800A45D6u), mem_r8(0x800A87B4u),
                  valid ? mem_r32(p + 40u) : 0, valid ? (int16_t)mem_r16(p + 0x148u) : 0,
                  stage4_is_gameplay_live(), hud.hud_visible);
+            /* Disc-side HUD inputs alongside the host's decision. Compare with
+             * Vanilla even when the host overlay is entirely disabled. */
+            if (valid && mem_r16(0x800A4610u) == 2) {
+                uint32_t inv = mem_r32(0x800A49F0u) & 0x1fffffu;
+                LOGI("vital", "%ld %u %u %u %u %u %u %u %u %u %u %u %u %u %d %d %u %u %d %d",
+                     g_frame, inv,
+                     inv >= 0x10000 && inv <= 0x1fff00 ? mem_r16(inv + 78u) : 0,
+                     mem_r32(0x8010C57Cu) & 0x1fffffu, mem_r16(p + 338u),
+                     mem_r32(0x800941FCu), mem_r32(0x8010C580u) & 0x1fffffu,
+                     mem_r16(p + 340u), mem_r32(0x80094204u),
+                     mem_r32(0x800A4734u), hud.tracker_active, hud.tracker_blip_count,
+                     mem_r32(0x800A4730u), hud.tracker_phase,
+                     hud.infection.left, hud.infection.max, mem_r8(0x8010C575u),
+                     (unsigned)hud.wheel_mode, hud.oxygen.left, hud.oxygen.max);
+            }
         }
     }
     if (opt.trace_game && g_region == REGION_USA) {
@@ -2060,7 +2076,9 @@ static void parse_args(int argc, char **argv) {
                 opt.presses[opt.npresses].s4_wpn_wheel = !strcmp(bn, "weapon_wheel");
                 opt.presses[opt.npresses].s4_itm_wheel = !strcmp(bn, "item_wheel");
                 opt.presses[opt.npresses].s4_wheel_next = !strcmp(bn, "wheel_next");
-                bool is_host_act = opt.presses[opt.npresses].sprint || opt.presses[opt.npresses].map ||
+                opt.presses[opt.npresses].s4_quick_item = !strcmp(bn, "quick_item");
+                bool is_host_act = opt.presses[opt.npresses].s4_quick_item ||
+                                   opt.presses[opt.npresses].sprint || opt.presses[opt.npresses].map ||
                                    opt.presses[opt.npresses].s4_interact || opt.presses[opt.npresses].s4_reload ||
                                    opt.presses[opt.npresses].s4_flashlight || opt.presses[opt.npresses].s4_wpn_wheel ||
                                    opt.presses[opt.npresses].s4_itm_wheel || opt.presses[opt.npresses].s4_wheel_next;

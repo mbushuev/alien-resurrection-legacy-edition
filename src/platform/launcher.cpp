@@ -1089,7 +1089,7 @@ void draw_settings(ImDrawList *dl) {
         mark(&c->modern_controls);
     if (toggle("Modern HD HUD", &c->modern_hud,
                "Compact USM Auriga HD HUD with live ECG vitals, stamina bar, flashlight gauge, "
-               "360-deg Motion Tracker, and quick-item pill. Off restores the original PS1 HUD."))
+               "infection and oxygen gauges, Motion Tracker and quick item. Off restores the original PS1 HUD."))
         mark(&c->modern_hud);
     if (toggle("Modern lighting & shadows", &c->modern_lighting,
                "Requires PGXP. Per-pixel room lighting, GGX surface reflections, and 2048x2048 dynamic flashlight "

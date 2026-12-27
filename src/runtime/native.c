@@ -830,7 +830,8 @@ void ALIEN_800343FC(CPU *c) {
     ALIEN_800343FC__orig(c);
     uint32_t to = mem_r32(PACKET_PTR);
 
-    int cx = -1, cy = -1;
+    int cx = 0, cy = 0;
+    bool have_center = false;
     int bx[16], by[16], nb = 0;
     for (uint32_t p = from; p < to; p += ((mem_r32(p) >> 24) + 1) * 4) {
         uint32_t cmd = (mem_r32(p + 4) >> 24) & 0xFC;
@@ -844,6 +845,8 @@ void ALIEN_800343FC(CPU *c) {
             int w = x1 - x0;
             int h = y2 - y0;
             if (w == 2 && h == 2) {
+                /* The marker moves in from negative X during pickup. */
+                have_center = true;
                 cx = x0;
                 cy = y0;
             } else if (w == 7 && h == 7 && nb < 16) {
@@ -859,7 +862,7 @@ void ALIEN_800343FC(CPU *c) {
             mem_w32(p + 12, 0u);
         }
     }
-    if (cx >= 0 && cy >= 0) {
+    if (have_center) {
         Stage4TrackerBlip blips[16];
         for (int i = 0; i < nb; i++) {
             float nx = (float)(bx[i] - cx) / 26.0f;
@@ -871,8 +874,9 @@ void ALIEN_800343FC(CPU *c) {
             blips[i].nx = nx;
             blips[i].ny = ny;
         }
-        float sweep = (float)mem_r32(c->r[28] + 0x01C0u) / 43.0f;
-        stage4_mark_tracker_frame(sweep, blips, nb);
+        /* gp+444 selects the actual pair of PS1 scan textures. */
+        unsigned phase = mem_r32(c->r[28] + 444u);
+        stage4_mark_tracker_frame(phase, blips, nb);
     }
 }
 

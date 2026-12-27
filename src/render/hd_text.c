@@ -1564,36 +1564,6 @@ static void draw_solid_rect(float x0, float y0, float x1, float y1,
     push_quad(HD_TEX_FONT, x0, y0, x1, y1, wu, wv, wu, wv, r, g, b, a);
 }
 
-static void draw_circle_ring(float cx, float cy, float radius, float thick, int segs,
-                             uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
-    if (segs < 8 || radius <= 0.5f || a == 0) return;
-    const float wu = (float)(HD_ATLAS_W - 4) / (float)HD_ATLAS_W;
-    const float wv = (float)(HD_ATLAS_H - 4) / (float)HD_ATLAS_H;
-    float r_in = fmaxf(0.0f, radius - thick * 0.5f);
-    float r_out = radius + thick * 0.5f;
-    if (T.nverts + (uint32_t)(segs * 6) > HD_MAX_VERTS) return;
-    if (T.nbatches == 0 || T.batches[T.nbatches - 1].tex_id != HD_TEX_FONT) {
-        if (T.nbatches >= 256) return;
-        T.batches[T.nbatches++] = (HdBatch){T.nverts, 0, HD_TEX_FONT};
-    }
-    for (int k = 0; k < segs; k++) {
-        float a0 = (float)k * (6.2831853f / (float)segs);
-        float a1 = (float)(k + 1) * (6.2831853f / (float)segs);
-        float c0 = cosf(a0), s0 = sinf(a0), c1 = cosf(a1), s1 = sinf(a1);
-        float px[6] = {cx + c0 * r_in, cx + c0 * r_out, cx + c1 * r_in,
-                       cx + c0 * r_out, cx + c1 * r_out, cx + c1 * r_in};
-        float py[6] = {cy + s0 * r_in, cy + s0 * r_out, cy + s1 * r_in,
-                       cy + s0 * r_out, cy + s1 * r_out, cy + s1 * r_in};
-        for (int i = 0; i < 6; i++) {
-            T.verts[T.nverts++] = (HdQuadVert){
-                .x = px[i], .y = py[i], .r = r, .g = g, .b = b, .a = a,
-                .u = wu, .v = wv, .info = {0, 0, 0, 0}, .w = 1.0f
-            };
-        }
-        T.batches[T.nbatches - 1].count += 6;
-    }
-}
-
 static void draw_grad_rect_v(float x0, float y0, float x1, float y1,
                              uint8_t r0, uint8_t g0, uint8_t b0, uint8_t a0,
                              uint8_t r1, uint8_t g1, uint8_t b1, uint8_t a1) {
@@ -1975,6 +1945,33 @@ static void draw_ui_string_mid(const char *utf8, int font_idx, float px_h,
     }
 }
 
+/* Both PS1 bars show what is left. Preserve a visible sliver and 1%
+ * for the last tick, even at low output resolution. */
+static void draw_survival_gauge(float x0, float x1, float y, float u,
+                                Stage4Gauge gauge, bool air, uint8_t alpha) {
+    const char *label = air ? "OXYGEN" : "INFECTION";
+    if (!strcmp(g_hd_text_lang, "ru")) label = air ? "КИСЛОРОД" : "ЗАРАЖЕНИЕ";
+    if (!strcmp(g_hd_text_lang, "de")) label = air ? "SAUERSTOFF" : "INFEKTION";
+    if (!strcmp(g_hd_text_lang, "fr")) label = air ? "OXYGÈNE" : "INFECTION";
+    if (!strcmp(g_hd_text_lang, "es")) label = air ? "OXÍGENO" : "INFECCIÓN";
+    if (!strcmp(g_hd_text_lang, "it")) label = air ? "OSSIGENO" : "INFEZIONE";
+
+    bool urgent = gauge.left * 100 / gauge.max <= 25;
+    bool blue = air && !urgent;
+    uint8_t r = blue ? 98 : 255, g = urgent ? 86 : blue ? 218 : 193, b = blue ? 255 : 85;
+    char amount[16];
+    snprintf(amount, sizeof amount, "%d%%", (100 * gauge.left + gauge.max - 1) / gauge.max);
+    draw_solid_rect(x0, y - 10*u, x1, y - 9*u, r, g, b, alpha / 2);
+    draw_ui_string_mid(label, 0, 14*u, x0, y, 0, r, g, b, alpha);
+    draw_ui_string_mid(amount, 2, 14*u, x1, y, 1, r, g, b, alpha);
+    float fill = (float)gauge.left / gauge.max;
+    if (gauge.left) fill = fmaxf(fill, 2.0f / (x1 - x0 - 12*u));
+    draw_auriga_gauge(x0, y + 10*u, x1, y + 22*u, fill, u, 10, 1.0f,
+                      blue ? 12 : 115, urgent ? 12 : 58, blue ? 105 : 12,
+                      blue ? 39 : 233, urgent ? 48 : blue ? 186 : 149, blue ? 232 : 30,
+                      blue ? 164 : 255, urgent ? 147 : 228, blue ? 255 : 134, alpha);
+}
+
 static void emit_stage4_hud(float vp_w, float vp_h) {
     if (!g_modern_controls && !g_modern_hud) return;
     Stage4HudState hud;
@@ -1990,7 +1987,8 @@ static void emit_stage4_hud(float vp_w, float vp_h) {
     /* 1. Compact USM Auriga Vitals Monitor ([+] + Live ECG + HP% + Bio-Tube + Slim Stamina Strip) */
     if (hud.hud_visible && g_modern_hud) {
         float bx = mx, by = my;
-        float bw = 244.0f * u, bh = 64.0f * u;
+        int rows = (hud.infection.max > 0) + (hud.oxygen.max > 0);
+        float bw = 244*u, bh = (64 + 37*rows)*u;
         bool crit = (hud.health_pct <= 25);
         bool warn = (!crit && hud.health_pct <= 50);
         float pulse = crit ? (0.55f + 0.45f * sinf(t_sec * 6.5f)) : (0.85f + 0.15f * sinf(t_sec * 2.2f));
@@ -2064,6 +2062,14 @@ static void emit_stage4_hud(float vp_w, float vp_h) {
                           s_dk_r, s_dk_g, s_dk_b,
                           s_md_r, s_md_g, s_md_b,
                           s_hi_r, s_hi_g, s_hi_b, st_a);
+
+        float y = by + 67*u;
+        if (hud.infection.max) {
+            draw_survival_gauge(ix0, ix1, y, u, hud.infection, false, ha);
+            y += 37*u;
+        }
+        if (hud.oxygen.max)
+            draw_survival_gauge(ix0, ix1, y, u, hud.oxygen, true, ha);
     } else if (hud.hud_visible && (hud.stamina < 0.995f || hud.sprint_active)) {
         /* Fallback standalone Stamina bar when --classic-hud is requested */
         float bx = mx, by = my + 44.0f * u;
@@ -2214,71 +2220,61 @@ static void emit_stage4_hud(float vp_w, float vp_h) {
                            185, 212, 194, (uint8_t)(210.0f * hud.hud_fade));
     }
 
-    /* 2c. Compact Bottom-Left 2K USM Auriga Motion Tracker (360-deg center-origin sonar & blips) */
-    if (hud.hud_visible && g_modern_hud && hud.tracker_active && hud.wheel_mode == S4_WHEEL_NONE) {
-        float ts = 124.0f * u;
-        float tx = mx, ty = vp_h - ts - my;
-        uint8_t ta = (uint8_t)(246.0f * hud.hud_fade);
-        uint8_t tr = (uint8_t)(242.0f * hud.hud_tint_r);
-        uint8_t tg = (uint8_t)(250.0f * hud.hud_tint_g);
-        uint8_t tb = (uint8_t)(244.0f * hud.hud_tint_b);
-        if (T.tracker_tex) {
-            push_quad(HD_TEX_TRACKER, tx, ty, tx + ts, ty + ts,
-                      0.0f, 0.0f, 1.0f, 1.0f, tr, tg, tb, ta);
-        } else {
-            draw_panel_9slice(tx, ty, tx + ts, ty + ts, 10.0f * u, tr, tg, tb, ta);
+    /* Original tracker (343FC). Two mirrored 27 x 43 halves, displayed
+     * with the same pixel aspect as the 368 x 240 NTSC image at 4:3.
+     * Keep the full rectangular contact field, including the corners. */
+    if (hud.hud_visible && g_modern_hud && hud.tracker_active &&
+        hud.wheel_mode == S4_WHEEL_NONE && hud.tracker_slide < 1.0f) {
+        const float h = 156.0f * u;
+        const float w = h * (54.0f / 43.0f) * (320.0f / 368.0f);
+        const float tx = mx - (w + mx) * hud.tracker_slide, ty = vp_h - h - my;
+        const float cx = tx + w * 0.5f, cy = ty + h * 0.5f;
+        const float rx = w * 0.32f, ry = h * 0.32f;
+        const float x0 = cx - rx, x1 = cx + rx, y0 = cy - ry, y1 = cy + ry;
+        const float fade = hud.hud_fade;
+        uint8_t ta = (uint8_t)(246 * fade);
+        uint8_t tr = (uint8_t)(242 * hud.hud_tint_r);
+        uint8_t tg = (uint8_t)(250 * hud.hud_tint_g);
+        uint8_t tb = (uint8_t)(244 * hud.hud_tint_b);
+        if (T.tracker_tex)
+            push_quad(HD_TEX_TRACKER, tx, ty, tx + w, ty + h, 0, 0, 1, 1, tr, tg, tb, ta);
+        else
+            draw_panel_9slice(tx, ty, tx + w, ty + h, 10*u, tr, tg, tb, ta);
+
+        /* The guest uses eight texture pairs, selected by its ping clock.
+         * The bands separate vertically from the centre, then the whole
+         * display brightens. Sample the guest phase, never the host FPS. */
+        const unsigned phase = hud.tracker_phase;
+        draw_solid_rect(x0, y0, x1, y1, tr, tg, tb, (uint8_t)((phase == 6 ? 55 : 9) * fade));
+        if (phase >= 1 && phase <= 5) {
+            static const float band[] = {0, 0.05f, 0.14f, 0.34f, 0.62f, 0.91f};
+            for (int dir = -1; dir <= 1; dir += 2) {
+                float y = cy + dir * band[phase] * ry;
+                float lo = fmaxf(y0, y - 10*u), hi = fminf(y1, y + 10*u);
+                draw_grad_rect_v(x0, lo, x1, y, tr, tg, tb, 0, tr, tg, tb, (uint8_t)(62*fade));
+                draw_grad_rect_v(x0, y, x1, hi, tr, tg, tb, (uint8_t)(62*fade), tr, tg, tb, 0);
+                draw_solid_rect(x0, y-u, x1, y+u, tr, tg, tb, (uint8_t)(90*fade));
+            }
         }
+        draw_scanlines(x0, y0, x1, y1, 3*u, (uint8_t)(40*fade));
+        draw_solid_rect(cx-u, y0, cx+u, y1, tr, tg, tb, (uint8_t)(38*fade));
+        draw_solid_rect(x0, cy-u, x1, cy+u, tr, tg, tb, (uint8_t)(38*fade));
+        draw_solid_rect(cx-2*u, cy-2*u, cx+2*u, cy+2*u, 225, 255, 242, ta);
 
-        /* Inner curved CRT radar viewport — aligned dead-center (50%, 50%) with 360-deg crosshair */
-        float gx0 = tx + ts * 0.175f, gy0 = ty + ts * 0.175f;
-        float gx1 = tx + ts * 0.825f, gy1 = ty + ts * 0.825f;
-        float gcx = tx + ts * 0.500f, gcy = ty + ts * 0.500f;
-        float rx_max = ts * 0.305f, ry_max = ts * 0.305f;
-        draw_scanlines(gx0, gy0, gx1, gy1, 3.0f * u, (uint8_t)(22.0f * hud.hud_fade));
-
-        /* Expanding circular 360-deg emerald sonar pulse wave radiating outward from exact center */
-        float sw = hud.tracker_sweep;
-        float sr = sw * rx_max;
-        if (sr > 2.5f * u) {
-            uint8_t sa = (uint8_t)((1.0f - sw) * 145.0f * hud.hud_fade);
-            uint8_t ha = (uint8_t)((1.0f - sw) * 48.0f * hud.hud_fade);
-            draw_circle_ring(gcx, gcy, sr, fmaxf(2.5f, 4.2f * u), 48, 56, 235, 118, ha);
-            draw_circle_ring(gcx, gcy, sr, fmaxf(1.2f, 1.6f * u), 48, 120, 255, 168, sa);
-        }
-
-        /* Player center crosshair dot with subtle phosphor halo */
-        float ph = 3.6f * u, pd = 2.0f * u;
-        draw_solid_rect(gcx - ph, gcy - ph, gcx + ph, gcy + ph,
-                        72, 245, 132, (uint8_t)(80.0f * hud.hud_fade));
-        draw_solid_rect(gcx - pd, gcy - pd, gcx + pd, gcy + pd, 210, 255, 224, ta);
-
-        /* Live Xenomorph / enemy motion blips */
+        /* 2x2 player marker and 7x7 contacts share the same coordinate
+         * system. The game accepts offsets of +/-26 and +/-20. */
         for (int b = 0; b < hud.tracker_blip_count; b++) {
-            float bpx = gcx + hud.tracker_blips[b].nx * rx_max;
-            float bpy = gcy + hud.tracker_blips[b].ny * ry_max;
-            float dist_n = sqrtf(hud.tracker_blips[b].nx * hud.tracker_blips[b].nx +
-                                 hud.tracker_blips[b].ny * hud.tracker_blips[b].ny);
-            float wave_hit = 1.0f - fminf(1.0f, fabsf(sw - dist_n) * 3.0f);
-            float bpulse = 0.65f + 0.35f * wave_hit;
-            float hr = (5.0f + 2.0f * wave_hit) * u;
-            float cr_ = 2.2f * u;
-            draw_solid_rect(bpx - hr, bpy - hr, bpx + hr, bpy + hr,
-                            56, 245, 118, (uint8_t)(95.0f * bpulse * hud.hud_fade));
-            draw_solid_rect(bpx - cr_, bpy - cr_, bpx + cr_, bpy + cr_,
-                            228, 255, 236, (uint8_t)(255.0f * bpulse * hud.hud_fade));
+            float x = cx + hud.tracker_blips[b].nx * (26.0f/27.0f) * rx;
+            float y = cy + hud.tracker_blips[b].ny * (20.0f/21.5f) * ry;
+            float r = (phase == 6 ? 8.0f : 7.0f) * u;
+            draw_solid_rect(x-r, y-r, x+r, y+r, tr, tg, tb, (uint8_t)(70*fade));
+            draw_solid_rect(x-4*u, y-4*u, x+4*u, y+4*u, tr, tg, tb, ta);
+            draw_solid_rect(x-2*u, y-2*u, x+2*u, y+2*u, 255, 255, 245, ta);
         }
-
-        /* Top-right bezel status LED glows bright emerald on active contact */
-        float led_x = tx + ts * 0.775f, led_y = ty + ts * 0.115f, lr = 2.5f * u;
-        if (hud.tracker_blip_count > 0) {
-            draw_solid_rect(led_x - lr * 1.7f, led_y - lr * 1.7f, led_x + lr * 1.7f, led_y + lr * 1.7f,
-                            92, 255, 140, (uint8_t)(120.0f * hud.hud_fade));
-            draw_solid_rect(led_x - lr, led_y - lr, led_x + lr, led_y + lr,
-                            215, 255, 224, ta);
-        } else {
-            draw_solid_rect(led_x - lr * 0.8f, led_y - lr * 0.8f, led_x + lr * 0.8f, led_y + lr * 0.8f,
-                            54, 175, 92, (uint8_t)(165.0f * hud.hud_fade));
-        }
+        float led_x = tx + w * 0.775f, led_y = ty + h * 0.115f;
+        float lr = (hud.tracker_blip_count ? 3.0f : 2.0f) * u;
+        draw_solid_rect(led_x-lr, led_y-lr, led_x+lr, led_y+lr, tr, tg, tb,
+                        hud.tracker_blip_count ? ta : (uint8_t)(115*fade));
     }
 
     /* 3. Ultra-Sleek Top-Right Tactical Flashlight Pill ([F] + icon + battery bar + %) */

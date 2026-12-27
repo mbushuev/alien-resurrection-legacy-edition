@@ -86,9 +86,9 @@ static struct {
     uint16_t quick_item_code; /* user-chosen active quick-item from Item Wheel (never auto-consumed on release) */
 
     /* Live Motion Tracker state captured from ALIEN_800343FC */
-    uint32_t last_tracker_vb;
-    bool have_tracker_vb;
-    float tracker_sweep;
+    uint64_t tracker_flip;
+    bool have_tracker;
+    unsigned tracker_phase;
     int tracker_blip_count;
     Stage4TrackerBlip tracker_blips[16];
 } C4 = {
@@ -220,10 +220,10 @@ void stage4_mark_hud_frame(uint32_t wpn_list_ptr, uint32_t itm_list_ptr) {
     }
 }
 
-void stage4_mark_tracker_frame(float sweep_phase, const Stage4TrackerBlip *blips, int nblips) {
-    C4.last_tracker_vb = mem_r32(rg(0x800A86A8u));
-    C4.have_tracker_vb = true;
-    C4.tracker_sweep = fmaxf(0.0f, fminf(1.0f, sweep_phase));
+void stage4_mark_tracker_frame(unsigned phase, const Stage4TrackerBlip *blips, int nblips) {
+    C4.tracker_flip = g_gpu_flip_counter;
+    C4.have_tracker = true;
+    C4.tracker_phase = phase & 7u;
     if (nblips < 0) nblips = 0;
     if (nblips > 16) nblips = 16;
     C4.tracker_blip_count = nblips;
@@ -290,9 +290,9 @@ void stage4_reset(void) {
     C4.hud_item_amt = 0;
     C4.hud_item_pct = false;
     C4.quick_item_code = 0;
-    C4.last_tracker_vb = 0;
-    C4.have_tracker_vb = false;
-    C4.tracker_sweep = 0.0f;
+    C4.tracker_flip = 0;
+    C4.have_tracker = false;
+    C4.tracker_phase = 0;
     C4.tracker_blip_count = 0;
 }
 
@@ -760,6 +760,20 @@ void stage4_weapon_update_exit(uint32_t saved_cur, uint32_t saved_prev, uint16_t
     mem_w16(INTERACT_AVAILABLE, saved_int);
 }
 
+/* USA 3397C stores each gauge pointer and capacity in separate tables.
+ * Match the current player before reading. An old timer alone must never
+ * re-enable a cured player's gauge or survive a change of character. */
+static Stage4Gauge player_gauge(unsigned slot, uint32_t field) {
+    uint32_t source = mem_r32(0x8010C578u + 4u * slot);
+    if ((source & 0x1fffffffu) != (field & 0x1fffffffu))
+        return (Stage4Gauge){0};
+    uint32_t max = mem_r32(0x800941F4u + 8u * slot);
+    if (!max || max > 32767u)
+        return (Stage4Gauge){0};
+    int left = (int16_t)mem_r16(field);
+    return (Stage4Gauge){left < 0 ? 0 : left > (int)max ? (int)max : left, (int)max};
+}
+
 void stage4_snapshot_hud(Stage4HudState *out) {
     memset(out, 0, sizeof *out);
     if (!g_modern_controls && !g_modern_hud) return;
@@ -787,10 +801,15 @@ void stage4_snapshot_hud(Stage4HudState *out) {
         out->hud_fade *= sf;
     }
 
-    uint32_t vb_now = mem_r32(rg(0x800A86A8u));
-    out->tracker_active = C4.have_tracker_vb && ((uint32_t)(vb_now - C4.last_tracker_vb) <= 6u);
+    uint32_t inv = mem_r32(INVENTORY_PTR);
+    /* 34C24 dispatches the tracker before the other panels, only for item
+     * 81. Use its signed quantity (normally -1), not the wheel's item mask.
+     * Match the same guest panel, even across repeated host presentations. */
+    out->tracker_active = C4.have_tracker && C4.tracker_flip == panel_flip &&
+                          in_ram(inv) && mem_r16(inv + 78u) != 0;
     if (out->tracker_active) {
-        out->tracker_sweep = C4.tracker_sweep;
+        out->tracker_phase = C4.tracker_phase;
+        out->tracker_slide = fminf(1.0f, mem_r8(rg(0x8010C550u) + 37u) / 80.0f);
         out->tracker_blip_count = C4.tracker_blip_count;
         if (C4.tracker_blip_count > 0)
             memcpy(out->tracker_blips, C4.tracker_blips,
@@ -799,7 +818,13 @@ void stage4_snapshot_hud(Stage4HudState *out) {
 
     uint32_t pobj = mem_r32(PLAYER_OBJ_PTR);
     uint32_t pstate = mem_r32(PLAYER_STATE_PTR);
-    uint32_t inv = mem_r32(INVENTORY_PTR);
+
+    if (g_region == REGION_USA && (pobj & 0x1fffffffu) <= 0x1ffe00u) {
+        /* 5FFBC registers infection and 52F70 removes it on treatment.
+         * Underwater 62680 independently registers the oxygen supply. */
+        out->infection = player_gauge(1, pobj + 338u);
+        out->oxygen = player_gauge(2, pobj + 340u);
+    }
 
     int hp_raw = in_ram(pobj) ? (int)(int16_t)mem_r16(pobj + 0x148u) : 0;
     if (hp_raw < 0) hp_raw = 0;

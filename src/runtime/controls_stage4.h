@@ -31,6 +31,11 @@ typedef struct Stage4TrackerBlip {
     float ny; /* -1.0 .. +1.0 vertical offset from player center */
 } Stage4TrackerBlip;
 
+typedef struct Stage4Gauge {
+    int left;
+    int max;  /* zero while the guest has no gauge registered */
+} Stage4Gauge;
+
 typedef struct Stage4HudState {
     bool in_gameplay;
     bool hud_visible;
@@ -40,6 +45,8 @@ typedef struct Stage4HudState {
     float hud_tint_b;
     float health;            /* 0.0 .. 1.0 (player_obj+0x148 / 4096) */
     int health_pct;          /* 0 .. 100 */
+    Stage4Gauge infection;
+    Stage4Gauge oxygen;
     float stamina;           /* 0.0 .. 1.0 */
     bool exhausted;
     bool sprint_active;
@@ -60,7 +67,8 @@ typedef struct Stage4HudState {
     bool active_item_pct;
     int keycard_count;       /* total collected keycards (67..73) on current level */
     bool tracker_active;
-    float tracker_sweep;     /* 0.0 .. 1.0 expanding sonar wave phase */
+    unsigned tracker_phase;  /* original animation frame, 0..7 */
+    float tracker_slide;     /* 1 offscreen to 0 fully deployed */
     int tracker_blip_count;
     Stage4TrackerBlip tracker_blips[16];
     Stage4WheelMode wheel_mode;
@@ -93,7 +101,7 @@ void stage4_on_player_update(void *cpu_ptr, uint32_t player_obj); /* inside ALIE
 void stage4_weapon_update_enter(uint32_t *saved_cur, uint32_t *saved_prev, uint16_t *saved_int);
 void stage4_weapon_update_exit(uint32_t saved_cur, uint32_t saved_prev, uint16_t saved_int);
 void stage4_mark_hud_frame(uint32_t wpn_list_ptr, uint32_t itm_list_ptr); /* inside ALIEN_80033A9C */
-void stage4_mark_tracker_frame(float sweep_phase, const Stage4TrackerBlip *blips, int nblips); /* inside ALIEN_800343FC */
+void stage4_mark_tracker_frame(unsigned phase, const Stage4TrackerBlip *blips, int nblips); /* inside ALIEN_800343FC */
 
 /* Snapshot live HUD / Radial Wheel state from PS1 RAM for hd_text.c */
 void stage4_snapshot_hud(Stage4HudState *out);

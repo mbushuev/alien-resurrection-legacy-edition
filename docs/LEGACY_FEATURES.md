@@ -22,6 +22,16 @@ The original third-stage comparison is documented in [Stage 3](STAGE3.md).
 | Enter / Escape | Confirm / back in menus |
 
 The HUD reads the game's weapon, ammo, key cards, auto-doc and tracker data.
+On the US disc, the amber infection bar shows the time **remaining** after
+implantation. Treatment clears it. The blue oxygen bar appears when the
+game enables it, including underwater. Both turn red at low reserves.
+
+The motion tracker appears when the character has it. Its two scan bands
+move from the middle towards the top and bottom in sync with the original
+ping. The central dot marks the player. Contacts come directly from the
+game and can appear anywhere in the rectangular display. The screen colour
+follows the character. The item and weapon wheels temporarily cover it.
+
 The flashlight has its own action outside the item wheel. Modern sprint
 uses the configured speed if it is at least 140%, otherwise 185%.
 The supplied test profile used 190%. Test the original controls with
