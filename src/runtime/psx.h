@@ -215,6 +215,7 @@ uint32_t disc_total_sectors(void);
 bool disc_track_is_audio(int track);
 extern bool g_trace_cd;
 void cdrom_init(void);
+uint32_t cdrom_last_sector(void);
 void cdrom_load_exec(CPU *c, uint32_t lba, uint32_t size);
 uint32_t cdrom_read(uint32_t addr);
 void cdrom_write(uint32_t addr, uint32_t v);

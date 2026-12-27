@@ -377,7 +377,7 @@
     "View distance": "Дальность видимости",
     "Wheel Down": "Колесо вниз",
     "Wheel Up": "Колесо вверх",
-    "Wider field of view in 3D. Menus, the HUD, loading screens and movies stay 4:3.": "Расширяет обзор в трёхмерных сценах. Оригинальные меню, интерфейс и ролики сохраняют пропорции 4:3.",
+    "Wider field of view in 3D. Wide movies fill the available width while preserving their aspect ratio.": "Расширяет обзор в игре. Широкие ролики занимают всю доступную ширину с сохранением пропорций.",
     "Widescreen": "Широкий экран",
     "World occlusion": "Буфер глубины мира",
     "backup failed": "Не удалось создать резервную копию",

@@ -25,6 +25,7 @@
 #include <stdlib.h>
 
 #include "../hw/gpu.h"
+#include "../platform/movie.h"
 #include "../runtime/legacy.h"
 #include "../runtime/pgxp.h"
 #include "../runtime/psx.h"
@@ -2115,7 +2116,13 @@ static void display_pass(SDL_GPUTexture *target, SDL_GPUGraphicsPipeline *pipe,
         init_hd_overlay();
         hd_screen_update(g_vram, d.x, d.y, d.w, d.h, d.rgb24,
                          g_ws_enabled && g_ws_aspect > 1.45f);
+        if (d.rgb24 && movie_present(H.cmd,target,tw,th)) return;
         float aspect = display_aspect(&d);
+        if (g_ws_enabled && d.rgb24 && d.w == 320 && d.h == 240 && movie_wide()) {
+            d.y += 40;
+            d.h = 160;
+            aspect = 2.0f;
+        }
         if (g_pgxp && g_pgxp_cpu && !g_ws_enabled && !H.cfg.software)
             gpu_active_area(&d);
         dh = dw / aspect;

@@ -329,12 +329,15 @@ void cdrom_load_exec(CPU *c, uint32_t lba, uint32_t size) {
     g_istat = 0;
 }
 
+static uint32_t last_read_sector;
+
 static void read_tick(int64_t now, int64_t late) {
     (void)late;
     if (!cd.reading && !cd.playing)
         return;
     uint8_t raw[2352];
     disc_read_sector(cd.lba, raw);
+    last_read_sector = cd.lba;
     cd.stat &= (uint8_t)~STAT_SEEK;
 
     if (cd.playing) {
@@ -689,9 +692,13 @@ void cdrom_state(StateIO *s) {
     STATE(s, xa_phase);
     STATE(s, xa_prev);
     STATE(s, xa_cur);
+    if (s->loading) last_read_sector = 0;
 }
 
+uint32_t cdrom_last_sector(void) { return last_read_sector; }
+
 void cdrom_init(void) {
+    last_read_sector = 0;
     memset(&cd, 0, sizeof cd);
     cd.stat = STAT_MOTOR;
     /* Boot ROM read the first executable at double speed. */

@@ -140,6 +140,7 @@ set(RUNTIME_SRC
   src/render/texpack.c
   src/render/texcache.c
   src/platform/main.c
+  src/platform/movie.c
   src/platform/flashlight_sfx.c
   src/platform/settings.c
   src/platform/discinfo.c

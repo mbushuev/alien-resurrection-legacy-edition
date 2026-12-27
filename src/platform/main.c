@@ -25,6 +25,7 @@
 #include "../render/hd_text.h"
 #include "../render/stage6_gpu.h"
 #include "flashlight_sfx.h"
+#include "movie.h"
 #include "../runtime/controls_stage4.h"
 #include "../runtime/camera.h"
 #include "../runtime/legacy.h"
@@ -182,6 +183,7 @@ void platform_state_loaded(void) {
     g_cam_mouse_x = g_cam_mouse_y = 0;
     /* Restoring a state can move either counter in either direction. */
     g_fps_flips = g_gpu_flip_counter;
+    movie_stop();
     g_fps_fields = g_demo_fields;
     g_fps_frame = g_frame;
     {
@@ -595,7 +597,7 @@ void platform_audio_push(int16_t *src, int frames) {
         fwrite(src, 4, (size_t)frames, g_wav);
         g_wav_frames += (uint32_t)frames;
     }
-    if (!g_audio || g_turbo)
+    if (!g_audio || g_turbo || movie_external())
         return;
     if (!g_legacy_60 || !g_legacy_active || frames >= 256) {
         flush_audio();
@@ -616,7 +618,7 @@ void platform_audio_push(int16_t *src, int frames) {
 static void audio_rate_control(void) {
     if (!g_audio)
         return;
-    const float target = 44100.0f * 4.0f * 0.06f; /* ~60 ms */
+    const float target = (movie_external() ? 48000.0f : 44100.0f) * 4.0f * 0.06f; /* ~60 ms */
     float queued = (float)SDL_GetAudioStreamQueued(g_audio);
     if (g_refill_audio) {
         if (queued >= 0 && queued < 44100 * 4 * 45 / 1000)
@@ -704,7 +706,8 @@ static void fps_tick(void) {
     if (!opt.headless && !g_fps_ns) {
         g_fps_ns = now;
         g_fps_flips = g_gpu_flip_counter;
-        g_fps_fields = g_demo_fields;
+        movie_stop();
+    g_fps_fields = g_demo_fields;
         g_fps_frame = g_frame;
         return;
     }
@@ -715,6 +718,7 @@ static void fps_tick(void) {
     double extra = (double)(g_demo_fields - g_fps_fields) / seconds;
     g_fps_ns = now;
     g_fps_flips = g_gpu_flip_counter;
+    movie_stop();
     g_fps_fields = g_demo_fields;
     g_fps_frame = g_frame;
     if (opt.headless) {
@@ -1427,6 +1431,12 @@ void platform_vblank(void) {
     flush_audio();
     if (opt.trace_perf) g_vblank_ns = SDL_GetTicksNS();
     g_frame++;
+    if (g_gpu_ok && g_region == REGION_USA) {
+        DisplayInfo d;
+        gpu_display_info(&d);
+        movie_tick(render_gpu_device(),g_audio,d.enabled && d.rgb24 &&
+                   settings_profile(&g_cfg) != PRESET_VANILLA,g_turbo);
+    }
     if (opt.show_fps)
         fps_tick();
     legacy_vblank();
@@ -1547,6 +1557,7 @@ void platform_vblank(void) {
                  opt.pokes[i].value);
         }
     if (opt.max_frames >= 0 && g_frame >= opt.max_frames) {
+        movie_stop();
         if (g_gpu_ok && opt.headless) render_shutdown();
         LOGI("main", "reached frame limit %ld", g_frame);
         exit(0);
@@ -2431,6 +2442,7 @@ int main(int argc, char **argv) {
     timers_init();
     gpu_init();
     cdrom_init();
+    if (g_region == REGION_USA && g_gpu_ok) movie_init();
     spu_init();
     mdec_init();
     sio_init();

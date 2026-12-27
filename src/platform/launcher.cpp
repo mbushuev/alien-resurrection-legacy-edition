@@ -1143,7 +1143,7 @@ void draw_settings(ImDrawList *dl) {
     ImGui::BeginDisabled(hw_only);
     hw_only_tag();
     if (toggle("Widescreen", &c->widescreen,
-               "Wider field of view in 3D. Menus, the HUD, loading screens and movies stay 4:3."))
+               "Wider field of view in 3D. Wide movies fill the available width while preserving their aspect ratio."))
         mark(&c->widescreen);
     static const char *const aspects[] = {"16:9", "16:10", "21:9", "32:9"};
     static const int aw[] = {16, 16, 21, 32}, ah[] = {9, 10, 9, 9};

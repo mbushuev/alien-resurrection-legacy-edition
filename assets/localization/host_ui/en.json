@@ -377,7 +377,7 @@
     "View distance": "View distance",
     "Wheel Down": "Wheel Down",
     "Wheel Up": "Wheel Up",
-    "Wider field of view in 3D. Menus, the HUD, loading screens and movies stay 4:3.": "Wider field of view in 3D. Menus, the HUD, loading screens and movies stay 4:3.",
+    "Wider field of view in 3D. Wide movies fill the available width while preserving their aspect ratio.": "Wider field of view in 3D. Wide movies fill the available width while preserving their aspect ratio.",
     "Widescreen": "Widescreen",
     "World occlusion": "World occlusion",
     "backup failed": "backup failed",
