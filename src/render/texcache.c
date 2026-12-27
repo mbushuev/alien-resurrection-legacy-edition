@@ -242,17 +242,23 @@ static PanelSeed panel_seed(const uint16_t *src, int w, int h, int u, int v) {
     PanelSeed s = {0};
     if (w < 8 || h < 8) return s;
     unsigned count = 0, rgb[3] = {0}, x = 0, y = 0;
+    uint64_t xx = 0, yy = 0;
     for (int j = 0; j < h; ++j) for (int i = 0; i < w; ++i) {
         uint16_t p = src[j*w+i];
         unsigned r = p & 31, g = (p >> 5) & 31, b = (p >> 10) & 31;
         if (r < 27 && g < 27 && b < 27) continue;
         rgb[0] += r; rgb[1] += g; rgb[2] += b;
-        x += i; y += j; ++count;
+        x += i; y += j; xx += i*i; yy += j*j; ++count;
     }
     if (count < 8 || count*40 < (unsigned)(w*h) || count*2 > (unsigned)(w*h)) return s;
     s.u = u + 0.5f + (float)x / count;
     s.v = v + 0.5f + (float)y / count;
     for (int i = 0; i < 3; ++i) s.rgb[i] = rgb[i] / (31.0f * count);
+    // Equivalent rectangular footprint of the bright texels only.
+    // Include the second moment within a single texel.
+    float cx = (float)x / count, cy = (float)y / count;
+    s.variance_u = (float)xx/count - cx*cx + 1.0f/12;
+    s.variance_v = (float)yy/count - cy*cy + 1.0f/12;
     s.texels = (float)count;
     return s;
 }

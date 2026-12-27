@@ -10,6 +10,41 @@ from PIL import Image
 from check_light_walk import WALK, capture
 
 
+HOLD = [72, 100, 161, 205, 225]
+TURN = ["--mouse", "+20:34:11:0", "--mouse", "+227:34:-11:0"]
+
+
+def check_panels(root):
+    def frame(name, tick):
+        with Image.open(root / name / f"{tick}.png") as im:
+            return np.array(im.convert("RGB"), np.int16)
+
+    # After the fast pan the ceiling lamps are outside the frustum, but
+    # their pool of light is still on the visible part of the floor.
+    strength = []
+    with (root / "panels.csv").open("x", newline="") as out:
+        writer = csv.writer(out)
+        writer.writerow(["tick", "mean_abs_rgb", "pixels_above_3"])
+        for tick in HOLD:
+            effect = np.abs(frame("swing4", tick)-frame("swing4off", tick))
+            count = np.count_nonzero(effect.mean(axis=2) > 3)
+            strength.append(effect.mean())
+            writer.writerow([tick, round(strength[-1], 5), count])
+            if count < 10000:
+                raise ValueError(f"Off-screen highlight lost at +{tick}")
+    if min(strength) < 0.1 or np.ptp(strength) > 0.03 * max(strength):
+        raise ValueError(f"Unstable off-screen highlight {strength}")
+    # No point-light cubes in this fixture. A depth map stuck at zero
+    # would light straight through the housing and the nearby geometry.
+    normal = frame("swing4", 15)
+    open_light = frame("open4", 15)
+    diff = (open_light - normal).mean(axis=2)
+    occluded = np.count_nonzero(diff > 3)
+    print("Off-screen reflection", np.round(strength, 4), "shadowed pixels", occluded)
+    if occluded < 3000 or np.count_nonzero(diff < -3) > 100:
+        raise ValueError("Missing or inverted area-light shadows")
+
+
 def routes():
     for index in (3, 4, 6, 7):
         yield f"yaw{index}", index, 93, [16, 42, 87], ["--mouse", "+20:34:5:0", "--mouse", "+70:34:-5:0"]
@@ -93,6 +128,9 @@ def main():
         setattr(args, key, getattr(args, key).resolve(strict=True))
     args.out.mkdir()
     tests = list(routes()) + [
+        ("swing4", 4, 286, [15, *HOLD, 280], TURN),
+        ("swing4off", 4, 286, [15, *HOLD, 280], TURN + ["--no-reflections"]),
+        ("open4", 4, 22, [15], ["--no-room-shadows"]),
         ("toggle", 4, 101, [14, 22, 27, 37, 71, 81, 86, 95],
          ["--trace-controls", "--press", "+19:flashlight:4", "--press", "+78:flashlight:5"]),
         ("quick", 4, 110, [14, 41, 73], ["--trace-controls", "--press", "+19:flashlight:3",
@@ -111,6 +149,7 @@ def main():
             if error > 0.4:
                 raise ValueError(f"World position drift in {name} ({error})")
     check_switch(args.out)
+    check_panels(args.out)
 
 
 if __name__ == "__main__":

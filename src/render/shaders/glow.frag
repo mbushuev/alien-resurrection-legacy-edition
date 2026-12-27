@@ -52,7 +52,8 @@ void main() {
                     covered = textureLod(surface, q, 0.0).r;
                     if (covered > 0.0) {
                         vec4 world = textureLod(world_color, q, 0.0);
-                        c = mix(c, world.rgb / max(world.a, 0.001), covered * world.a);
+                        // Alpha now stores pigment in [0.5,1] on valid surfaces.
+                        c = mix(c, world.rgb, covered * min(1.0,2.0*world.a));
                     }
                 }
                 float peak = max(c.r, max(c.g,c.b));

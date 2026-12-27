@@ -339,19 +339,15 @@ void stage6_extract_frame_lights(void) {
     lamp_response(on, fminf(1, fmaxf(0, level / peak)));
 }
 
-/* Lock the point-light texel grid to the room. Orthonormalize the
- * observed axes so the inverse used for shadow rendering is exactly
- * the transpose used in the lighting pass, even with GTE scaling. */
+/* World axes in scaled lighting units. Keep the non-square pixel
+ * correction in this matrix for culling, rasterization and lookups. */
 static void shadow_axes(void) {
     float (*axis)[4] = S6.cube_axis;
-    if (g_contrast_lighting && g_camera.view_valid) {
-        memcpy(axis[0], S6.view_to_world[0], 3*sizeof(float));
-        memcpy(axis[1], S6.view_to_world[1], 3*sizeof(float));
-        vec3_cross(axis[2], axis[0], axis[1]);
-        if (vec3_norm(axis[0]) > 1e-6f && vec3_norm(axis[2]) > 1e-6f) {
-            vec3_cross(axis[1], axis[2], axis[0]);
-            return;
-        }
+    if (g_contrast_lighting && g_camera.view_valid && !g_disable_room_relight) {
+        for (int j = 0; j < 3; ++j)
+            for (int k = 0; k < 3; ++k)
+                axis[j][k] = S6.view_to_world[j][k] * S6.world_to_gte_scale;
+        return;
     }
     memset(axis, 0, sizeof S6.cube_axis);
     for (int i = 0; i < 3; i++) axis[i][i] = 1;
@@ -387,7 +383,12 @@ static void select_room_shadows(void) {
         if (l->radius < 24.0f * S6.world_to_gte_scale) continue;
         if (g_contrast_lighting && l->pos[2] + l->radius < 2 * S6.world_to_gte_scale) continue;
         float range = l->radius * l->radius;
-        float d2 = vec3_dot(l->pos, l->pos);
+        float p[3] = {l->pos[0], l->pos[1], l->pos[2]};
+        if (g_contrast_lighting) {
+            p[1] *= S6.metric_y;
+            p[2] -= S6.eye_z;
+        }
+        float d2 = vec3_dot(p, p);
         if (d2 > 6.25f * range) continue;
         float peak = fmaxf(l->color[0], fmaxf(l->color[1], l->color[2]));
         float score = peak * l->intensity * range / (range + d2);

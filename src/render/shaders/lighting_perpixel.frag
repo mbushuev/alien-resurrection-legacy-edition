@@ -274,7 +274,9 @@ vec3 local_bounce(vec4 sc, vec3 normal, vec3 ray, vec3 axis) {
 float room_visibility(vec3 ray, vec3 N, float radius, uint slot) {
     mat3 basis = transpose(mat3(u.cube_axis[0].xyz, u.cube_axis[1].xyz, u.cube_axis[2].xyz));
     ray = basis * ray;
-    N = basis * N;
+    // Inverse transpose of the scaled rotation in the room pass.
+    if ((u.flags & F_CONTRAST) != 0u) N.y /= max(0.25, u.metric_y*u.metric_y);
+    N = normalize(basis * N);
     vec3 a = abs(ray);
     int k = a.x >= a.y && a.x >= a.z ? 0 : (a.y >= a.z ? 1 : 2);
     float z = a[k];
@@ -630,15 +632,31 @@ void main() {
                 float radius = 0.29 * L.radius + height * 0.30;
                 float local = dot(tangent,tangent) / (radius*radius);
                 vec3 ray = reflect(-eye_dir, surface_n);
-                float forward = max(0.0, dot(ray, delta));
-                vec3 miss = delta - ray * forward;
-                float width = L.radius * 0.22 + forward * 0.095;
+                // Diffuse falloff follows the point closest to the surface.
+                // For specular, find the closest part of a luminous tube
+                // to the reflected ray instead. Clamp at both end caps.
+                vec3 highlight = delta;
+                if ((L.flags & LIGHT_SEGMENT) != 0u) {
+                    vec3 start = (L.pos-pos)*metric;
+                    vec3 span = L.dir*metric;
+                    vec3 transverse = span-ray*dot(ray,span);
+                    float len2 = dot(transverse,transverse);
+                    if (len2 > 1e-5) {
+                        float t = clamp(-dot(start,transverse)/len2,0.0,1.0);
+                        vec3 nearest = start+t*span;
+                        if (dot(nearest,ray) > 0.0) highlight = nearest;
+                    }
+                }
+                float forward = max(0.0, dot(ray, highlight));
+                vec3 miss = highlight - ray * forward;
+                float width = L.radius * 0.205 + forward * 0.088;
                 float q = dot(miss, miss) / (width * width);
                 float lobe = mix(1.0 / ((1.0+local)*(1.0+local)),
                                  1.0 / ((1.0+q)*(1.0+q)), 0.64);
                 float coat = mix(0.40, 1.0, finish) * (1.0 - 0.25 * edge);
                 float reach = (1.0 - smoothstep(0.42, 4.0, r2)) * visibility_room;
-                float gain = LAB_REFLECTION * 1.58 * lobe * coat * horizon * L.intensity * reach;
+                float core = smoothstep(0.04,0.38,lobe);
+                float gain = LAB_REFLECTION * (1.58+0.53*core) * lobe * coat * horizon * L.intensity * reach;
                 emitters += tint * gain;
             }
             if ((u.flags & F_ENABLE_SPECULAR) != 0u && atten > 0.0) {

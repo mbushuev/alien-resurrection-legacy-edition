@@ -24,6 +24,12 @@ void main() {
         vec4 material = textureLod(source_tex, uv, 2.0);
         base = mix(base, material.rgb / max(material.a, 0.001), 0.80);
     }
+    // Keep a low-frequency reflectance estimate separate from the
+    // vertex-lit RGB. A dark patch of steel can be lit by a new lamp
+    // without treating the existing shadow as black paint. Zero alpha
+    // remains reserved for missing geometry.
+    float pigment = dot(base,vec3(0.26,0.61,0.13));
+    o_scene.a = 0.5 + 0.5*pigment;
     float high = max(base.r, max(base.g, base.b));
     float low = min(base.r, min(base.g, base.b));
     float neutral = 1.0 - smoothstep(0.08, 0.32, high-low);

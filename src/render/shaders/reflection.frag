@@ -6,23 +6,118 @@
 layout(location = 0) in vec2 v_uv;
 layout(location = 0) out vec4 o_col;
 layout(set = 2, binding = 0) uniform sampler2D surface;
+layout(set = 2, binding = 1) uniform sampler2D scene_tex;
+layout(set = 2, binding = 2) uniform sampler2D panel_depth;
 struct Panel {
     vec4 center_size;
     vec4 color_age;
+    vec4 axis_u;
+    vec4 axis_v;
 };
 layout(set = 3, binding = 0, std140) uniform Lights {
     vec4 rect;
     vec4 cam;
     float inv_fade; float count; float metric_y; float eye_z;
-    Panel lamps[16];
+    float shadow_near; float tan_half; float columns; float tile_size;
+    float specular; float reserved1; vec2 reserved;
+    Panel lamps[24];
 } u;
+
+// Inverse depth is affine across a planar receiver. Compare four
+// neighbours against that plane to avoid floating and stair-stepped
+// shadows on the deck. Never gather across a tile boundary.
+float footprint(vec2 origin, vec2 st, vec2 tap, float depth, vec2 slope, vec2 atlas) {
+    vec2 p = clamp(st + tap, vec2(0), vec2(u.tile_size - 1.001));
+    vec2 base = floor(p);
+    vec4 z = textureGather(panel_depth, (origin + base + 1.0) / atlas);
+    vec4 plane = depth + dot(slope,base-st) + vec4(slope.y,slope.x+slope.y,slope.x,0);
+    float eps = 0.0015*depth + 0.025*length(slope);
+    vec4 test = smoothstep(vec4(-eps),vec4(eps),plane + eps - z);
+    vec2 f = fract(p);
+    return mix(mix(test.w,test.z,f.x),mix(test.x,test.y,f.x),f.y);
+}
+
+float visibility(int id, vec3 xyz, vec3 N, float size) {
+    if (u.shadow_near <= 0.0 || xyz.z <= u.shadow_near) return 1.0;
+    vec2 proj = xyz.xy / (xyz.z*u.tan_half);
+    vec2 atlas = vec2(textureSize(panel_depth,0));
+    vec2 origin = vec2(mod(float(id),u.columns),floor(float(id)/u.columns))*u.tile_size;
+    vec2 st = (proj*0.5+0.5)*u.tile_size-0.5;
+    float q = u.shadow_near / xyz.z;
+    vec2 slope = N.xy * (2.0*u.tan_half*u.shadow_near /
+                           (u.tile_size*min(dot(N,xyz),-0.015*xyz.z)));
+    float vis = footprint(origin,st,vec2(0),q,slope,atlas);
+    // Penumbra grows with blocker separation, capped in atlas texels.
+    vec2 tc = clamp(st,vec2(0),vec2(u.tile_size-1.001));
+    vec4 depth = textureGather(panel_depth,(origin+floor(tc)+1.0)/atlas);
+    vec2 f = fract(tc);
+    float blocker = mix(mix(depth.w,depth.z,f.x),mix(depth.x,depth.y,f.x),f.y);
+    float radius = 0.76 + clamp((blocker-q)*size*u.tile_size/(u.shadow_near*12.0*u.tan_half),0.0,2.4);
+    vec2 step0 = vec2(0.91,0.41)*radius;
+    vec2 step1 = vec2(-step0.y, step0.x);
+    vis += footprint(origin,st, step0,q,slope,atlas);
+    vis += footprint(origin,st,-step0,q,slope,atlas);
+    vis += footprint(origin,st, step1,q,slope,atlas);
+    vis += footprint(origin,st,-step1,q,slope,atlas);
+    return 0.2*vis;
+}
+
+// Approximate the path integral of a finite emitter's falloff along
+// the visible camera segment. Test the closest part of that segment
+// against the same shadow tile as the solid surface. No temporal jitter.
+float scattering(Panel light, int id, vec3 view, float path, vec3 eye) {
+    vec3 to_light = (light.center_size.xyz-eye)*vec3(1.0,u.metric_y,1.0);
+    float t = dot(to_light,view);
+    float extent = light.center_size.w;
+    if (t <= 0.0 || t > path+extent*6.0) return 0.0;
+    vec3 offset = view*t - to_light;
+    float d2 = dot(offset,offset);
+    float a = extent*extent;
+    if (d2>36.0*a) return 0.0;
+    vec3 T=light.axis_u.xyz, B=light.axis_v.xyz, D=cross(T,B);
+    // Clip the view segment to the finite haze volume and the emitting
+    // side of the panel. Integrating both sides painted a bright ring
+    // behind wall lamps. The closest point alone misses head-on light.
+    float limit = sqrt(max(0.0,36.0*a-d2));
+    float lo = max(0.0,t-limit);
+    float hi = min(path,t+limit);
+    float slope = dot(view,D);
+    float origin_h = dot(to_light,D);
+    if (slope > 0.0001) lo = max(lo,origin_h/slope);
+    if (slope < -0.0001) hi = min(hi,origin_h/slope);
+    if (lo >= hi) return 0.0;
+    float width = sqrt(d2+a);
+    float low = atan((lo-t)/width);
+    float high = atan((hi-t)/width);
+    float integral = (high-low) * extent/width;
+    // Median of 1/(width^2 + (s-t)^2) avoids placing the shadow tap
+    // inside the light itself when looking straight into a fixture.
+    float sample_t = clamp(t+width*tan(0.5*(low+high)),lo,hi);
+    vec3 delta = view*sample_t-to_light;
+    float h = dot(delta,D);
+    float front = smoothstep(0.0,0.42,h/width);
+    if (front < 0.001) return 0.0;
+    float visible = 1.0;
+    if (u.shadow_near>0 && h>u.shadow_near) {
+        vec2 p = vec2(dot(delta,T),dot(delta,B))/(u.tan_half*h);
+        float rim = max(abs(p.x),abs(p.y));
+        if (rim<1.0) {
+            vec2 origin = vec2(mod(float(id),u.columns),floor(float(id)/u.columns))*u.tile_size;
+            vec2 st = (p*0.5+0.5)*u.tile_size-0.5;
+            float lit = footprint(origin,st,vec2(0),u.shadow_near/h,vec2(0),vec2(textureSize(panel_depth,0)));
+            visible = mix(lit,1.0,smoothstep(0.80,1.0,rim));
+        }
+    }
+    return front*visible*integral*(1.0-smoothstep(4.0,36.0,d2/a));
+}
+
 
 void main() {
     o_col = vec4(0);
     vec2 page = u.rect.xy + v_uv * u.rect.zw;
     vec4 s = textureLod(surface, page / vec2(384,240), 0.0);
     float finish = length(s.xyz);
-    if (s.w <= 0.0 || finish <= 0.255) return;
+    if (s.w <= 0.0 || finish < 0.1) return;
     vec3 n = s.xyz / finish;
     vec3 eye = vec3((page - u.cam.xy) / u.cam.zw, 1.0);
     if (dot(n,eye) > 0) n = -n;
@@ -41,34 +136,86 @@ void main() {
     vec3 metric = vec3(1.0,u.metric_y,1.0);
     n = normalize(n/metric);
     vec3 incoming = (pos-vec3(0,0,u.eye_z))*metric;
-    incoming /= max(length(incoming),1e-5);
+    float path = max(length(incoming),1e-5);
+    incoming /= path;
+    vec3 air = vec3(0);
     vec3 ray = reflect(incoming,n);
     nv = clamp(-dot(incoming,n),0.0,1.0);
     vec3 sum = vec3(0);
+    // Diffuse response follows the original coloured surface. Use the
+    // scene before weapon and lens overlays to avoid any feedback loop.
+    vec4 scene = textureLod(scene_tex,page / vec2(384,240),0);
+    float pigment = max(0.0,2.0*scene.a-1.0);
+    vec3 base = scene.rgb;
+    vec3 tint = base / max(0.08,max(base.r,max(base.g,base.b)));
+    vec3 diffuse = pigment * mix(vec3(1), tint, 0.32);
+    vec3 direct = vec3(0);
+    float fresnel = 0.16 + 0.84 * (1.0-nv) * (1.0-nv);
     for (int i = 0; i < int(u.count); ++i) {
         Panel light = u.lamps[i];
+        air += light.color_age.rgb * (light.color_age.w * scattering(light,i,incoming,path,vec3(0,0,u.eye_z)));
         vec3 delta = (light.center_size.xyz - pos)*metric;
-        float projected = dot(delta,ray);
-        float extent = light.center_size.w;
         float facing = dot(n,delta);
-        if (facing <= 0.0) continue;
-        float glossy = smoothstep(0.0,extent*0.5,projected);
-        projected = max(projected,0.0);
-        vec3 miss = delta - projected*ray;
-        float width = extent*0.57 + projected*mix(0.065,0.032,coat);
-        float q = dot(miss,miss) / (width*width);
+        float extent = light.center_size.w;
+        float d2 = dot(delta,delta);
+        if (facing <= 0.0 || d2 > 14.44/(u.inv_fade*u.inv_fade)) continue;
+        vec3 T = light.axis_u.xyz, B = light.axis_v.xyz;
+        vec3 D = cross(T,B);
+        vec3 local = vec3(-dot(T,delta),-dot(B,delta),-dot(D,delta));
+        float axis = max(abs(local.x),abs(local.y));
+        if (local.z <= 0.4*axis || local.z < 0.015*extent) continue;
+        float dist = sqrt(max(d2,1.0));
+        float coverage = smoothstep(0.40,0.53,local.z/max(1.0,axis));
+        float emit = clamp(local.z/dist,0.0,1.0);
+        float receive = clamp(facing/dist,0.0,1.0);
+        float weight = coverage * light.color_age.w * (1.0-smoothstep(1.4,3.8,dist*u.inv_fade));
+        float area = extent*extent;
+        float irradiance = emit*receive*area/(area+0.74*d2);
+        // Keep the projection footprint stationary. The glossy part
+        // tracks the closest point of the luminous rectangle to the
+        // reflection direction, broadened by the receiver roughness.
         vec3 tangent = delta - n*facing;
-        float reach = extent*1.10 + 0.32*facing;
-        float local = dot(tangent,tangent)/(reach*reach);
-        float lobe = mix(1.0/((1.0+local)*(1.0+local)),
-                         glossy/((1.0+q)*(1.0+q)), 0.65);
-        float distance_to_light = length(delta);
-        float distance_fade = 1.0 - smoothstep(1.4,3.8,distance_to_light*u.inv_fade);
-        float weight = smoothstep(0.0,extent*0.65,facing) * smoothstep(0.0,0.65,light.color_age.w);
-        weight *= extent / (extent + 0.055*distance_to_light);
-        sum += light.color_age.rgb * (weight*lobe*distance_fade);
+        float reach = extent*1.16 + 0.26*facing;
+        float radial = dot(tangent,tangent)/(reach*reach);
+        // Project the specular ray onto the actual rectangular light.
+        // On a miss, solve for the closest point of the projected
+        // rectangle instead of rounding both ends to the same radius.
+        vec2 half_size = vec2(light.axis_u.w, light.axis_v.w);
+        float projected = dot(delta,ray);
+        vec2 along = vec2(dot(ray,T),dot(ray,B));
+        vec2 offset = clamp(local.xy+along*max(0.0,projected),-half_size,half_size);
+        // Constrained least squares in the plane normal to the ray.
+        for (int pass_i=0; pass_i<2; ++pass_i) {
+            float t = (projected + along.y*offset.y + along.x*local.x) / max(0.001,1.0-along.x*along.x);
+            offset.x = clamp(local.x+along.x*max(0.0,t),-half_size.x,half_size.x);
+            t = (projected + along.x*offset.x + along.y*local.y) / max(0.001,1.0-along.y*along.y);
+            offset.y = clamp(local.y+along.y*max(0.0,t),-half_size.y,half_size.y);
+        }
+        vec3 to_patch = delta + offset.x*T + offset.y*B;
+        vec3 miss = to_patch - ray*max(0.0,dot(to_patch,ray));
+        float width = extent*0.24 + dist*mix(0.078,0.034,coat);
+        float q = dot(miss,miss)/(width*width);
+        float spec = smoothstep(0.0,extent*0.5,projected)/((1.0+q)*(1.0+q));
+        float pool = 1.0/((1.0+radial)*(1.0+radial));
+        float lobe = 0.36*pool + 0.88*spec;
+        // Suppress long low-intensity tails on rough panels.
+        float glossy = u.specular * lobe * smoothstep(0.0,0.075,lobe) * fresnel * coat *
+                       (extent/(extent+0.055*dist)) * smoothstep(0.0,extent*0.65,facing) * sqrt(emit);
+        // Concentrate the extra energy at the image of the lamp.
+        // Leave the rough, weak skirt alone to keep unlit decking matte.
+        float response = glossy * LAB_REFLECTION * (2.04 + 1.72*smoothstep(0.04,0.38,lobe));
+        if (weight*max(response,irradiance) < 0.00015) continue;
+        vec3 local_n = vec3(dot(T,n),dot(B,n),dot(D,n));
+        float vis = visibility(i,local,local_n,extent);
+        vec3 lamp = light.color_age.rgb * (weight*vis);
+        sum += lamp * response;
+        direct += lamp * irradiance;
     }
-    float fresnel = 0.16 + 0.84 * (1.0-nv) * (1.0-nv);
-    sum *= LAB_REFLECTION * 1.17 * valid * fresnel * coat;
+    // Add diffuse energy in approximate linear light. Return only the
+    // gain over the existing surface so overlapping lamps share one
+    // shoulder. Preserve the black floor and clamp near-field peaks.
+    vec3 pedestal = base + 0.040;
+    vec3 fill = sqrt(pedestal*pedestal + 1.10*diffuse*direct) - pedestal;
+    sum = valid*(sum + fill) + (0.135 * LAB_SHAFTS)*air/(1.0+0.35*air);
     o_col = vec4(sum / (1.0 + 2.2 * max(sum.r,max(sum.g,sum.b))), z);
 }

@@ -9,7 +9,7 @@ typedef struct TextureKey {
 } TextureKey;
 
 typedef struct SDL_GPUTexture SDL_GPUTexture;
-typedef struct { float u, v, rgb[3], texels; } PanelSeed;
+typedef struct { float u, v, rgb[3], texels, variance_u, variance_v; } PanelSeed;
 const PanelSeed *texcache_panel(uint16_t page, uint16_t clut, uint32_t rect, SDL_GPUTexture *tex);
 typedef SDL_GPUTexture *(*CacheUpload)(const uint16_t *src, int w, int h);
 typedef void (*CacheRelease)(SDL_GPUTexture *texture);

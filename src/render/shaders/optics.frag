@@ -7,10 +7,11 @@ layout(location = 0) out vec4 o_col;
 layout(set = 2, binding = 0) uniform sampler2D streaks;
 layout(set = 2, binding = 1) uniform sampler2D mid_light;
 layout(set = 2, binding = 2) uniform sampler2D surface;
+layout(set = 2, binding = 3) uniform sampler2D world_color;
 layout(set = 3, binding = 0, std140) uniform Lens {
     vec4 rect;
     vec4 cam;
-    vec4 enable; // inverse room fade distance (zero disables geometry), lens, reserved, bounce
+    vec4 enable; // inverse room fade distance (zero disables geometry), lens, pixel aspect correction, bounce
 } u;
 
 float edge(vec2 p) {
@@ -22,29 +23,60 @@ vec4 receiver(vec2 p) {
     return textureLod(surface, (u.rect.xy + u.rect.zw * p) / vec2(384.0, 240.0), 0.0);
 }
 
-// Gather neighbours in view space, not raw screen depth. Facing nearby
-// surfaces darken intersections. Bright facing surfaces also transfer
-// a small amount of their colour through the same bounded footprint.
+// Integrate a bounded near field in eight directions. Only the rise
+// above the previous horizon occludes the receiver. A bright neighbour
+// has to face the receiver to send any diffuse energy back to it.
 vec3 contact(vec3 eye, vec3 n, float z, vec2 focal) {
-    vec2 dir = vec2(0.866,0.5);
-    float obscured = 0.0;
-    vec3 fill = vec3(0);
-    for (int i=0; i<12; ++i) {
-        float t = float(i) / 11.0;
-        vec2 shift = dir * (0.008 + t*t*0.115);
-        dir = mat2(-0.737,0.676,-0.676,-0.737)*dir;
-        vec2 p = v_uv + shift*focal;
-        vec4 sample_data = receiver(p);
-        if (sample_data.w <= 0.0 || edge(p) <= 0.0) continue;
-        vec3 delta = eye * (sample_data.w/z-1.0) + vec3(shift,0.0)*(sample_data.w/z);
-        float dist = max(0.0001, length(delta));
-        float incident = max(0.0, dot(n,delta)/dist - 0.055);
-        float atten = incident * edge(p) * (1.0 - smoothstep(0.035,0.22,dist));
-        obscured += atten;
-        fill += textureLod(mid_light, p, 0.0).rgb * atten;
+    vec3 units = vec3(1.0, max(0.5,u.enable.z),1.0);
+    vec3 normal = normalize(n/units);
+    vec3 here = eye * (z*u.enable.x) * units;
+    float blocked = 0.0;
+    vec3 transfer = vec3(0);
+    vec2 dir = vec2(0.980785,0.195090);
+    // One world unit here is the 480-unit fog start. Keep at least a
+    // texel between samples and cap the radius in close-up views.
+    float radius = clamp(0.355/(z*u.enable.x),0.035,0.25);
+    for (int i=0; i<8; ++i) {
+        float horizon = 0.0;
+        for (int j=0; j<3; ++j) {
+            float step_len = (j==0 ? 0.13 : (j==1 ? 0.43 : 0.95))*radius;
+            vec2 shift = dir*step_len/units.xy;
+            vec2 p = v_uv + shift*focal;
+            float valid = edge(p);
+            if (valid <= 0.0) continue;
+            vec4 r = receiver(p);
+            if (r.w <= 0.0 || dot(r.xyz,r.xyz) < 0.001) continue;
+            vec3 other = (eye+vec3(shift,0.0)) * (r.w*u.enable.x) * units;
+            vec3 delta = other-here;
+            float distance2 = max(1e-8,dot(delta,delta));
+            vec3 toward = delta*inversesqrt(distance2);
+            float cosine = clamp(dot(normal,toward)-0.055,0.0,1.0);
+            float angle = max(0.0,cosine-horizon);
+            float range_weight = (1.0-smoothstep(0.004,0.158,distance2))*valid;
+            blocked += angle*range_weight*(1.0-smoothstep(0.003,0.055,distance2));
+            horizon = max(horizon,cosine*range_weight);
+            if (angle > 0.0 && range_weight > 0.0 && u.enable.w > 0.0) {
+                vec3 back = normalize(r.xyz/units);
+                if (dot(back,other)>0) back = -back;
+                float exchange = max(0.0,-dot(back,toward))*angle*range_weight;
+                vec3 diffuse = textureLod(world_color,(u.rect.xy+u.rect.zw*p)/vec2(384,240),0).rgb;
+                vec3 radiance = textureLod(mid_light,p,0.0).rgb;
+                transfer += exchange*(diffuse*diffuse*0.95 + radiance*0.65);
+            }
+        }
+        dir = mat2(0.707107,0.707107,-0.707107,0.707107)*dir;
     }
-    return fill * (0.19 * u.enable.w) - vec3(min(0.16, obscured * (0.060 * LAB_AO)));
+    vec4 scene = textureLod(world_color,(u.rect.xy+u.rect.zw*v_uv)/vec2(384,240),0);
+    float pigment = max(0.0,2.0*scene.a-1.0);
+    vec3 ambient = scene.rgb;
+    // Do not crush black trim. Occlusion removes a share of the
+    // underlying illumination and can never subtract a constant grey.
+    vec3 occlusion = min(ambient*0.60,vec3(0.22)) * min(1.0,blocked*0.56*LAB_AO);
+    vec3 pedestal = ambient + 0.04;
+    vec3 bounced = (0.30*pigment) * transfer / (1.0+transfer);
+    return sqrt(pedestal*pedestal+bounced) - pedestal - occlusion;
 }
+
 
 vec3 indirect() {
     vec4 s = receiver(v_uv);
@@ -59,7 +91,7 @@ vec3 indirect() {
     // before contact taps become under-sampled.
     float range = s.w * length(eye) * u.enable.x;
     float nv = abs(dot(normalize(eye), n));
-    float valid = (1.0 - smoothstep(0.60, 1.95, range)) * smoothstep(0.045, 0.19, nv);
+    float valid = (1.0 - smoothstep(1.15, 2.75, range)) * smoothstep(0.045, 0.19, nv);
     if (valid <= 0.0) return vec3(0);
     return contact(eye,n,s.w,focal) * valid;
 }

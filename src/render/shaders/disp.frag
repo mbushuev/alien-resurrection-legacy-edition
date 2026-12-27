@@ -126,19 +126,22 @@ void main() {
         // lighting, including edges of deck gratings and recessed seams.
         float relief = mix(0.13, 1.0, smoothstep(0.015, 0.26, peak));
         vec3 indirect = lens.rgb - 64.0/255.0;
-        vec3 light = halo * (1.65 * LAB_BLOOM * u.glow) + indirect * relief;
+        vec3 light = halo * (1.65 * LAB_BLOOM * u.glow);
         // The coverage belongs to the displayed PSX page, including any
         // active-area crop. Mask the composite after filtering.
         float visible = 1.0;
         if ((u.fx & 2u) != 0u) {
             vec2 page = vec2(mod(u.rect.x, 384.0), u.rect.y) + v_uv * u.rect.zw;
-            visible = 1.0 - texture(weapon_mask, page / vec2(384.0, 240.0)).r;
+            float covered = texture(weapon_mask, page / vec2(384.0, 240.0)).r;
+            visible = 1.0 - smoothstep(0.0,0.78,covered);
         }
         vec3 streak = vec3(0.38, 0.63, 0.86) * lens.a;
         // Reflected radiance already includes the material response.
         // Leave headroom without tinting it with the receiver's pigment.
         vec3 reflection = (u.fx & 4u) != 0u ? texture(reflections, v_uv).rgb : vec3(0);
         o_col.rgb += visible * (1.0 - peak) * light * mask;
+        // Contact colour already carries receiver and emitter response.
+        o_col.rgb += visible * (1.0 - peak) * indirect * mix(0.58,1.0,relief);
         // A soft shoulder preserves the spacing between bright and dark
         // slats. Multiplying by (1 - peak) directly inverted their pattern
         // in the reflection, which looked like a second set of bands.
