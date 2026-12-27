@@ -323,13 +323,14 @@ static void pulse_tick(uint32_t actor, unsigned level) {
 void stage4_display_tick(void) {
     if (!g_modern_controls && !g_modern_hud) return;
     uint32_t p = mem_r32(PLAYER_OBJ_PTR);
-    if (!p || mem_r8(rg(0x800A4612u)) == 30) menu_actor = p;
+    unsigned level = mem_r8(rg(0x800A4612u));
+    if (!p || (level >= 30 && level < 34)) menu_actor = p;
     /* The old panel can still be recent in guest time at movie return.
      * The first call can still belong to the inset playback buffer.
      * Require panel calls on two distinct flips after the handoff. */
     if (scene_transition()) pending_panels = 2;
     if (g_modern_hud && hud_gameplay_visible())
-        pulse_tick(p, mem_r8(rg(0x800A4612u)));
+        pulse_tick(p, level);
     else
         pulse.actor = 0;
 }

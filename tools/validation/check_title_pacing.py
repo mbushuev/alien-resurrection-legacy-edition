@@ -54,7 +54,7 @@ def report(folder, check=False):
     def mode(row):
         if row[2]:
             return f"demo {row[6]}.{row[7]}"
-        if row[6] in (30, 31) and row[8] and row[4] > 45:
+        if 30 <= row[6] < 34 and row[8] and row[4] > 45:
             return f"title {row[6]}"
         return "other"
 

@@ -138,12 +138,14 @@ void cpu_budget_host_time(uint64_t ns) {
 
 /* Separate budgets for the title loop and live gameplay. */
 static uint32_t configured_scale = NO_BOOST_SCALE;
+static uint64_t demo_boundary;
 
 void legacy_configure(bool fps60, bool balance, uint32_t scale) {
     g_legacy_60 = fps60;
     g_legacy_balance = balance;
     g_legacy_active = g_legacy_title = g_legacy_demo = false;
     g_demo_phase = 0;
+    demo_boundary = 0;
     configured_scale = scale;
     cpu_budget_configure(scale);
     g_frame_work_start = -1;
@@ -221,7 +223,8 @@ void legacy_vblank(void) {
     if (!(g_legacy_60 || g_legacy_balance) || g_region != REGION_USA) return;
     uint32_t player = mem_r32(rg(0x800A49E8u));
     unsigned level = mem_r8(rg(0x800A4612u));
-    bool menu = level == 30 || level == 31;
+    /* 8001EB68 cycles the attract menu through 30..33. */
+    bool menu = level >= 30 && level < 34;
     if (!player || menu) menu_player = player;
     if (g_legacy_active) legacy_frame(false);
 
@@ -230,6 +233,7 @@ void legacy_vblank(void) {
     bool valid = g_legacy_60 && !g_legacy_active && m && !strcmp(m->name, "ALIEN.BIN") &&
                  addr >= 0x10000 && addr <= 0x1ffe00;
     g_legacy_demo = valid && level >= 1 && level <= 12 && mem_r32(rg(0x800A48C4u));
+    if (!g_legacy_demo) demo_boundary = 0;
     bool title = (valid && menu) || g_legacy_demo;
     if (title != g_legacy_title) {
         g_legacy_title = title;
@@ -255,11 +259,16 @@ void ALIEN_80030E68(CPU *c) {
     bool frame = gameplay_wait && g_base_scale < NO_BOOST_SCALE;
     if (frame && g_frame_work_start >= 0)
         cpu_budget_frame_done(c->cycles - g_frame_work_start);
-    if (g_legacy_demo && (c->r[31] & 0x1fffffffu) == 0x1fb9cu) {
+    bool replay = g_legacy_demo && (c->r[31] & 0x1fffffffu) == 0x1fb9cu;
+    if (replay) {
         /* One input and path packet per recorded step. Wait for the
          * remaining fields without polling input or advancing AI twice. */
         uint32_t step = mem_r32(0x800A86A4u);
         if (step < 1 || step > 8) step = 1;
+        /* Drawing may already have crossed a VBlank before this wait
+         * (e.g. record 248 of 8.5). Charge it to the current step. */
+        uint64_t spent = g_gpu_frame_counter - demo_boundary;
+        if (demo_boundary) step = spent < step ? step - (uint32_t)spent : 1;
         uint64_t start = g_gpu_frame_counter;
         int64_t limit = c->cycles + 10LL * PSX_NTSC_FRAME_CYCLES;
         while (g_legacy_demo && g_gpu_frame_counter - start + 1 < step &&
@@ -271,6 +280,7 @@ void ALIEN_80030E68(CPU *c) {
         g_demo_phase = g_legacy_demo ? (float)(step - 1) / (float)step : 0;
     }
     ALIEN_80030E68__orig(c);
+    if (replay && g_legacy_demo) demo_boundary = g_gpu_frame_counter;
     g_demo_phase = 0;
     g_frame_work_start = frame ? c->cycles : -1;
 }
