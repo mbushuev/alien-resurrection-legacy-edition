@@ -1339,6 +1339,32 @@ void ALIEN_8001D0CC(CPU *c) { shade_light(c, ALIEN_8001D0CC__orig); }
 void ALIEN_8001CD10__orig(CPU *c);
 void ALIEN_8001CD10(CPU *c) { shade_light(c, ALIEN_8001CD10__orig); }
 
+/* Actor lighting chooses up to three nearby points directly from the
+ * pool, bypassing the BSP hook. A detached flashlight would otherwise
+ * keep lighting the gun for two seconds. Exclude only the player's lamp
+ * for this read-only ranking pass, including any previous fading nodes. */
+void ALIEN_8002115C__orig(CPU *c);
+void ALIEN_8002115C(CPU *c) {
+    if (!g_modern_lighting || g_region != REGION_USA) {
+        ALIEN_8002115C__orig(c);
+        return;
+    }
+    struct { uint32_t node; uint8_t active; } saved[32];
+    unsigned count = 0;
+    uint32_t p = mem_r32(0x800A45E8u);
+    for (unsigned i = 0; p && i < 32; ++i, p = mem_r32(p)) {
+        uint32_t offset = (p & 0x1fffffffu) - 0xB8AC8u;
+        if (offset >= 32*56 || offset % 56) break;
+        if (!mem_r8(p + 0x34) || !stage6_is_lamp(p)) continue;
+        saved[count].node = p;
+        saved[count++].active = mem_r8(p + 0x34);
+        mem_w8(p + 0x34, 0);
+    }
+    ALIEN_8002115C__orig(c);
+    for (unsigned i = 0; i < count; ++i)
+        mem_w8(saved[i].node + 0x34, saved[i].active);
+}
+
 void ALIEN_8001D544__orig(CPU *c);
 void ALIEN_8001D544(CPU *c) {
     if (!g_modern_lighting) {
@@ -1369,6 +1395,7 @@ bool native_enabled(uint32_t addr) {
     case 0x8002F364: case 0x8002F2E4: return g_hd_text_enabled;
     case 0x8001DB54: return g_modern_lighting || g_trace_lighting;
     case 0x8001D0CC: case 0x8001CD10:
+    case 0x8002115C:
     case 0x8001D544: return g_modern_lighting;
     case 0x80030E68: return boost || g_legacy_balance;
     case 0x8003DA88: return g_legacy_60;

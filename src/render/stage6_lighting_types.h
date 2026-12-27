@@ -62,7 +62,7 @@ typedef struct Stage6GpuLight {
 
 /* Fragment Uniform Buffer (set = 3, binding = 0) — 128 bytes, std140 */
 typedef struct Stage6FragUniform {
-    float camera_pos[3];      /* +0x00: world-space eye position */
+    float metric_y, eye_z, pad0; /* +0x00: lighting space and view pivot */
     float scale;              /* +0x0C: internal resolution scale */
     float ambient_rgb[3];     /* +0x10: per-room ambient floor (from [0x800A4A00]+0x20..22) */
     float specular_strength;  /* +0x1C: 0.0..1.0 (recommended 0.28 for wet Auriga metal/xeno) */

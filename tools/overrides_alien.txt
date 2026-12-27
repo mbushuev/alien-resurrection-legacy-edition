@@ -22,6 +22,7 @@
 8002f364 wrap  # Stage 5: draw_text_rgb (HD UTF-8 typography & dynamic button icons)
 8002f2e4 wrap  # Stage 5: measure_text_width (HD UTF-8 string width measurement)
 8001db54 wrap  # Stage 6: lights_update (extract active 56-byte PsxDynLight list)
+8002115c wrap  # Stage 6: nearest lights for actors and weapon
 8001d544 wrap  # Stage 6: light BSP traversal
 8001d0cc wrap  # Stage 6: point-light scratch copy during vertex shading
 8001cd10 wrap  # Stage 6: segment-light scratch copy during vertex shading

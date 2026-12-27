@@ -34,11 +34,25 @@ typedef struct {
 
 static RawWorldLight g_raw_lights[STAGE6_MAX_LIGHTS];
 static uint32_t g_raw_light_count = 0;
-/* Turning the lamp off detaches its node, clears player+0x40 and
- * subtracts six intensity units per tick until the node is freed.
- * Match the detached lamp narrowly so ordinary flashes are untouched.
- * Reconstruct the envelope from guest memory even on mid-fade loads. */
+/* Display-only response to the accepted switch. The native envelope
+ * takes 64 fields to charge and a detached bulb can linger for 128.
+ * Advance once per flip, even if several light lists are traversed. */
 static float lamp_level;
+static uint64_t lamp_flip;
+static bool lamp_ready;
+
+static void lamp_response(bool on, float raw) {
+    uint64_t dt = g_gpu_flip_counter - lamp_flip;
+    lamp_flip = g_gpu_flip_counter;
+    if (!lamp_ready || dt > 16) {
+        lamp_ready = true;
+        lamp_level = on ? fminf(1, raw*6.0f) : 0;
+    } else if (on) {
+        lamp_level = fminf(1, lamp_level + (float)dt/10.0f);
+    } else {
+        lamp_level = fmaxf(0, lamp_level - (float)dt/6.0f);
+    }
+}
 
 static bool lamp_node(uint32_t p, uint32_t lamp) {
     if (lamp && (p & 0x1fffffffu) == lamp)
@@ -194,6 +208,7 @@ static uint16_t pulse_section;
 void stage6_reset_history(void) {
     memset(pulses, 0, sizeof pulses);
     pulse_section = mem_r16(rg(0x800A4612u));
+    lamp_ready = false;
     ++S6.epoch;
 }
 
@@ -273,9 +288,8 @@ void stage6_extract_frame_lights(void) {
     float peak = (float)mem_r32(rg(0x800A7B20u));
     if (peak < 1 || peak > 32767) peak = 768;
     float level = 0;
-    // The guest adds noise to the live light at 0x627f4. Use the clean
-    // charge until switch-off, then follow the fading light itself.
-    if (lamp && (mem_r32(ps + 0x3c) & 0x1000u))
+    bool on = lamp && (mem_r32(ps + 0x3c) & 0x1000u);
+    if (on)
         level = (float)(int16_t)mem_r16(ps + 0x46);
     uint32_t p = head;
     for (uint32_t guard = 0; in_psx_ram(p) && guard < 128 && g_raw_light_count < STAGE6_MAX_LIGHTS - 1u; guard++) {
@@ -322,7 +336,7 @@ void stage6_extract_frame_lights(void) {
         p = mem_r32(p);
     }
     snapshot_light_cells();
-    lamp_level = fminf(1, fmaxf(0, level / peak));
+    lamp_response(on, fminf(1, fmaxf(0, level / peak)));
 }
 
 /* Lock the point-light texel grid to the room. Orthonormalize the
@@ -401,6 +415,33 @@ static void select_room_shadows(void) {
     }
 }
 
+/* The game packs pixel aspect into the view (typically 8, 6.4, 8).
+ * A transpose divided by a single squared scale introduces a position
+ * error proportional to distance from the level origin. Use the actual
+ * inverse, including any Q12 rounding of the basis. */
+static bool camera_inverse(const float m[3][4], float scale) {
+    float cof[3][3];
+    for (int i = 0; i < 3; i++)
+        vec3_cross(cof[i], m[(i+1)%3], m[(i+2)%3]);
+    float det = vec3_dot(m[0], cof[0]);
+    if (fabsf(det) < 0.001f) return false;
+    for (int j = 0; j < 3; j++) {
+        float *row = S6.view_to_world[j];
+        row[3] = 0;
+        for (int k = 0; k < 3; k++) {
+            row[k] = cof[k][j] / det;
+            row[3] -= row[k] * m[k][3];
+        }
+    }
+    float y = sqrtf(vec3_dot(m[1], m[1]));
+    if (y > 0.65f*scale && y < 1.25f*scale) S6.metric_y = scale/y;
+    /* Same +256 forward offset as observe_eye in gte.c. The projection
+     * origin moves on an arc during a turn. Use the actual pivot for
+     * highlights without moving geometry or the light's shadow frustum. */
+    if (g_region == REGION_USA) S6.eye_z = 256.0f;
+    return true;
+}
+
 void stage6_sync_camera_lights(void) {
     float charge = g_stage6_force_flashlight ? 1.0f : lamp_level;
     float wscale = detect_world_scale();
@@ -438,28 +479,27 @@ void stage6_sync_camera_lights(void) {
         L->color[0] = 0.86f;
         L->color[1] = 0.96f;
         L->color[2] = 1.00f;
-        /* Compress the guest's periodic 83-100% bulb ripple near full
-         * power. Both directions still follow the live switch ramp. */
-        float t = fminf(1, fmaxf(0, (charge - 0.12f) / 0.86f));
-        float output = charge + (1 - charge) * (t * t * (3 - 2 * t));
-        L->intensity = 2.30f * output;
-        L->cos_inner = 0.974f;
-        L->cos_outer = 0.825f;
+        /* A short monotone rise, with immediate response on the first
+         * tick. Keep the range and shadow map stable through the fade. */
+        L->intensity = 1.46f * (charge * (1.35f - 0.35f*charge));
+        L->cos_inner = 0.981f;
+        L->cos_outer = 0.864f;
         L->flags = STAGE6_LIGHT_ACTIVE | STAGE6_LIGHT_SPOT | STAGE6_LIGHT_CAST_SHADOW;
         stage6_build_spot_matrix(S6.light_view_proj, L->pos, L->dir,
                                  STAGE6_LAMP_FOV, STAGE6_LAMP_NEAR * wscale, L->radius);
         S6.has_shadow_caster = !g_disable_lamp_shadows;
     }
 
-    if (g_camera.view_valid && !g_disable_room_relight) {
-        // Invert the uniform-scale world view for BSP queries. The camera
-        // translation includes the game's forward offset, so use it as-is.
+    S6.metric_y = 1.0f;
+    S6.eye_z = 0;
+    if (g_camera.view_valid && camera_inverse(g_camera.view, wscale) && !g_disable_room_relight) {
         const float (*m)[4] = g_camera.view;
-        float inv = 1.0f / (wscale * wscale);
-        for (int j = 0; j < 3; ++j) {
-            float *row = S6.view_to_world[j];
-            for (int k = 0; k < 3; ++k) row[k] = m[k][j] * inv;
-            row[3] = -(row[0]*m[0][3] + row[1]*m[1][3] + row[2]*m[2][3]);
+        if (g_trace_lighting) {
+            LOGI("basis", "%u %u %.6f %.6f %.6f %.3f %.6f %.6f %.6f %.3f %.6f %.6f %.6f %.3f %.3f %.3f %.3f %.3f",
+                 (unsigned)g_gpu_frame_counter, (unsigned)g_gpu_flip_counter,
+                 m[0][0],m[0][1],m[0][2],m[0][3],m[1][0],m[1][1],m[1][2],m[1][3],
+                 m[2][0],m[2][1],m[2][2],m[2][3],g_camera.pivot[0],g_camera.pivot[1],
+                 (float)g_camera.h, wscale);
         }
         for (uint32_t i = 0; i < g_raw_light_count && S6.light_count < STAGE6_MAX_LIGHTS; i++) {
             const RawWorldLight *rl = &g_raw_lights[i];

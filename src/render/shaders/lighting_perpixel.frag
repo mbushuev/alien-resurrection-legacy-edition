@@ -2,6 +2,7 @@
 #extension GL_GOOGLE_include_directive : require
 // Stage 6 — Modern Per-Pixel Lighting, 2048x2048 Reverse-Z bilinear PCF Flashlight Shadows,
 // Screen-Space Micro-Normal Bump, Energy-Conserving GGX/Fresnel Reflections & Fog.
+#include "oled.glsl"
 layout(location = 0) noperspective in vec4 v_col;
 layout(location = 1) in vec2 v_uv;
 layout(location = 2) flat in uvec4 v_info;
@@ -39,7 +40,7 @@ layout(std430, set = 2, binding = 6) readonly buffer LightBuffer {
 } lb;
 
 layout(std140, set = 3, binding = 0) uniform Stage6FragUni {
-    vec3 camera_pos;
+    float metric_y, eye_z, pad0;
     float scale;
     vec3 ambient_rgb;
     float specular_strength;
@@ -429,8 +430,8 @@ void main() {
 
     if (!raw && v_view_pos.w > 0.5 && (u.flags & F_ENABLE_LIGHTING) != 0u) {
         vec3 pos = v_view_pos.xyz;
-        float cam_dist = length(pos - u.camera_pos);
-        vec3 V = (u.camera_pos - pos) / max(cam_dist, 1e-5);
+        float cam_dist = length(pos);
+        vec3 V = -pos / max(cam_dist, 1e-5);
 
         // Geometric face normal facing camera
         vec3 face = cross(dpdx, dpdy);
@@ -477,6 +478,13 @@ void main() {
             roughness = 0.83;
             cavity = 1.0;
         }
+        vec3 metric = vec3(1.0, max(0.5,u.metric_y), 1.0);
+        vec3 eye_delta = (vec3(0,0,u.eye_z)-pos)*metric;
+        vec3 eye_dir = eye_delta / max(length(eye_delta),1e-5);
+        vec3 surface_n = Ng/metric;
+        surface_n /= max(length(surface_n),1e-6);
+        vec3 material_n = N/metric;
+        material_n /= max(length(material_n),1e-6);
         vec3 lit_diff = max(baked, u.ambient_rgb);
         // Preserve the artist's coloured ambient floor and bright signs.
         // Leave headroom for local light instead of brightening every wall.
@@ -499,7 +507,7 @@ void main() {
             // Cool the unlit steel just enough to separate it from warm
             // lamps, retaining the native hue of painted panels and alarms.
             float exposed = smoothstep(0.06,0.65,power);
-            lit_diff *= mix(vec3(0.84,0.96,1.10), vec3(1), max(exposed,1.0-neutral));
+            lit_diff *= mix(vec3(0.96,0.99,1.025), vec3(1), max(exposed,1.0-neutral));
             lit_diff += baked * cavity * (0.43 * support * (1.0 - smoothstep(0.75, 1.6, power)));
         }
         uint cell_lights = 0u;
@@ -514,16 +522,20 @@ void main() {
             vec3 to_light = L.pos - pos;
             if ((L.flags & LIGHT_SEGMENT) != 0u) {
                 // Use the nearest point of a tube, including its end caps.
-                float t = clamp(-dot(to_light, L.dir) / max(dot(L.dir, L.dir), 1e-5), 0.0, 1.0);
+                vec3 span = L.dir * metric;
+                float t = clamp(-dot(to_light * metric, span) / max(dot(span, span), 1e-5), 0.0, 1.0);
                 to_light += L.dir * t;
             }
-            float d2 = dot(to_light, to_light);
             bool beam = (L.flags & LIGHT_CAST_SHADOW) != 0u;
+            // Keep the spotlight in the same basis as its shadow projection.
+            // Evaluate room attenuation and angles in uniform world units.
+            vec3 incident = beam ? to_light : to_light * metric;
+            float d2 = dot(incident, incident);
             bool area_light = contrast && (u.flags & F_REFLECTIONS) != 0u &&
                               !beam && !weapon && textured && !semi && !marking;
             if (d2 >= (area_light ? 4.0 : 1.0)*L.radius*L.radius || d2 < 1e-6) continue;
             if (beam && contrast && !weapon && !marking)
-                air += L.color * (0.050 * L.intensity * beam_air(v_shadow_coord, cam_dist / L.radius));
+                air += L.color * (0.070 * LAB_SHAFTS * L.intensity * beam_air(v_shadow_coord, cam_dist / L.radius));
             if (!beam && L.mask != 0u && u.cell_count != 0u) {
                 if (!have_cell) {
                     cell_lights = room_light_set(v_world_pos);
@@ -532,11 +544,11 @@ void main() {
                 if ((cell_lights & L.mask) == 0u) continue;
             }
 
-            vec3 ldir = to_light * inversesqrt(d2);
-            float face_cos = clamp(dot(Ng, ldir), 0.0, 1.0);
+            vec3 ldir = incident * inversesqrt(d2);
+            float face_cos = clamp(dot(beam ? Ng : surface_n, ldir), 0.0, 1.0);
             if (face_cos <= 0.0) continue;
             float horizon = smoothstep(0.0, 0.12, face_cos);
-            float ndotl = clamp(dot(N, ldir), 0.0, 1.0) * horizon;
+            float ndotl = clamp(dot(beam ? N : material_n, ldir), 0.0, 1.0) * horizon;
             float r2 = d2 / (L.radius * L.radius);
             float window = 1.0 - r2;
             float atten = window * window / (1.0 + (beam ? 1.55 : 2.4) * r2);
@@ -553,10 +565,14 @@ void main() {
                 float core = smoothstep(0.915, 0.999, cosine);
                 if (contrast && !weapon) {
                     // Focused centre, short shoulder, retaining a dim spill.
-                    float lens = smoothstep(0.927, 0.994, cosine);
+                    float lens = smoothstep(0.937, 0.994, cosine);
                     // Keep the original colour response on safety paint.
-                    atten *= spill * (marking ? 0.19 + 0.96 * lens : 0.23 + 1.02 * lens);
-                    reflectance *= marking ? 1.20 : 1.86;
+                    // Reduce the broad near-field wash and keep throw at range.
+                    float reach = smoothstep(0.04, 0.42, cam_dist / L.radius);
+                    atten *= spill * (0.105 + 0.95 * lens) * mix(0.94,1.50,reach);
+                    float existing = max(room_base.r, max(room_base.g,room_base.b));
+                    atten /= 1.0 + 0.60*existing;
+                    reflectance *= marking ? 0.85 : 1.08;
                 } else {
                     atten *= spill * (0.34 + 0.66 * core);
                 }
@@ -596,7 +612,7 @@ void main() {
                 }
                 vec3 direct = tint * (L.intensity * atten);
                 if (contrast && !weapon) {
-                    air += direct * (0.063 * min(1.0,cam_dist/L.radius));
+                    air += direct * (0.18 * LAB_SHAFTS * min(1.0,cam_dist/L.radius));
                     lit_diff += min(direct * (1.17 * ndotl), baked * 1.90);
                 } else {
                     lit_diff += min(direct * (0.16 * ndotl), baked * 0.18);
@@ -604,23 +620,31 @@ void main() {
                 if ((L.flags & LIGHT_SEGMENT) != 0u) reflectance *= 0.78;
             }
 
-            // A finite emitter centred on the physical light. The
-            // reflected ray can meet it even outside the camera frustum.
-            // Use the same cell mask and visibility as its diffuse light.
+            // The broad footprint belongs to the source's projection
+            // on this receiver. Only the narrower glossy lobe follows
+            // the eye. Do both in isotropic space, before GTE stretch.
             if (area_light && visibility_room > 0.0) {
-                vec3 ray = reflect(-V, Ng);
-                float forward = max(0.0, dot(ray, to_light));
-                vec3 miss = to_light - ray * forward;
-                float width = L.radius * 0.24 + forward * 0.105;
+                vec3 delta = to_light * metric;
+                float height = max(0.0, dot(delta, surface_n));
+                vec3 tangent = delta - height * surface_n;
+                float radius = 0.29 * L.radius + height * 0.30;
+                float local = dot(tangent,tangent) / (radius*radius);
+                vec3 ray = reflect(-eye_dir, surface_n);
+                float forward = max(0.0, dot(ray, delta));
+                vec3 miss = delta - ray * forward;
+                float width = L.radius * 0.22 + forward * 0.095;
                 float q = dot(miss, miss) / (width * width);
-                float lobe = 1.0 / (1.0 + q * (2.0 + q));
+                float lobe = mix(1.0 / ((1.0+local)*(1.0+local)),
+                                 1.0 / ((1.0+q)*(1.0+q)), 0.64);
                 float coat = mix(0.40, 1.0, finish) * (1.0 - 0.25 * edge);
                 float reach = (1.0 - smoothstep(0.42, 4.0, r2)) * visibility_room;
-                float gain = 0.90 * lobe * coat * horizon * L.intensity * reach;
+                float gain = LAB_REFLECTION * 1.58 * lobe * coat * horizon * L.intensity * reach;
                 emitters += tint * gain;
             }
             if ((u.flags & F_ENABLE_SPECULAR) != 0u && atten > 0.0) {
-                vec3 response = eval_ggx_specular(N, V, ldir, roughness, F0);
+                vec3 response = eval_ggx_specular(material_n, eye_dir,
+                                                  beam ? normalize(ldir*metric) : ldir, roughness, F0);
+                if (contrast) response *= LAB_SPECULAR*1.50;
                 lit_spec += tint * response * (reflectance * L.intensity * atten * horizon);
             }
         }
@@ -656,7 +680,7 @@ void main() {
     }
 
     if (v_view_pos.w > 0.5 && (u.flags & F_ENABLE_FOG) != 0u && u.fog_end > u.fog_start) {
-        float cam_dist = length(v_view_pos.xyz - u.camera_pos);
+        float cam_dist = length(v_view_pos.xyz);
         float fog_f = clamp((cam_dist - u.fog_start) / (u.fog_end - u.fog_start), 0.0, 0.78);
         rgb = mix(rgb, u.fog_rgb, fog_f * fog_f);
     }

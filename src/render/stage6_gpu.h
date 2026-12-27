@@ -49,6 +49,7 @@ typedef struct Stage6FrameState {
     float light_view_proj[16]; /* column-major mat4 for GLSL */
     bool has_shadow_caster;
     float world_to_gte_scale;
+    float metric_y, eye_z;
     uint32_t epoch;
 } Stage6FrameState;
 

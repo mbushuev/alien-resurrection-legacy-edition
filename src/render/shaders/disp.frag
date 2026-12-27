@@ -1,5 +1,6 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
+#include "oled.glsl"
 layout(location = 0) in vec2 v_uv;
 layout(location = 0) out vec4 o_col;
 layout(set = 2, binding = 0) uniform sampler2D vram;
@@ -86,6 +87,31 @@ void resolve_scene() {
     o_col = vec4(clamp(sum/max(total,0.00001),0.0,1.0),1.0);
 }
 
+// Source colour has already passed through the material shoulder.
+// Blend the lab's linear film response with the original signal to
+// retain near-black navigation cues and bright texture gradations.
+vec3 grade_scene(vec3 c, vec2 uv) {
+    vec3 lin = pow(clamp(c,0.0,1.0), vec3(2.2));
+    float luma = dot(lin,vec3(0.2126,0.7152,0.0722));
+    float toe = luma / (luma + 0.01 + 0.065*LAB_BLACK);
+    float shadow = mix(1.0,0.08 + 1.14*pow(toe,0.72+0.28*LAB_BLACK),LAB_BLACK);
+    vec3 tint = vec3(1) + vec3(-0.70,0.05,0.85)*LAB_COOL*max(0.0,1.0-luma*5.2);
+    float peak = max(lin.r,max(lin.g,lin.b));
+    float sat = peak - min(lin.r,min(lin.g,lin.b));
+    float core = smoothstep(0.58,0.95,peak);
+    vec3 x = lin*(shadow*tint + vec3(core*core*LAB_EMISSIVE*0.42*(1.0+0.3575*sat)));
+    x *= LAB_EXPOSURE;
+    vec3 curve = x*(2.51*x+0.03)/(x*(2.43*x+0.59)+0.14);
+    float gain = max(curve.r,max(curve.g,curve.b))/max(1e-5,max(x.r,max(x.g,x.b)));
+    curve = mix(curve,x*gain,0.28*smoothstep(0.05,0.45,sat));
+    vec2 p = uv*2.0-1.0;
+    float vig = 1.0 - LAB_VIGNETTE*clamp(dot(p*p,vec2(0.55,0.85))-0.22,0.0,1.0);
+    vec3 result = pow(max(vec3(0),mix(lin,curve,0.48)*vig),vec3(1.0/2.2));
+    // Static, bounded dither. Never raise true black or animate noise.
+    float noise = fract(52.982 * fract(dot(gl_FragCoord.xy,vec2(0.06711056,0.00583715)))) - 0.5;
+    return result + LAB_GRAIN*noise*smoothstep(0.0,0.014,peak)*(1.0-luma);
+}
+
 void main() {
     resolve_scene();
     if ((u.fx & 1u) != 0u) {
@@ -100,7 +126,7 @@ void main() {
         // lighting, including edges of deck gratings and recessed seams.
         float relief = mix(0.13, 1.0, smoothstep(0.015, 0.26, peak));
         vec3 indirect = lens.rgb - 64.0/255.0;
-        vec3 light = halo * u.glow + indirect * relief;
+        vec3 light = halo * (1.65 * LAB_BLOOM * u.glow) + indirect * relief;
         // The coverage belongs to the displayed PSX page, including any
         // active-area crop. Mask the composite after filtering.
         float visible = 1.0;
@@ -112,12 +138,15 @@ void main() {
         // Reflected radiance already includes the material response.
         // Leave headroom without tinting it with the receiver's pigment.
         vec3 reflection = (u.fx & 4u) != 0u ? texture(reflections, v_uv).rgb : vec3(0);
-        o_col.rgb += visible * ((1.0 - peak) * light + (1.0 - c) * streak) * mask;
+        o_col.rgb += visible * (1.0 - peak) * light * mask;
         // A soft shoulder preserves the spacing between bright and dark
         // slats. Multiplying by (1 - peak) directly inverted their pattern
         // in the reflection, which looked like a second set of bands.
         float room = max(0.0, 1.0 - max(o_col.r, max(o_col.g, o_col.b)));
         float energy = max(reflection.r, max(reflection.g, reflection.b));
         o_col.rgb += visible * reflection * (0.90 * room / (room + max(0.35,energy)));
+        if (u.glow > 0.0) o_col.rgb = grade_scene(o_col.rgb, v_uv);
+        // Lens flare is additive in display space, after colour grading.
+        o_col.rgb += visible * (1.0 - clamp(o_col.rgb,0.0,1.0)) * streak * mask;
     }
 }

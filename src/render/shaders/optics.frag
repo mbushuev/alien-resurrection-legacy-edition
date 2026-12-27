@@ -1,5 +1,7 @@
 #version 450
 // Operate in screen UV, before the HD overlay. No history or random taps.
+#extension GL_GOOGLE_include_directive : require
+#include "oled.glsl"
 layout(location = 0) in vec2 v_uv;
 layout(location = 0) out vec4 o_col;
 layout(set = 2, binding = 0) uniform sampler2D streaks;
@@ -41,7 +43,7 @@ vec3 contact(vec3 eye, vec3 n, float z, vec2 focal) {
         obscured += atten;
         fill += textureLod(mid_light, p, 0.0).rgb * atten;
     }
-    return fill * (0.19 * u.enable.w) - vec3(min(0.16, obscured * 0.033));
+    return fill * (0.19 * u.enable.w) - vec3(min(0.16, obscured * (0.060 * LAB_AO)));
 }
 
 vec3 indirect() {

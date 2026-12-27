@@ -2,7 +2,10 @@
 import argparse
 import csv
 from pathlib import Path
+import struct
 import wave
+
+from check_light_anchors import responses
 
 import cv2
 import numpy as np
@@ -29,24 +32,29 @@ def gray(root, f):
 
 
 def envelope(args, writer):
-    frames = [14, 20, 24, 32, 55, 77, 82, 85, 92, 102, 126, 180, 216, 238]
-    log = capture(args, "switch", args.blood, 41536, frames, [
-        "--press", "41555:flashlight:4", "--press", "41618:flashlight:4", "--wav", "mix.wav"])
-    switches = [line for line in log if "ACT_FLASHLIGHT ->" in line]
-    if len(switches) != 2 or "on=1" not in switches[0] or "on=0" not in switches[1]:
-        raise ValueError("The test needs a working, initially off flashlight")
-    levels = [int(line.split()[3]) for line in log if line.startswith("[I light]")]
-    if not levels or not (0 < next((v for v in levels if v), 0) <= 350 and max(levels) >= 9500 and levels[-1] == 0):
-        raise ValueError("Expected initial charge, peak and discharge")
+    data = args.blood.read_bytes()
+    marker = data.rfind(b"HOST")
+    if marker < 0 or data[marker+12:marker+16] != b"TIME":
+        raise ValueError("Missing state time")
+    start, = struct.unpack_from("<q", data, marker+4)
+    if start not in (41536, 83553):
+        raise ValueError("Expected the blood or amber grille fixture with the lamp off")
+    frames = [14, 24, 27, 35, 75, 87, 94, 132, 218]
+    log = capture(args, "switch", args.blood, start, frames, [
+        "--press", f"{start+19}:flashlight:4", "--press", f"{start+82}:flashlight:4", "--wav", "mix.wav"])
+    levels = responses("\n".join(log))
+    if (len(levels) != 2 or levels[0][:10] != list(range(1000, 10001, 1000))
+            or levels[1][:6] != [8333, 6667, 5000, 3333, 1667, 0] or any(levels[1][6:])):
+        raise ValueError("Expected a ten-field rise and six-field fall")
     means = {}
     for f in frames:
         a = gray(args.out / "switch", f)
         means[f] = round(float(a.mean()), 3)
         writer.writerow(["switch", f, means[f], (a >= 245).sum(), "", ""])
     print("Gray means", means)
-    if not (means[14] < means[24] < means[32] < means[55] < means[77] < means[85]
-            and means[85] < means[82] + 3 and means[85] > means[102] > means[126] > means[180] > means[216]
-            and abs(means[14] - means[238]) < 1):
+    if not (means[14] < means[24] < means[27] < means[35]
+            and means[75] > means[87] > means[94]
+            and all(abs(means[14]-means[f]) < 1 for f in (94, 132, 218))):
         raise ValueError("Flashlight ramp or switch-off discontinuity")
     with wave.open(str(args.out / "switch" / "mix.wav")) as audio:
         if (audio.getframerate(), audio.getsampwidth(), audio.getnchannels()) != (44100, 2, 2):

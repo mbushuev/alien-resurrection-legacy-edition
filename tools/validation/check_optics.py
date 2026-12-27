@@ -101,7 +101,12 @@ def measure(root):
             raise ValueError("lost amber reflection or reflected a cool streak")
         for reflected in (fire, amber):
             # A warmer surface suppresses some blue bloom in the composite.
-            if np.percentile(reflected.mean(axis=2), 1) < -2 or reflected[585:630, 925:975].any():
+            # The upper right corner of the original box includes the
+            # deck above the diagonal barrel. Keep a strict zero on a
+            # larger interior patch and check the MSAA edge separately.
+            barrel = reflected[585:630, 905:965]
+            edge = reflected[585:630, 965:975]
+            if np.percentile(reflected.mean(axis=2), 1) < -2 or barrel.any() or np.abs(edge).max() > 1:
                 raise ValueError("reflection darkened the scene or leaked onto the gun")
         samples = []
         for tick in PULSE:

@@ -82,7 +82,7 @@ typedef struct {
 } PanelLight;
 
 typedef struct {
-    float rect[4], camera[4], inv_fade, count, pad[2];
+    float rect[4], camera[4], inv_fade, count, metric_y, eye_z;
     PanelLight lights[PANEL_COUNT];
 } PanelUniform;
 
@@ -698,6 +698,8 @@ static void track_panel(const HwVertex *v, const PanelSeed *seed) {
         e1[j] = v[1].view_pos[j] - v->view_pos[j];
         e2[j] = v[2].view_pos[j] - v->view_pos[j];
     }
+    e1[1] *= s->metric_y;
+    e2[1] *= s->metric_y;
     float area2 = 0;
     for (int j = 0; j < 3; ++j) {
         int k = (j+1)%3;
@@ -727,9 +729,20 @@ static void track_panel(const HwVertex *v, const PanelSeed *seed) {
     // Avoid evicting freshly visible fixtures for a single edge triangle.
     PanelLight *old = H.panels + slot;
     if (old->age >= 1.0f || (!match && old->age > 0.95f)) return;
-    if (match && old->age > 0.85f) {
-        for (int j = 0; j < 3; ++j)
-            panel.rgb[j] = old->rgb[j] + 0.24f*(panel.rgb[j] - old->rgb[j]);
+    if (match) {
+        /* A stationary patch can be submitted by either triangle.
+         * Retain its world position across sub-unit Q12 differences. */
+        float motion2 = 0;
+        for (int j = 0; j < 3; ++j) {
+            float d = panel.center[j] - old->center[j];
+            motion2 += d*d;
+            if (old->age > 0.85f)
+                panel.rgb[j] = old->rgb[j] + 0.24f*(panel.rgb[j] - old->rgb[j]);
+        }
+        if (motion2 < 2.25f) {
+            memcpy(panel.center, old->center, sizeof panel.center);
+            panel.size = old->size;
+        }
     }
     *old = panel;
 }
@@ -740,6 +753,8 @@ static void collect_panels(int page) {
     if (!g_contrast_lighting || g_disable_room_relight || g_disable_light_specular || g_disable_reflections)
         return;
     const Stage6FrameState *s = stage6_get_frame();
+    out->metric_y = s->metric_y;
+    out->eye_z = s->eye_z;
     // Age world positions once per flip, including off-screen emitters.
     // No image history is read. Drop the cache after a level/state cut.
     if (H.panel_frame != g_gpu_flip_counter || H.panel_epoch != s->epoch) {
@@ -748,7 +763,7 @@ static void collect_panels(int page) {
         H.panel_frame = g_gpu_flip_counter;
         H.panel_epoch = s->epoch;
         for (int i = 0; i < PANEL_COUNT; ++i)
-            H.panels[i].age = fmaxf(0, H.panels[i].age - 1.0f/42.0f);
+            H.panels[i].age = fmaxf(0, H.panels[i].age - 1.0f/96.0f);
     }
     for (uint32_t i = 0; i < H.ndraws; i++) {
         const DrawCmd *d = H.draws+i;
@@ -1305,6 +1320,8 @@ static void flush_draws(void) {
             if (want_s6) {
                 Stage6FragUniform sfu;
                 memset(&sfu, 0, sizeof sfu);
+                sfu.metric_y = want_s6 == 1 ? s6->metric_y : 1.0f;
+                sfu.eye_z = want_s6 == 1 ? s6->eye_z : 0;
                 sfu.scale = (float)H.S;
                 sfu.ambient_rgb[0] = s6->ambient_rgb[0];
                 sfu.ambient_rgb[1] = s6->ambient_rgb[1];
@@ -2705,12 +2722,8 @@ static void display_pass(SDL_GPUTexture *target, SDL_GPUGraphicsPipeline *pipe,
         int mode = source == LAYER_FMV ? H.cfg.video.fmv_scaler : H.cfg.video.scaler;
         if (!d.rgb24 && !mode && H.cfg.smooth)
             mode = SCALE_LINEAR;
-        /* A wide torch patch already fills a large part of the screen.
-         * Compress its halo continuously, including during lamp warm-up. */
-        const Stage6FrameState *scene = stage6_get_frame();
+        /* A local switch must not change the halo of every other lamp. */
         float gain = glow && g_contrast_lighting ? 1.0f : 0.0f;
-        if (glow && scene->light_count && (scene->lights[0].flags & STAGE6_LIGHT_SPOT))
-            gain /= 1.0f + 2.0f * scene->lights[0].intensity;
         struct { float rect[4]; float scale; uint32_t rgb24, filter, down; float size[3]; uint32_t fx; } u = {
             {(float)d.x, (float)d.y, (float)d.w, (float)d.h},
             (float)H.S, d.rgb24 ? 1u : 0u, (unsigned)mode, (unsigned)H.cfg.video.downsample,
