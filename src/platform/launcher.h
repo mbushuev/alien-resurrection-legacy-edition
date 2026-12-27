@@ -65,6 +65,7 @@ void overlay_close(void);
  * couple of seconds, and the map (NULL = closed; call toast_prepare first).
  * Each frame, toast_frame builds them and returns true if there is anything
  * to show; toast_render then draws it like overlay_render. */
+void toast_state_ru(char *text, size_t cap, int slot, bool save, bool ok, const char *reason);
 void toast_prepare(SDL_Window *win, SDL_GPUDevice *dev, SDL_GPUTextureFormat fmt);
 void toast_show(SDL_Window *win, SDL_GPUDevice *dev, SDL_GPUTextureFormat fmt, const char *text,
                 bool error);

@@ -123,11 +123,23 @@ static int scale_hud_amount(uint16_t code, int raw_val, bool *out_is_pct) {
  * from the input gate (interacting with a movie must still be possible). */
 static uint32_t menu_actor;
 static uint64_t panel_flip;
+static unsigned pending_panels;
+
+/* USA main loop 80020220 can run an inset movie without switching the
+ * display to RGB24. State 2 is the active level, 0/1 exit and loading. */
+static bool scene_transition(void) {
+    return g_region == REGION_USA &&
+           (mem_r16(0x800A4610u) != 2 || mem_r8(0x800A47A8u) == 1);
+}
 
 void stage4_display_tick(void) {
     if (!g_modern_controls && !g_modern_hud) return;
     uint32_t p = mem_r32(PLAYER_OBJ_PTR);
     if (!p || mem_r8(rg(0x800A4612u)) == 30) menu_actor = p;
+    /* The old panel can still be recent in guest time at movie return.
+     * The first call can still belong to the inset playback buffer.
+     * Require panel calls on two distinct flips after the handoff. */
+    if (scene_transition()) pending_panels = 2;
 }
 
 static bool hud_scene(void) {
@@ -135,7 +147,7 @@ static bool hud_scene(void) {
     gpu_display_info(&d);
     uint32_t p = mem_r32(PLAYER_OBJ_PTR);
     unsigned level = mem_r8(rg(0x800A4612u));
-    if (!d.enabled || d.rgb24 || !level || level > 12 || !in_ram(p) || p == menu_actor)
+    if (scene_transition() || pending_panels || !d.enabled || d.rgb24 || !level || level > 12 || !in_ram(p) || p == menu_actor)
         return false;
     /* The opening scripted camera still invokes both panel routines
      * before the first cut. The USA actor loses this bit at handoff. */
@@ -163,6 +175,9 @@ void stage4_mark_hud_frame(uint32_t wpn_list_ptr, uint32_t itm_list_ptr) {
     } else {
         C4.hud_streak = 1;
     }
+    if (pending_panels && !scene_transition() &&
+        (pending_panels == 2 || panel_flip != g_gpu_flip_counter))
+        --pending_panels;
     panel_flip = g_gpu_flip_counter;
     C4.last_hud_vb = vb;
     C4.have_hud_vb = true;
@@ -263,6 +278,7 @@ void stage4_reset(void) {
     C4.wheel_aim_x = C4.wheel_aim_y = 0.0f;
     menu_actor = 0;
     panel_flip = 0;
+    pending_panels = 0;
     C4.last_hud_vb = 0;
     C4.have_hud_vb = false;
     C4.hud_streak = 0;

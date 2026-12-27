@@ -141,7 +141,7 @@ void platform_state(StateIO *s) {
 }
 
 void platform_state_done(bool save, bool ok, const char *message) {
-    char text[160];
+    char text[320];
     int slot = slot_finished(save, ok);
     if (slot > 0) {
         if (ok) snprintf(text, sizeof text, "Slot %02d %s", slot, save ? "saved" : "loaded");
@@ -152,8 +152,11 @@ void platform_state_done(bool save, bool ok, const char *message) {
         snprintf(text, sizeof text, "%s: %s", save ? "Quick save failed" : "Can't quick load",
                  message ? message : "error");
     LOGI("state", "frame %ld: %s", g_frame, text);
-    if (g_win && g_gpu_ok)
+    if (g_win && g_gpu_ok) {
+        if (!strcmp(g_cfg.loc_lang, "ru"))
+            toast_state_ru(text, sizeof text, slot, save, ok, message);
         toast_show(g_win, render_gpu_device(), render_window_format(), text, !ok);
+    }
 }
 
 static float g_mouse_dx, g_mouse_dy;
@@ -1368,6 +1371,15 @@ void platform_vblank(void) {
              mem_r32(rg(0x800A48C4u)), mem_r32(rg(0x800A48CCu)), d.enabled, d.rgb24,
              d.w, d.h, (int16_t)mem_r16(rg(0x8010C572u)), mem_r32(rg(0x8010C550u)) & 0xffffff,
              g_legacy_active, hud.in_gameplay);
+        if (g_region == REGION_USA) {
+            uint32_t p = mem_r32(0x800A49E8u) & 0x1fffffu;
+            bool valid = p >= 0x10000 && p <= 0x1ffe00;
+            LOGI("scene", "%ld %u %u %u %d %u %u %d %d %d", g_frame,
+                 mem_r16(0x800A4610u), mem_r32(0x800A4630u), mem_r8(0x800A47A8u),
+                 (int16_t)mem_r16(0x800A45D6u), mem_r8(0x800A87B4u),
+                 valid ? mem_r32(p + 40u) : 0, valid ? (int16_t)mem_r16(p + 0x148u) : 0,
+                 stage4_is_gameplay_live(), hud.hud_visible);
+        }
     }
     if (opt.trace_game && g_region == REGION_USA) {
         uint32_t obj = mem_r32(0x800A49E8u) & 0x1fffffu;

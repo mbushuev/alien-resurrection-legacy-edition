@@ -27,6 +27,7 @@
 #include "../../third_party/imgui/backends/imgui_impl_sdlgpu3.h"
 #include "../render/render.h"
 #include "discinfo.h"
+#include "launcher_ru.h"
 
 extern "C" int png_write_rgb(const char *path, const uint8_t *rgb, int w, int h);
 extern "C" void disc_close(void);
@@ -193,6 +194,18 @@ void load_art() {
     SDL_DestroySurface(rgba);
 }
 
+/* Only translate display strings. ImGui IDs and saved values stay stable. */
+static bool russian() { return L.cfg && !strcmp(L.cfg->loc_lang, "ru"); }
+static const char *tr(const char *text) {
+    return text && russian() ? launcher_ru(text) : text;
+}
+
+static const char *state_error_ru(const char *reason) {
+    if (!reason) return "Ошибка";
+    if (!strncmp(reason, "made with version ", 18)) return "Другая версия игры";
+    return launcher_ru(reason);
+}
+
 /* ---- disc ---- */
 void check_disc() {
     char cue[1024] = "";
@@ -222,12 +235,16 @@ void open_disc_dialog() {
         {"PlayStation disc image (.cue, .bin)", "cue;bin"},
         {"All files", "*"},
     };
+    static const SDL_DialogFileFilter ru_filters[] = {
+        {launcher_ru("PlayStation disc image (.cue, .bin)"), "cue;bin"},
+        {launcher_ru("All files"), "*"},
+    };
     std::string dir;
     const char *slash = path_last_sep(L.cfg->disc);
     if (slash)
         dir.assign(L.cfg->disc, (size_t)(slash - L.cfg->disc));
     L.pick_open = true;
-    SDL_ShowOpenFileDialog(on_pick, nullptr, L.win, filters, 2,
+    SDL_ShowOpenFileDialog(on_pick, nullptr, L.win, russian() ? ru_filters : filters, 2,
                            dir.empty() ? nullptr : dir.c_str(), false);
 }
 
@@ -458,7 +475,7 @@ int menu(ImDrawList *dl, const char *const *items, int n, int *sel, float y0,
 
 /* The launcher runs before the game loads its localization banks. */
 static const char *ui_text(const char *en, const char *ru) {
-    return !strcmp(L.cfg->loc_lang, "ru") ? ru : en;
+    return russian() ? ru : en;
 }
 
 static void label(ImDrawList *dl, float x, float y, float size, ImU32 color, const char *s,
@@ -558,14 +575,20 @@ void draw_main(ImDrawList *dl) {
     case M_SETTINGS: open_page(PAGE_SETTINGS); break;
     case M_CONTROLS: open_page(PAGE_CONTROLS); break;
     case M_ABOUT:
-        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_INFORMATION, "About " ARLE_TITLE,
-            ARLE_TITLE "\n" ARLE_BUILD "  /  Independent fan edition\n"
+        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_INFORMATION, ui_text("About " ARLE_TITLE, "О проекте"),
+            ui_text(ARLE_TITLE "\n" ARLE_BUILD "  /  Independent fan edition\n"
             "Original vision. Modern hardware.\n\n"
             "Original PlayStation game by Argonaut Games (2000).\n"
             "Recompilation and runtime by Diego de Dios and the AlienReRecomp contributors.\n"
             "Legacy Edition adds modern graphics alongside a separate Vanilla reference.\n\n"
             "Unofficial fan project with no affiliation or endorsement.\n"
-            "Game content and trademarks belong to their respective owners.", L.win);
+            "Game content and trademarks belong to their respective owners.",
+            ARLE_TITLE "\n" ARLE_BUILD "  /  Независимый фанатский проект\n\n"
+            "Оригинальную игру для PlayStation выпустила Argonaut Games в 2000 году.\n"
+            "Рекомпилятор и среду выполнения разработали Диего де Диос и участники AlienReRecomp.\n"
+            "Legacy Edition добавляет современные возможности и сохраняет исходный режим Vanilla.\n\n"
+            "Проект не связан с правообладателями и не получил их официального одобрения.\n"
+            "Права на игру и товарные знаки принадлежат их владельцам."), L.win);
         break;
     case M_QUIT: L.result = 0; break;
     default: break;
@@ -576,9 +599,12 @@ void draw_main(ImDrawList *dl) {
     ImU32 dc = ok ? C_ACCENT : (L.disc == DISC_NONE ? C_DIM : C_WARN);
     dl->AddCircleFilled(ImVec2(mx + 5 * L.U, fy + fs * 0.5f), 4.5f * L.U, dc);
     char line[400];
-    snprintf(line, sizeof line, "%s", L.disc == DISC_NONE
-                                          ? "No disc image selected - choose your Alien Resurrection .cue file (USA or Europe)."
-                                          : L.disc_msg);
+    const char *status = L.disc == DISC_NONE
+        ? "No disc image selected - choose your Alien Resurrection .cue file (USA or Europe)."
+        : L.disc_msg;
+    if (russian() && !strncmp(status, "Unsupported disc", 16))
+        status = "Выберите Alien Resurrection для США (SLUS-00633) или Европы (SLES-02913).";
+    SDL_strlcpy(line, tr(status), sizeof line);
     dl->AddText(L.f_body, fs, ImVec2(mx + 18 * L.U, fy), ok ? C_TEXT : dc, line);
     if (ok) {
         const char *base = path_last_sep(L.cfg->disc);
@@ -590,9 +616,9 @@ void draw_main(ImDrawList *dl) {
     char ctl[160];
     if (n > 0) {
         const char *name = SDL_GetGamepadNameForID(pads[0]);
-        snprintf(ctl, sizeof ctl, "Controller: %s", name ? name : "connected");
+        snprintf(ctl, sizeof ctl, tr("Controller: %s"), name ? name : tr("connected"));
     } else {
-        snprintf(ctl, sizeof ctl, "Keyboard & mouse");
+        SDL_strlcpy(ctl, tr("Keyboard & mouse"), sizeof ctl);
     }
     SDL_free(pads);
     const char *ver = "ARLE  " ARLE_BUILD;
@@ -695,7 +721,7 @@ void draw_slots(ImDrawList *dl) {
     }
     dl->AddRect(frame.Min, frame.Max, C_FAINT);
     char detail[112];
-    SDL_strlcpy(detail, s.detail, sizeof detail);
+    SDL_strlcpy(detail, russian() ? state_error_ru(s.detail) : s.detail, sizeof detail);
     if (s.valid) {
         if (s.level > 0) snprintf(detail, sizeof detail, ui_text("Level %02u   /   Section %02u",
             "Уровень %02u   /   Секция %02u"), s.level, s.section);
@@ -762,7 +788,7 @@ void draw_quit(ImDrawList *dl) {
     float y = L.S.y * 0.5f - 120 * L.U;
     menu_panel(dl, y - 36 * L.U, y + 120 * L.U + 34 * L.U * 1.38f * 2 + 14 * L.U, 640 * L.U);
     header(dl, ui_text("QUIT TO DESKTOP?", "ВЫЙТИ ИЗ ИГРЫ?"), L.S.x * 0.5f, y);
-    const char *m = "Progress since your last save will be lost.";
+    const char *m = tr("Progress since your last save will be lost.");
     float fs = 20 * L.U;
     float mw = text_size(L.f_body, fs, m).x;
     dl->AddText(L.f_body, fs, ImVec2(L.S.x * 0.5f - mw * 0.5f, y + 58 * L.U), C_TEXT, m);
@@ -777,6 +803,7 @@ void draw_quit(ImDrawList *dl) {
 
 /* ---- option rows ---- */
 struct Row {
+    float tag_width = 0;
     bool hot = false, pressed = false, left = false, right = false;
     ImRect r;
 };
@@ -813,10 +840,12 @@ Row row(const char *label, const char *desc, float h = 0) {
     }
     float fs = 21 * L.U;
     dl->AddText(L.f_label, fs, ImVec2(o.r.Min.x + 16 * L.U, o.r.Min.y + (h - fs) * 0.5f),
-                disabled ? C_FAINT : o.hot ? C_HOT : C_TEXT, label);
+                disabled ? C_FAINT : o.hot ? C_HOT : C_TEXT, tr(label));
     if (L.tag) {
+        L.tag = tr(L.tag);
         float ts = 14 * L.U;
         float tw = text_size(L.f_label, ts, L.tag).x;
+        o.tag_width = tw + 16 * L.U;
         dl->AddText(L.f_label, ts, ImVec2(o.r.Max.x - 16 * L.U - tw, o.r.Min.y + (h - ts) * 0.5f),
                     L.tag_warn ? C_WARN : C_DIM, L.tag);
         L.tag = nullptr;
@@ -854,8 +883,8 @@ bool toggle(const char *label, bool *v, const char *desc) {
     float fs = 21 * L.U, y = r.r.Min.y + (r.r.GetHeight() - fs) * 0.5f, x = value_x(r);
     ImU32 on = disabled ? C_FAINT : r.hot ? C_ACCENT : C_HOT;
     ImU32 off = disabled ? IM_COL32(40, 46, 43, 255) : C_FAINT;
-    dl->AddText(L.f_label, fs, ImVec2(x, y), !nv ? on : off, "OFF");
-    dl->AddText(L.f_label, fs, ImVec2(x + 70 * L.U, y), nv ? on : off, "ON");
+    dl->AddText(L.f_label, fs, ImVec2(x, y), !nv ? on : off, tr("OFF"));
+    dl->AddText(L.f_label, fs, ImVec2(x + 94 * L.U, y), nv ? on : off, tr("ON"));
     if (nv != *v) {
         *v = nv;
         return true;
@@ -879,8 +908,15 @@ bool choice(const char *label, int *idx, const char *const *opts, int n, const c
     ImU32 c = disabled ? C_FAINT : r.hot ? C_ACCENT : C_HOT;
     ImU32 a = disabled ? IM_COL32(40, 46, 43, 255) : r.hot ? C_ACCENT : C_DIM;
     dl->AddText(L.f_label, fs, ImVec2(x, y), a, "<");
-    dl->AddText(L.f_label, fs, ImVec2(x + 30 * L.U, y), c, opts[ni]);
-    float tw = text_size(L.f_label, fs, opts[ni]).x;
+    const char *value = tr(opts[ni]);
+    float tw = text_size(L.f_label, fs, value).x;
+    float available = r.r.Max.x - x - 72 * L.U - r.tag_width;
+    if (tw > available && available > 0) {
+        fs *= available / tw;
+        tw = text_size(L.f_label, fs, value).x;
+        y = r.r.Min.y + (r.r.GetHeight() - fs) * 0.5f;
+    }
+    dl->AddText(L.f_label, fs, ImVec2(x + 30 * L.U, y), c, value);
     dl->AddText(L.f_label, fs, ImVec2(x + 44 * L.U + tw, y), a, ">");
     if (ni != *idx) {
         *idx = ni;
@@ -899,7 +935,8 @@ bool slider(const char *label, float *v, float lo, float hi, float step, const c
     const int segs = 20;
     float x0 = value_x(r), gap = 3 * L.U;
     // Leave room for "Original (53 degrees)" at 4:3 and for larger UI fonts.
-    float reserve = text_size(L.f_label, 19 * L.U, "Original (100 )").x + 36 * L.U;
+    float reserve = text_size(L.f_label, 19 * L.U,
+                              ui_text("Original (100 )", "Исходный (100°)")).x + 36 * L.U;
     float bw = fmaxf(90 * L.U, fminf(280 * L.U, r.r.Max.x - x0 - reserve));
     float seg_w = bw / segs - gap;
     float h = r.r.GetHeight() * 0.42f, y = r.r.Min.y + (r.r.GetHeight() - h) * 0.5f;
@@ -921,7 +958,7 @@ bool slider(const char *label, float *v, float lo, float hi, float step, const c
         dl->AddRectFilled(ImVec2(sx, y), ImVec2(sx + seg_w, y + h), c);
     }
     char buf[32];
-    snprintf(buf, sizeof buf, fmt, (double)nv);
+    snprintf(buf, sizeof buf, tr(fmt), (double)nv);
     float fs = 19 * L.U;
     dl->AddText(L.f_label, fs, ImVec2(x0 + bw + 14 * L.U, r.r.Min.y + (r.r.GetHeight() - fs) * 0.5f),
                 disabled ? C_FAINT : r.hot ? C_ACCENT : C_TEXT, buf);
@@ -933,6 +970,7 @@ bool slider(const char *label, float *v, float lo, float hi, float step, const c
 }
 
 void section(const char *title) {
+    title = tr(title);
     ImGui::Dummy(ImVec2(0, 10 * L.U));
     ImVec2 p = ImGui::GetCursorScreenPos();
     float fs = 18 * L.U;
@@ -948,11 +986,13 @@ void section(const char *title) {
 /* text button in the footer of a page */
 bool footer_button(const char *label, int col, float cx, float y) {
     float fs = 24 * L.U;
+    const char *id = label;
+    label = tr(label);
     ImVec2 ts = text_size(L.f_title, fs, label);
     ImVec2 p(cx - ts.x * 0.5f - 16 * L.U, y);
     int idx = nav_add(1 << 20, col, false);
     ImGui::SetCursorScreenPos(p);
-    bool pressed = ImGui::InvisibleButton(label, ImVec2(ts.x + 32 * L.U, fs + 8 * L.U));
+    bool pressed = ImGui::InvisibleButton(id, ImVec2(ts.x + 32 * L.U, fs + 8 * L.U));
     nav_item_post(idx);
     bool hot = (ImGui::IsItemHovered() && !L.nav_kb) || nav_is(idx);
     pressed |= nav_is(idx) && L.in_accept;
@@ -965,6 +1005,7 @@ bool footer_button(const char *label, int col, float cx, float y) {
 
 /* panel frame shared by the Settings and Controls pages; returns content rect */
 ImRect panel(ImDrawList *dl, const char *title) {
+    title = tr(title);
     float w = fminf(L.S.x - 60 * L.U, 1000 * L.U);
     ImVec2 p0((L.S.x - w) * 0.5f, 92 * L.U), p1(p0.x + w, L.S.y - 76 * L.U);
     header(dl, title, L.S.x * 0.5f, 30 * L.U);
@@ -976,9 +1017,12 @@ ImRect panel(ImDrawList *dl, const char *title) {
 void description(ImDrawList *dl, const ImRect &r) {
     if (!L.desc)
         return;
-    float fs = 18 * L.U;
-    dl->AddText(L.f_body, fs, ImVec2(r.Min.x + 16 * L.U, r.Max.y - fs * 2.6f), C_DIM, L.desc,
-                nullptr, r.GetWidth() - 32 * L.U);
+    const char *text = tr(L.desc);
+    float fs = 18 * L.U, wrap = r.GetWidth() - 32 * L.U;
+    while (fs > 14 * L.U && L.f_body->CalcTextSizeA(fs, FLT_MAX, wrap, text).y > r.GetHeight() - 12 * L.U)
+        fs -= L.U;
+    dl->AddText(L.f_body, fs, ImVec2(r.Min.x + 16 * L.U, r.Min.y + 9 * L.U), C_TEXT, text,
+                nullptr, wrap);
 }
 
 /* ---- settings page ---- */
@@ -986,7 +1030,7 @@ void draw_settings(ImDrawList *dl) {
     Settings *c = L.cfg;
     nav_begin();
     ImRect cr = panel(dl, "ALIEN RESURRECTION LE  /  SETTINGS");
-    float desc_h = 64 * L.U;
+    float desc_h = 76 * L.U;
     ImGui::SetCursorScreenPos(cr.Min);
     ImGui::BeginChild("rows", ImVec2(cr.GetWidth(), cr.GetHeight() - desc_h), ImGuiChildFlags_None,
                       ImGuiWindowFlags_NoBackground);
@@ -1014,20 +1058,22 @@ void draw_settings(ImDrawList *dl) {
                "text. Off shows the original PS1 bitmap font."))
         mark(&c->hd_text);
     {
-        static const char *const langs[] = {"English", "Russian (RU)", "German (DE)",
+        static const char *const langs[] = {"English", "Русский (RU)", "German (DE)",
                                             "French (FR)", "Spanish (ES)", "Italian (IT)"};
         static const char *const lcodes[] = {"en", "ru", "de", "fr", "es", "it"};
         int li = 0;
         for (int i = 0; i < 6; i++)
             if (!strcmp(c->loc_lang, lcodes[i]))
                 li = i;
-        ImGui::BeginDisabled(!c->hd_text && !c->modern_hud && !c->modern_controls);
+        ImGui::EndDisabled(); /* host language works without any HD features */
         if (choice("Text language", &li, langs, 6,
                    "Language for HD menus, objectives, HUD labels, and in-game subtitles. "
                    "Applies immediately.")) {
             snprintf(c->loc_lang, sizeof c->loc_lang, "%s", lcodes[li]);
             mark(&c->loc_lang);
         }
+        ImGui::BeginDisabled(hw_only);
+        ImGui::BeginDisabled(!c->hd_text && !c->modern_hud && !c->modern_controls);
         static const char *const pstyles[] = {"PC (KB + Mouse)", "Xbox", "PlayStation", "Switch"};
         int pi = (c->prompt_style >= 0 && c->prompt_style < 4) ? c->prompt_style : 0;
         if (choice("Button prompts", &pi, pstyles, 4,
@@ -1083,12 +1129,12 @@ void draw_settings(ImDrawList *dl) {
         float lo = roundf((float)settings_fov_original(c, hw_only));
         float hi = fmaxf(lo, (float)SETTINGS_FOV_MAX);
         float v = (float)c->fov > lo ? (float)c->fov : lo;
-        char fmt[32];
-        static char desc[200]; /* shown after this row is drawn (L.desc) */
-        snprintf(fmt, sizeof fmt, v <= lo ? "Original (%%.0f\xc2\xb0)" : "%%.0f\xc2\xb0");
+        char fmt[64];
+        static char desc[384]; /* shown after this row is drawn (L.desc) */
+        snprintf(fmt, sizeof fmt, v <= lo ? tr("Original (%%.0f\xc2\xb0)") : "%%.0f\xc2\xb0");
         snprintf(desc, sizeof desc,
-                 "How much of the scene you see across the screen. The game's own is %.0f\xc2\xb0 "
-                 "at this aspect ratio. The weapon keeps its original framing. Added by this port.",
+                 tr("How much of the scene you see across the screen. The game's own is %.0f\xc2\xb0 "
+                 "at this aspect ratio. The weapon keeps its original framing. Added by this port."),
                  (double)lo);
         ImGui::BeginDisabled(hi <= lo);
         if (slider("Field of view", &v, lo, hi, 1.0f, fmt, desc)) {
@@ -1266,8 +1312,10 @@ void draw_settings(ImDrawList *dl) {
     if (toggle("Enable experimental modifiers", &c->extras,
                "Outside the Legacy Edition preset. These upstream options can affect balance and stability."))
         mark(&c->extras);
+    ImGui::PushFont(L.f_body, 17 * L.U);
     ImGui::TextColored(ImVec4(1.0f,0.73f,0.35f,1.0f),
-                       "Noncanonical options can affect balance and stability.");
+                       "%s", tr("Noncanonical options can affect balance and stability."));
+    ImGui::PopFont();
     ImGui::BeginDisabled(!c->extras);
     if (toggle("Limit flashing lights", &c->limit_flashes,
                "Reduce flashes from level lights. Movies and demo playback are unchanged."))
@@ -1320,9 +1368,9 @@ void draw_settings(ImDrawList *dl) {
         mark(&c->enemy_damage_pct);
     }
     for (int g = 0; g < DMG_GROUP_COUNT; g++) {
-        static char desc[DMG_GROUP_COUNT][200];
-        snprintf(desc[g], sizeof desc[g], "%s Applied on top of \"All enemies\".",
-                 g_enemy_groups[g].desc);
+        static char desc[DMG_GROUP_COUNT][320];
+        snprintf(desc[g], sizeof desc[g], tr("%s Applied on top of \"All enemies\"."),
+                 tr(g_enemy_groups[g].desc));
         float gv = (float)c->enemy_damage_group_pct[g];
         if (slider(g_enemy_groups[g].label, &gv, 0, ENEMY_DAMAGE_MAX, 10, "%.0f%%", desc[g])) {
             c->enemy_damage_group_pct[g] = (int)gv;
@@ -1347,6 +1395,7 @@ void draw_settings(ImDrawList *dl) {
         Settings d;
         settings_defaults(&d);
         snprintf(d.disc, sizeof d.disc, "%s", c->disc);
+        SDL_strlcpy(d.loc_lang, c->loc_lang, sizeof d.loc_lang);
         memcpy(d.key, c->key, sizeof d.key);
         memcpy(d.pad, c->pad, sizeof d.pad);
         d.mouse_look = c->mouse_look, d.mouse_sens = c->mouse_sens;
@@ -1396,9 +1445,13 @@ bool bind_cell(const char *id, const char *text, int row, int col, float x, floa
     ImU32 border = capturing ? C_ACCENT : hot ? IM_COL32(104, 230, 120, 190) : IM_COL32(70, 80, 75, 120);
     dl->AddRectFilled(a, b, capturing ? IM_COL32(104, 230, 120, 40) : hot ? IM_COL32(104, 230, 120, 22) : IM_COL32(12, 16, 14, 200), 4 * L.U);
     dl->AddRect(a, b, border, 4 * L.U, 0, (hot ? 1.5f : 1.0f) * L.U);
-    const char *t = capturing ? "press..." : (text && *text ? text : "-");
+    const char *t = tr(capturing ? "press..." : (text && *text ? text : "-"));
     float fs = 17 * L.U;
     ImVec2 ts = text_size(L.f_body, fs, t);
+    if (ts.x > w - 8 * L.U) {
+        fs *= (w - 8 * L.U) / ts.x;
+        ts = text_size(L.f_body, fs, t);
+    }
     ImU32 tc = capturing ? C_ACCENT : fixed ? C_DIM : (text && *text) ? (hot ? C_HOT : C_TEXT) : C_FAINT;
     dl->PushClipRect(a, b, true);
     dl->AddText(L.f_body, fs, ImVec2(x + (w - ts.x) * 0.5f, y + (h - fs) * 0.5f), tc, t);
@@ -1410,7 +1463,7 @@ void draw_controls(ImDrawList *dl) {
     Settings *c = L.cfg;
     nav_begin();
     ImRect cr = panel(dl, "ALIEN RESURRECTION LE  /  CONTROLS");
-    float desc_h = 56 * L.U;
+    float desc_h = 76 * L.U;
     ImGui::SetCursorScreenPos(cr.Min);
     ImGui::BeginChild("rows", ImVec2(cr.GetWidth(), cr.GetHeight() - desc_h), ImGuiChildFlags_None,
                       ImGuiWindowFlags_NoBackground);
@@ -1471,7 +1524,7 @@ void draw_controls(ImDrawList *dl) {
     dl = ImGui::GetWindowDrawList();
     const char *heads[5] = {"ACTION", "PLAYSTATION", "KEY / MOUSE", "ALTERNATE", "CONTROLLER"};
     for (int i = 0; i < 5; i++)
-        dl->AddText(L.f_label, hs, ImVec2(colx[i] + (i >= 2 ? 4 * L.U : 0), o.y), C_DIM, heads[i]);
+        dl->AddText(L.f_label, hs, ImVec2(colx[i] + (i >= 2 ? 4 * L.U : 0), o.y), C_DIM, tr(heads[i]));
     float y = o.y + hs + 8 * L.U;
     SDL_GamepadType pt = pad_type();
     char nb[64];
@@ -1479,9 +1532,9 @@ void draw_controls(ImDrawList *dl) {
         const ActionInfo &ai = g_actions[a];
         bool row_hot = false;
         float fs = 19 * L.U;
-        dl->AddText(L.f_label, fs, ImVec2(colx[0], y + (rh - fs) * 0.5f), C_TEXT, ai.label);
+        dl->AddText(L.f_label, fs, ImVec2(colx[0], y + (rh - fs) * 0.5f), C_TEXT, tr(ai.label));
         dl->AddText(L.f_body, 16 * L.U, ImVec2(colx[1], y + (rh - 16 * L.U) * 0.5f), C_DIM,
-                    *ai.pad ? ai.pad : "(port feature)");
+                    tr(*ai.pad ? ai.pad : "(port feature)"));
         for (int col = 0; col < 3; col++) {
             char id[32];
             snprintf(id, sizeof id, "%d_%d", a, col);
@@ -1556,14 +1609,14 @@ void draw_capture_overlay(ImDrawList *dl) {
     dl->AddRectFilled(p0, p1, IM_COL32(8, 12, 10, 245), 6 * L.U);
     dl->AddRect(p0, p1, C_ACCENT, 6 * L.U, 0, 1.5f * L.U);
     char t[128];
-    snprintf(t, sizeof t, "%s", g_actions[L.cap.action].label);
+    snprintf(t, sizeof t, "%s", tr(g_actions[L.cap.action].label));
     text_spaced(dl, L.f_title, 28 * L.U, L.S.x * 0.5f, p0.y + 22 * L.U, C_HOT, t, 2 * L.U);
-    const char *m = L.cap.column == 2 ? "Press a controller button or trigger"
-                                      : "Press a key or mouse button";
+    const char *m = tr(L.cap.column == 2 ? "Press a controller button or trigger"
+                                      : "Press a key or mouse button");
     float fs = 19 * L.U;
     float mw = text_size(L.f_body, fs, m).x;
     dl->AddText(L.f_body, fs, ImVec2(L.S.x * 0.5f - mw * 0.5f, p0.y + 70 * L.U), C_TEXT, m);
-    const char *m2 = "Esc to cancel  -  Delete to clear";
+    const char *m2 = tr("Esc to cancel  -  Delete to clear");
     float mw2 = text_size(L.f_body, 16 * L.U, m2).x;
     dl->AddText(L.f_body, 16 * L.U, ImVec2(L.S.x * 0.5f - mw2 * 0.5f, p0.y + 104 * L.U), C_DIM, m2);
 }
@@ -2126,10 +2179,22 @@ extern "C" void overlay_close(void) {
 /* ---- in-game messages (toast) ---- */
 
 static struct {
-    char text[128];
+    char text[320];
     bool error;
     Uint64 shown, until;
 } T;
+
+extern "C" void toast_state_ru(char *text, size_t cap, int slot, bool save, bool ok, const char *reason) {
+    if (slot > 0) {
+        if (ok) snprintf(text, cap, save ? "Игра сохранена в слот %02d" : "Игра загружена из слота %02d", slot);
+        else snprintf(text, cap, "Слот %02d — %s", slot, state_error_ru(reason));
+    } else if (ok) {
+        SDL_strlcpy(text, save ? "Быстрое сохранение выполнено" : "Быстрое сохранение загружено", cap);
+    } else {
+        snprintf(text, cap, "%s — %s", save ? "Не удалось сохранить игру" : "Не удалось загрузить игру",
+                 state_error_ru(reason));
+    }
+}
 
 extern "C" void toast_prepare(SDL_Window *win, SDL_GPUDevice *dev, SDL_GPUTextureFormat fmt) {
     if (L.imgui_ready || !win || !dev || fmt == SDL_GPU_TEXTUREFORMAT_INVALID)
