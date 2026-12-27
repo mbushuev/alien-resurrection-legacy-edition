@@ -2036,14 +2036,20 @@ void render_present(void) {
             if (H.overlay)
                 H.overlay(H.cmd, sw, (int)w, (int)h);
         }
-    } else if (H.capture_wanted) {
+    } else if (H.capture_wanted || (H.cfg.headless && g_trace_hud_layout)) {
         DisplayInfo d;
         gpu_display_info(&d);
         int h = (d.h > 0 && d.h <= 512 ? d.h : 240) * H.S;
         int w = (int)((float)h * (g_ws_enabled ? g_ws_aspect : 4.0f / 3.0f) + 0.5f);
         ensure_offscreen(w, h);
-        ensure_download(w, h);
+        if (H.capture_wanted) ensure_download(w, h);
         display_pass(H.offscreen, H.disp_off_pipe, w, h);
+        if (g_trace_hud_layout)
+            LOGI("layout", "%d %d %d %d %d", w, h, d.enabled, d.rgb24, hd_screen_is_active());
+        if (!H.capture_wanted) {
+            submit_frame();
+            return;
+        }
         SDL_GPUCopyPass *cp = SDL_BeginGPUCopyPass(H.cmd);
         SDL_GPUTextureRegion r = {.texture = H.offscreen, .w = (Uint32)w, .h = (Uint32)h, .d = 1};
         SDL_GPUTextureTransferInfo ti = {H.dl_tb, 0, (Uint32)w, (Uint32)h};

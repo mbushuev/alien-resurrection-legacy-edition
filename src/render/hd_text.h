@@ -22,6 +22,7 @@ extern "C" {
 extern bool g_hd_text_enabled;
 extern char g_hd_text_lang[16];     /* "en", "ru", "de", "fr", "es", "it" */
 extern LocPlatform g_hd_text_plat;  /* PC / Xbox / DualSense / Switch */
+extern bool g_trace_hud_layout;     /* headless frame and inset checks */
 extern bool g_hd_text_trace;        /* diagnostic logging of text calls */
 
 /* Asset discovery (localization/locales, localization/fonts, ui_design/atlas) */

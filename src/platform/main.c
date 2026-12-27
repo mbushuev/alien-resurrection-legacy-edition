@@ -1661,6 +1661,7 @@ static void parse_args(int argc, char **argv) {
                    "  --trace-actors  add USA character movement and animation to --trace-game\n"
                    "  --trace-game    sample USA gameplay clocks and player state each refresh\n"
                    "  --pace-test     headless only: timed 1080p output and dummy audio sink\n"
+                   "  --trace-hud-layout  render headless frames and report HUD clearances\n"
                    "  --trace-perf    host work, presentation, draw and texture counters\n"
                    "  --trace-av      log refresh, flips, mixed, queued and dropped audio frames\n"
                    "  --trace-cd      log drive commands with guest vblank numbers\n"
@@ -1989,6 +1990,8 @@ static void parse_args(int argc, char **argv) {
             g_cfg.modern_hud = true;
         } else if (!strcmp(a, "--classic-hud")) {
             g_cfg.modern_hud = false;
+        } else if (!strcmp(a, "--trace-hud-layout")) {
+            g_trace_hud_layout = g_trace_controls = true;
         } else if (!strcmp(a, "--trace-controls")) {
             g_trace_controls = true;
         } else if (!strcmp(a, "--no-launcher") || !strcmp(a, "--play")) {

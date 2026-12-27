@@ -29,6 +29,7 @@ bool g_hd_text_enabled = false;
 char g_hd_text_lang[16] = "en";
 LocPlatform g_hd_text_plat = LOC_PLAT_PC;
 bool g_hd_text_trace = false;
+bool g_trace_hud_layout = false;
 
 /* ------------------------------------------------------------------ */
 /* Geometry matching k_draw_vert / HwVertex layout                     */
@@ -1190,8 +1191,25 @@ static SDL_GPUTexture *upload_rgba_texture(SDL_GPUDevice *dev, const void *rgba,
     return tex;
 }
 
+/* The HUD glyphs share the same texture as full-colour pad buttons.
+ * Remove the baked green only from equipment and vital signs, before
+ * premultiplication. Preserve warm details such as the flashlight rays. */
+static void neutralize_hud_icons(SDL_Surface *rgba) {
+    for (int id = UI_ICON_WPN_PISTOL; id <= UI_ICON_ITEM_HUD_STAMINA; ++id) {
+        const UiIconRect *rect = &g_ui_icon_rects[id];
+        if (rect->x + rect->w > rgba->w || rect->y + rect->h > rgba->h) continue;
+        for (int y = rect->y; y < rect->y + rect->h; ++y) {
+            uint8_t *p = (uint8_t *)rgba->pixels + y * rgba->pitch + 4 * rect->x;
+            for (int x = 0; x < rect->w; ++x, p += 4)
+                if (p[1] >= p[0] && p[1] >= p[2]) p[0] = p[2] = p[1];
+        }
+    }
+}
+
+typedef enum { KEEP_COLOR, CHROME_MASK, ICON_ATLAS } HdTintMode;
+
 static SDL_GPUTexture *load_premult_png_tex(SDL_GPUDevice *dev, const char *path, const char *label,
-                                           bool phosphor) {
+                                           HdTintMode tint) {
     SDL_Surface *png = SDL_LoadPNG(path);
     if (!png) {
         LOGW("hd_text", "%s not loaded (%s): %s", label, path, SDL_GetError());
@@ -1200,12 +1218,13 @@ static SDL_GPUTexture *load_premult_png_tex(SDL_GPUDevice *dev, const char *path
     SDL_Surface *rgba = SDL_ConvertSurface(png, SDL_PIXELFORMAT_RGBA32);
     SDL_DestroySurface(png);
     if (!rgba) return NULL;
+    if (tint == ICON_ATLAS) neutralize_hud_icons(rgba);
     for (int y = 0; y < rgba->h; y++) {
         uint8_t *p = (uint8_t *)rgba->pixels + y * rgba->pitch;
         for (int x = 0; x < rgba->w; x++, p += 4) {
             /* The dedicated chrome atlases have a baked green cast. Use
              * their brightness as a mask for the live player tint. */
-            if (phosphor) p[0] = p[2] = p[1];
+            if (tint == CHROME_MASK) p[0] = p[2] = p[1];
             for (int c = 0; c < 3; c++)
                 p[c] = (uint8_t)((p[c] * p[3] + 127) / 255);
         }
@@ -1259,31 +1278,31 @@ bool hd_text_gpu_init(SDL_GPUDevice *dev, SDL_GPUTextureFormat off_fmt,
 
     char path[640];
     snprintf(path, sizeof path, "%s/ui_design/atlas/ui_icons_atlas.png", T.root_dir);
-    T.icon_tex = load_premult_png_tex(dev, path, "HiDPI icon atlas", false);
+    T.icon_tex = load_premult_png_tex(dev, path, "HiDPI icon atlas", ICON_ATLAS);
 
     snprintf(path, sizeof path, "%s/ui_design/chrome/hud_panel_9slice.png", T.root_dir);
-    T.panel_tex = load_premult_png_tex(dev, path, "industrial HUD 9-slice panel", true);
+    T.panel_tex = load_premult_png_tex(dev, path, "industrial HUD 9-slice panel", CHROME_MASK);
 
     snprintf(path, sizeof path, "%s/ui_design/chrome/wheel_backdrop.png", T.root_dir);
-    T.wheel_tex = load_premult_png_tex(dev, path, "industrial radial wheel ring", true);
+    T.wheel_tex = load_premult_png_tex(dev, path, "industrial radial wheel ring", CHROME_MASK);
 
     snprintf(path, sizeof path, "%s/ui_design/chrome/weapons_2k_atlas.png", T.root_dir);
-    T.weapons_tex = load_premult_png_tex(dev, path, "2K weapon blueprint atlas", true);
+    T.weapons_tex = load_premult_png_tex(dev, path, "2K weapon blueprint atlas", CHROME_MASK);
 
     snprintf(path, sizeof path, "%s/ui_design/chrome/tracker_slim.png", T.root_dir);
     if (file_exists(path))
-        T.tracker_tex = load_premult_png_tex(dev, path, "slim tracker", true);
+        T.tracker_tex = load_premult_png_tex(dev, path, "slim tracker", CHROME_MASK);
     T.slim_tracker = T.tracker_tex != NULL;
     if (!T.slim_tracker) {
         snprintf(path, sizeof path, "%s/ui_design/chrome/motion_tracker_bezel.png", T.root_dir);
-        T.tracker_tex = load_premult_png_tex(dev, path, "2K motion tracker bezel", true);
+        T.tracker_tex = load_premult_png_tex(dev, path, "2K motion tracker bezel", CHROME_MASK);
     }
 
     snprintf(path, sizeof path, "%s/textures/main_menu_logo.png", T.root_dir);
     if (!file_exists(path))
         snprintf(path, sizeof path, "%s/assets/textures/main_menu_logo.png", T.root_dir);
     if (file_exists(path))
-        T.logo_tex = load_premult_png_tex(dev, path, "HD Alien Resurrection logo", false);
+        T.logo_tex = load_premult_png_tex(dev, path, "HD Alien Resurrection logo", KEEP_COLOR);
 
     return T.pipe_off && T.font_tex && T.vbuf && T.vtb;
 }
@@ -1483,7 +1502,7 @@ void hd_screen_update(const uint16_t *vram, int dx, int dy, int dw, int dh,
             T.screen_tried[id] = true;
             char path[640];
             snprintf(path, sizeof path, "%s/%s", T.root_dir, k_screen_files[id]);
-            T.screen_tex[id] = load_premult_png_tex(T.dev, path, k_screen_files[id], false);
+            T.screen_tex[id] = load_premult_png_tex(T.dev, path, k_screen_files[id], KEEP_COLOR);
         }
         if (!T.screen_tex[id]) {
             T.active_screen = HD_SCR_NONE;
@@ -2033,6 +2052,24 @@ static void draw_tracker_rim(float x, float y, float w, float h, float u) {
     }
 }
 
+/* Measure emitted geometry, including bevels, glows and glyph shadows.
+ * Frame art isn't content. Coordinates are physical output pixels.
+ * A negative clearance means the content crosses the inner edge. */
+static void trace_panel(const char *name, uint32_t first, float x, float y,
+                        float w, float h, float border) {
+    if (!g_trace_hud_layout || first == T.nverts) return;
+    float l = w, r = w, t = h, b = h;
+    for (uint32_t i = first; i < T.nverts; ++i) {
+        const HdQuadVert *v = &T.verts[i];
+        l = fminf(l, v->x - x);
+        t = fminf(t, v->y - y);
+        r = fminf(r, x + w - v->x);
+        b = fminf(b, y + h - v->y);
+    }
+    LOGI("panel", "%s %.2f %.2f %.2f %.2f %.2f %.2f %.2f %.2f",
+         name, x, y, w, h, l-border, t-border, r-border, b-border);
+}
+
 static void emit_stage4_hud(float vp_w, float vp_h) {
     if (!g_modern_controls && !g_modern_hud) return;
     Stage4HudState hud;
@@ -2054,6 +2091,7 @@ static void emit_stage4_hud(float vp_w, float vp_h) {
         float bh = panel_h + roundf(37*u*rows);
         const float ix0 = mx + pad, iy0 = my + pad, ix1 = mx + panel_w - pad;
         hud_frame(mx, my, panel_w, bh, u, 248);
+        uint32_t content = T.nverts;
         draw_scanlines(ix0, iy0, ix1, my + bh - pad, 3*u, 20);
 
         bool crit = hud.health_pct <= 25;
@@ -2062,7 +2100,7 @@ static void emit_stage4_hud(float vp_w, float vp_h) {
         float pulse = crit ? 0.75f + 0.25f*sinf(t_sec*6.5f) : 0.90f + 0.10f*hit;
         float cy = iy0 + 10*u;
         draw_glow_icon(UI_ICON_ITEM_HUD_HEALTH, ix0 + 8*u, cy, 16*u, 16*u,
-                       crit ? 255 : 140, crit ? 104 : 255, crit ? 86 : 168, 255,
+                       26, 255, 65, 255,
                        60, 238, 120, 120);
 
         /* The trace warms briefly after actual HP loss. Old samples keep
@@ -2085,7 +2123,7 @@ static void emit_stage4_hud(float vp_w, float vp_h) {
         uint8_t st_a = active ? 245 : 170;
         cy = iy0 + 50*u;
         draw_icon_fit(UI_ICON_ITEM_HUD_STAMINA, ix0 + 7*u, cy, 13*u, 13*u,
-                      hud.exhausted ? 255 : 142, hud.exhausted ? 168 : 255, hud.exhausted ? 136 : 214, st_a);
+                      hud.exhausted ? 255 : 60, hud.exhausted ? 168 : 255, hud.exhausted ? 136 : 128, st_a);
         draw_auriga_gauge(ix0 + 20*u, cy - 5*u, ix1, cy + 5*u,
                           hud.stamina, u, 10, active ? 1.0f : 0.65f,
                           hud.exhausted ? 76 : 10, hud.exhausted ? 24 : 68, hud.exhausted ? 16 : 54,
@@ -2099,6 +2137,7 @@ static void emit_stage4_hud(float vp_w, float vp_h) {
         }
         if (hud.oxygen.max)
             draw_survival_gauge(ix0, ix1, y, u, hud.oxygen, true, 248);
+        trace_panel("vitals", content, mx, my, panel_w, bh, 7*u);
     } else if (hud.hud_visible && (hud.stamina < 0.995f || hud.sprint_active)) {
         /* Classic health ends near y=76. Allow one native row each for
          * air and infection before placing the PC-only stamina strip. */
@@ -2107,6 +2146,7 @@ static void emit_stage4_hud(float vp_w, float vp_h) {
         float bw = panel_w, bh = 36*u;
         float cy = by + bh * 0.5f;
         hud_frame(bx, by, bw, bh, u, 242);
+        uint32_t content = T.nverts;
         draw_icon_fit(UI_ICON_ITEM_HUD_STAMINA, bx + 16.0f * u, cy, 12.0f * u, 12.0f * u,
                       hud.exhausted ? 255 : 168, hud.exhausted ? 150 : 255, hud.exhausted ? 120 : 228, 255);
         draw_auriga_gauge(bx + 28.0f * u, cy - 4.0f * u,
@@ -2115,6 +2155,7 @@ static void emit_stage4_hud(float vp_w, float vp_h) {
                           hud.exhausted ? 76 : 10, hud.exhausted ? 24 : 68, hud.exhausted ? 16 : 54,
                           hud.exhausted ? 204 : 38, hud.exhausted ? 88 : 204, hud.exhausted ? 58 : 156,
                           hud.exhausted ? 255 : 168, hud.exhausted ? 168 : 255, hud.exhausted ? 136 : 228, 250);
+        trace_panel("stamina", content, bx, by, bw, bh, 7*u);
     }
 
     /* 2. Compact Bottom-Right Tactical Weapon, Magazine Clip & Reserve Ammo Monitor */
@@ -2122,6 +2163,7 @@ static void emit_stage4_hud(float vp_w, float vp_h) {
         float wx = vp_w - panel_w - mx, wy = vp_h - panel_h - my;
         hud_frame(wx, wy, panel_w, panel_h, u, 248);
         float ix0 = wx + pad, iy0 = wy + pad, ix1 = wx + panel_w - pad;
+        uint32_t content = T.nverts;
         draw_scanlines(ix0, iy0, ix1, wy + panel_h - pad, 3*u, 20);
         float top_cy = iy0 + 14*u;
         draw_weapon_art((int)hud.active_weapon, hud.active_weapon_icon,
@@ -2169,6 +2211,7 @@ static void emit_stage4_hud(float vp_w, float vp_h) {
                            132, 224, 158, 240);
         draw_ui_string_mid(whints, 1, 12.0f * u, ix1, bot_cy, 1,
                            185, 212, 194, 220);
+        trace_panel("weapon", content, wx, wy, panel_w, panel_h, 7*u);
     }
 
     /* Active item and keycard count. */
@@ -2187,6 +2230,7 @@ static void emit_stage4_hud(float vp_w, float vp_h) {
         hud_frame(qx, qy, panel_w, qh, u, qa);
         float ix0 = qx + pad, ix1 = qx + panel_w - pad;
         float cy = qy + qh * 0.5f;
+        uint32_t content = T.nverts;
         draw_scanlines(ix0, qy + pad, ix1, qy + qh - pad, 3*u, 18);
 
         float icon_cx = ix0 + 11.0f * u;
@@ -2235,6 +2279,7 @@ static void emit_stage4_hud(float vp_w, float vp_h) {
         }
         draw_ui_string_mid("{BTN_ITEM_WHEEL}", 1, 12*u, ix1, cy + 8.0f * u, 1,
                            185, 212, 194, 210);
+        trace_panel("item", content, qx, qy, panel_w, qh, 7*u);
     }
 
     /* Original tracker (343FC). Two mirrored 27 x 43 halves, displayed
@@ -2270,6 +2315,7 @@ static void emit_stage4_hud(float vp_w, float vp_h) {
             draw_solid_rect(x1-tick, y, x1, y+u, tr, tg, tb, 130);
         }
 
+        uint32_t content = T.nverts;
         /* The guest uses eight texture pairs, selected by its ping clock.
          * The bands separate vertically from the centre, then the whole
          * display brightens. Sample the guest phase, never the host FPS. */
@@ -2300,6 +2346,7 @@ static void emit_stage4_hud(float vp_w, float vp_h) {
             draw_solid_rect(fmaxf(x0,x-4*u), fmaxf(y0,y-4*u), fminf(x1,x+4*u), fminf(y1,y+4*u), tr, tg, tb, ta);
             draw_solid_rect(x-2*u, y-2*u, x+2*u, y+2*u, 255, 255, 245, ta);
         }
+        trace_panel("tracker", content, x0, y0, x1-x0, y1-y0, 0);
         float led_x = tx + w - 19*u, led_y = ty + 3.5f*u;
         draw_solid_rect(led_x - 6*u, led_y - u, led_x + 6*u, led_y + u, tr, tg, tb,
                         hud.tracker_blip_count ? ta : 100);
@@ -2312,6 +2359,7 @@ static void emit_stage4_hud(float vp_w, float vp_h) {
         hud_frame(bx, by, panel_w, light_h, u, fa);
         float ix0 = bx + pad, ix1 = bx + panel_w - pad;
         float cy = by + light_h * 0.5f;
+        uint32_t content = T.nverts;
         draw_scanlines(ix0, by + pad, ix1, by + light_h - pad, 3*u, 16);
 
         float key_w = measure_ui_string_w("{BTN_FLASHLIGHT}", 1, 12*u);
@@ -2342,6 +2390,7 @@ static void emit_stage4_hud(float vp_w, float vp_h) {
                            fl_low ? 255 : 214,
                            fl_low ? 98 : 255,
                            fl_low ? 84 : 230, fa);
+        trace_panel("battery", content, bx, by, panel_w, light_h, 7*u);
     }
 
     /* 4. Sleek Contextual Interact Prompt (compact titanium strip safely above subtitle zone) */
@@ -2350,10 +2399,14 @@ static void emit_stage4_hud(float vp_w, float vp_h) {
         float pw = 252.0f * u, ph = 38.0f * u;
         float px = vp_w * 0.5f - pw * 0.5f, py = vp_h * 0.695f;
         float glow_p = 0.75f + 0.25f * sinf(t_sec * 4.5f);
-        draw_panel_9slice(px, py, px + pw, py + ph, 9.0f * u, 224, 252, 232, 242);
+        draw_panel_9slice(px, py, px + pw, py + ph, 7.0f * u, 224, 252, 232, 242);
         draw_grad_rect_v(px + 12.0f * u, py + 8.0f * u, px + pw - 12.0f * u, py + ph - 8.0f * u,
                          75, 245, 122, (uint8_t)(24.0f * glow_p), 75, 245, 122, 4);
-        draw_ui_string_mid(prompt, 1, 13.0f * u, vp_w * 0.5f, py + ph * 0.5f, 2, 236, 252, 240, 255);
+        uint32_t content = T.nverts;
+        float size = 13*u, width = measure_ui_string_w(prompt, 1, size);
+        if (width > pw - 30*u) size *= (pw - 30*u)/width;
+        draw_ui_string_mid(prompt, 1, size, vp_w * 0.5f, py + ph * 0.5f, 2, 236, 252, 240, 255);
+        trace_panel("prompt", content, px, py, pw, ph, 7*u);
     }
 
     /* 5. Alien USM Auriga // FATHER Industrial Radial Weapon & Item Wheel */
@@ -2430,9 +2483,9 @@ static void emit_stage4_hud(float vp_w, float vp_h) {
 
         /* 8 Radial Slot Modules nested dead-center along the mechanical channel (zero spoilers!) */
         float rad = 162.0f * u * wscale;
-        float card_w = ((hud.wheel_mode == S4_WHEEL_WEAPON) ? 114.0f : 100.0f) * u * wscale;
+        float card_w = ((hud.wheel_mode == S4_WHEEL_WEAPON) ? 108.0f : 100.0f) * u * wscale;
         float card_h = 66.0f * u * wscale;
-        float cb = 10.5f * u * wscale;
+        float cb = 7.0f * u * wscale;
 
         for (int i = 0; i < 8; i++) {
             float ang = -1.5707963f + (float)i * 0.7853982f;
@@ -2456,11 +2509,12 @@ static void emit_stage4_hud(float vp_w, float vp_h) {
                                      75, 245, 122, (uint8_t)(18.0f * anim));
                 }
 
+                uint32_t content = T.nverts;
                 /* Slot number badge (1..8) safely inside inner CRT corner */
                 char num[4];
                 snprintf(num, sizeof num, "%d", i + 1);
                 draw_ui_string_mid(num, 2, 11.0f * u * wscale,
-                                   c0x + 16.0f * u * wscale, c0y + 17.5f * u * wscale, 0,
+                                   c0x + 16.0f * u * wscale, c0y + 19.0f * u * wscale, 0,
                                    is_sel ? 165 : 146, is_sel ? 255 : 184, is_sel ? 192 : 160, wa);
 
                 /* Active/equipped phosphor LED pip in top-right inner corner */
@@ -2471,10 +2525,11 @@ static void emit_stage4_hud(float vp_w, float vp_h) {
                                     96, 255, 146, wa);
                 }
 
-                /* 2K CRT Weapon Blueprint or Item Icon centered with clean inner margin */
+                /* Leave room for the bottom-right quantity and its drop
+                 * shadow, including at the native 240-line output. */
                 if (hud.wheel_mode == S4_WHEEL_WEAPON) {
-                    draw_weapon_art((int)sl->item_code, sl->icon_id, sx, sy,
-                                    card_w - 34.0f * u * wscale, card_h - 28.0f * u * wscale,
+                    draw_weapon_art((int)sl->item_code, sl->icon_id, sx - 3*u*wscale, sy,
+                                    card_w - 54.0f * u * wscale, card_h - 28.0f * u * wscale,
                                     is_sel ? 255 : 228, is_sel ? 255 : 244, is_sel ? 255 : 234,
                                     wa, is_sel);
                 } else {
@@ -2490,20 +2545,23 @@ static void emit_stage4_hud(float vp_w, float vp_h) {
                 else
                     snprintf(qty, sizeof qty, "%d", sl->amount < 0 ? 999 : sl->amount);
                 draw_ui_string_mid(qty, 2, 11.5f * u * wscale,
-                                   c1x - 16.0f * u * wscale, c1y - 16.0f * u * wscale, 1,
+                                   c1x - 16.0f * u * wscale, c1y - 19.0f * u * wscale, 1,
                                    is_sel ? 160 : 240, is_sel ? 255 : 200, is_sel ? 188 : 112, wa);
+                trace_panel("slot", content, c0x, c0y, card_w, card_h, cb);
             } else {
                 /* Unowned bay: dim recessed empty slot — ZERO silhouettes, ZERO spoilers */
                 draw_panel_9slice(c0x, c0y, c1x, c1y, cb,
                                   134, 148, 140, (uint8_t)(152.0f * anim));
+                uint32_t content = T.nverts;
                 char num[4];
                 snprintf(num, sizeof num, "%d", i + 1);
                 draw_ui_string_mid(num, 2, 11.0f * u * wscale,
-                                   c0x + 16.0f * u * wscale, c0y + 17.5f * u * wscale, 0,
+                                   c0x + 16.0f * u * wscale, c0y + 19.0f * u * wscale, 0,
                                    108, 136, 118, (uint8_t)(180.0f * anim));
                 float dw = 18.0f * u * wscale, dh = fmaxf(1.5f, 2.0f * u);
                 draw_solid_rect(sx - dw * 0.5f, sy - dh * 0.5f,
                                 sx + dw * 0.5f, sy + dh * 0.5f, 70, 98, 80, (uint8_t)(160.0f * anim));
+                trace_panel("empty", content, c0x, c0y, card_w, card_h, cb);
             }
         }
 
@@ -2525,9 +2583,11 @@ static void emit_stage4_hud(float vp_w, float vp_h) {
         float lw = 510.0f * u, lh = 46.0f * u;
         float ly = cy + ring_d * 0.5f + 16.0f * u;
         if (ly + lh > vp_h - 24.0f * u) ly = vp_h - lh - 24.0f * u;
-        draw_panel_9slice(cx - lw * 0.5f, ly, cx + lw * 0.5f, ly + lh, 12.0f * u,
+        draw_panel_9slice(cx - lw * 0.5f, ly, cx + lw * 0.5f, ly + lh, 8.0f * u,
                           218, 232, 224, (uint8_t)(235.0f * anim));
+        uint32_t content = T.nverts;
         draw_ui_string_mid(legend, 1, 13.5f * u, cx, ly + lh * 0.5f, 2, 212, 236, 220, wa);
+        trace_panel("legend", content, cx-lw*0.5f, ly, lw, lh, 8*u);
     }
     tint_hud(first, &hud);
 }

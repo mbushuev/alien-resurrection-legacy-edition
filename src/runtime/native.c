@@ -820,15 +820,21 @@ void ALIEN_80033A9C(CPU *c) {
         if (stage4_hide_native_hud())
             return;
     }
+    uint32_t before = g_trace_hud_layout ? mem_r32(PACKET_PTR) : 0;
     drawing_stock_panel = true;
     draw_at_edges(c, ALIEN_80033A9C__orig, 0);
     drawing_stock_panel = false;
+    if (g_trace_hud_layout && mem_r32(PACKET_PTR) != before)
+        LOGI("stock", "panel %u %u", mem_r32(DEMO_PLAYBACK), mem_r32(rg(0x800A48CCu)));
 }
 
 void ALIEN_800343FC__orig(CPU *c);
 void ALIEN_800343FC(CPU *c) {
     if (mem_r32(DEMO_PLAYBACK) != 0 || !stage4_hide_native_hud()) {
+        uint32_t before = g_trace_hud_layout ? mem_r32(PACKET_PTR) : 0;
         draw_at_edges(c, ALIEN_800343FC__orig, TRACKER_DOWN);
+        if (g_trace_hud_layout && mem_r32(PACKET_PTR) != before)
+            LOGI("stock", "tracker %u %u", mem_r32(DEMO_PLAYBACK), mem_r32(rg(0x800A48CCu)));
         return;
     }
     /* Run original radar + ping SFX logic, capture exact live enemy blips, and suppress pixelated PS1 tracker quads */
