@@ -42,6 +42,19 @@ int main(int argc, char **argv) {
     assert(settings_profile(&s) == PRESET_LEGACY && s.pgxp_cpu && !s.extras);
     assert(s.legacy_60 && !s.legacy_balance && s.pgxp_world);
     assert(s.modern_lighting && s.contrast_lighting && s.lens_flares && s.crosshair == 4);
+    assert(s.reflections && s.color_grading && s.ray_tracing);
+    for (int bits=0;bits<8;bits++) {
+        Settings r=s;
+        r.reflections=(bits&1)!=0;
+        r.color_grading=(bits&2)!=0;
+        r.ray_tracing=(bits&4)!=0;
+        assert(settings_profile(&r)==(bits==7 ? PRESET_LEGACY : PRESET_CUSTOM));
+        assert(settings_save(&r,argv[1]));
+        settings_defaults(&t);
+        assert(settings_load(&t,argv[1]));
+        assert(t.reflections==r.reflections && t.color_grading==r.color_grading && t.ray_tracing==r.ray_tracing);
+        assert(t.contrast_lighting && t.lens_flares);
+    }
     s.contrast_lighting = false;
     assert(settings_profile(&s) == PRESET_CUSTOM);
     s.contrast_lighting = true;

@@ -21,8 +21,14 @@ void main() {
     if ((flags & 128u) != 0u) {
         vec4 bounds = vec4((v_info.wwww >> uvec4(0u, 8u, 16u, 24u)) & 255u);
         vec2 uv = (v_uv - bounds.xy) / (bounds.zw - bounds.xy + 1.0);
-        vec4 material = textureLod(source_tex, uv, 2.0);
-        base = mix(base, material.rgb / max(material.a, 0.001), 0.80);
+        // Filter pigment separately from the visible colour. The old
+        // fixed mip was still a single source texel with MMPX 4x.
+        // Leave the actual albedo and cutout untouched above.
+        vec2 scale = vec2(textureSize(source_tex,0)) / (bounds.zw - bounds.xy + 1.0);
+        float lod = log2(max(1.0, max(scale.x,scale.y)));
+        vec4 material = mix(textureLod(source_tex,uv,lod+1.25),
+                            textureLod(source_tex,uv,lod+2.55),0.68);
+        base = material.rgb / max(material.a, 0.001);
     }
     // Keep a low-frequency reflectance estimate separate from the
     // vertex-lit RGB. A dark patch of steel can be lit by a new lamp

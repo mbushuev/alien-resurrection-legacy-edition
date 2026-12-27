@@ -8,6 +8,7 @@ layout(location = 0) out vec4 o_col;
 layout(set = 2, binding = 0) uniform sampler2D surface;
 layout(set = 2, binding = 1) uniform sampler2D scene_tex;
 layout(set = 2, binding = 2) uniform sampler2D panel_depth;
+layout(set = 2, binding = 3) uniform sampler2D environment;
 struct Panel {
     vec4 center_size;
     vec4 color_age;
@@ -19,7 +20,7 @@ layout(set = 3, binding = 0, std140) uniform Lights {
     vec4 cam;
     float inv_fade; float count; float metric_y; float eye_z;
     float shadow_near; float tan_half; float columns; float tile_size;
-    float specular; float reserved1; vec2 reserved;
+    float specular; float traced; vec2 reserved;
     Panel lamps[24];
 } u;
 
@@ -112,6 +113,26 @@ float scattering(Panel light, int id, vec3 view, float path, vec3 eye) {
 }
 
 
+// Resolve the lower-resolution radiance with depth-aware weights.
+// Avoid bleeding background radiance onto a foreground object.
+vec3 environment_light(float z, float coat) {
+    vec2 grid=vec2(textureSize(environment,0));
+    vec2 st=v_uv*grid-0.5;
+    float total=0.0;
+    vec3 sum=vec3(0);
+    for (int j=-1;j<=1;++j)
+        for (int i=-1;i<=1;++i) {
+            vec2 p=floor(st+0.5)+vec2(i,j);
+            vec4 r=textureLod(environment,(p+0.5)/grid,0.0);
+            vec2 d=p-st;
+            float w=exp2(-dot(d,d)*mix(0.7,1.3,coat))*
+                    (1.0-smoothstep(0.015,0.055,abs(r.w-z)/z));
+            sum+=r.rgb*w;
+            total+=w;
+        }
+    return sum/max(0.001,total);
+}
+
 void main() {
     o_col = vec4(0);
     vec2 page = u.rect.xy + v_uv * u.rect.zw;
@@ -193,11 +214,17 @@ void main() {
         }
         vec3 to_patch = delta + offset.x*T + offset.y*B;
         vec3 miss = to_patch - ray*max(0.0,dot(to_patch,ray));
-        float width = extent*0.24 + dist*mix(0.078,0.034,coat);
+        // A thin strip has less angular coverage than a square
+        // panel. Spread its response across the roughness footprint.
+        float strip = 1.0-min(half_size.x,half_size.y)/max(1.0,max(half_size.x,half_size.y));
+        float width = extent*0.24 + dist*(mix(0.078,0.034,coat)+0.040*strip);
         float q = dot(miss,miss)/(width*width);
         float spec = smoothstep(0.0,extent*0.5,projected)/((1.0+q)*(1.0+q));
         float pool = 1.0/((1.0+radial)*(1.0+radial));
-        float lobe = 0.36*pool + 0.88*spec;
+        // Include the broad reflection under long fluorescent tubes.
+        // On end-on views their narrow image alone loses most of the
+        // energy to the housing. Keep the skirt local to the footprint.
+        float lobe = (0.36 + 0.42*strip*strip)*pool + 0.88*spec;
         // Suppress long low-intensity tails on rough panels.
         float glossy = u.specular * lobe * smoothstep(0.0,0.075,lobe) * fresnel * coat *
                        (extent/(extent+0.055*dist)) * smoothstep(0.0,extent*0.65,facing) * sqrt(emit);
@@ -217,5 +244,6 @@ void main() {
     vec3 pedestal = base + 0.040;
     vec3 fill = sqrt(pedestal*pedestal + 1.10*diffuse*direct) - pedestal;
     sum = valid*(sum + fill) + (0.135 * LAB_SHAFTS)*air/(1.0+0.35*air);
+    if (u.traced>0.0) sum+=valid*environment_light(z,coat);
     o_col = vec4(sum / (1.0 + 2.2 * max(sum.r,max(sum.g,sum.b))), z);
 }

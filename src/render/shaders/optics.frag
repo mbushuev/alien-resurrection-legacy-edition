@@ -20,7 +20,17 @@ float edge(vec2 p) {
 }
 
 vec4 receiver(vec2 p) {
-    return textureLod(surface, (u.rect.xy + u.rect.zw * p) / vec2(384.0, 240.0), 0.0);
+    vec2 page = u.rect.xy + u.rect.zw * p;
+    vec2 uv = page / vec2(384,240);
+    vec4 r = textureLod(surface,uv,0.0);
+    // The nearest depth belongs to the centre of its own texel. Evaluate
+    // that plane at this tap, or grazing coplanar samples cast horizontal
+    // bands of contact shadow as the projected grid passes a row.
+    vec2 samples = vec2(textureSize(surface,0)) / vec2(384,240);
+    vec2 d = (0.5-fract(page*samples))/(samples*u.cam.zw);
+    float plane = dot(r.xyz,vec3((page-u.cam.xy)/u.cam.zw,1));
+    if (abs(plane)>0.001) r.w *= 1.0+clamp(dot(r.xy,d)/plane,-0.05,0.05);
+    return r;
 }
 
 // Integrate a bounded near field in eight directions. Only the rise
@@ -113,6 +123,6 @@ float flare() {
 }
 
 void main() {
-    o_col = vec4(vec3(64.0/255.0) + (u.enable.x > 0.0 ? indirect() : vec3(0)),
+    o_col = vec4(u.enable.x > 0.0 ? indirect() : vec3(0),
                  u.enable.y > 0.0 ? flare() : 0.0);
 }

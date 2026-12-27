@@ -1,0 +1,164 @@
+/* World-space triangle cache and threaded BVH. Geometry comes from the
+ * actual PGXP draws. Only repeated observations of stationary surfaces
+ * survive outside the view. Never reuse the previous room on a restore. */
+#include "ray_scene.h"
+#include <stdbool.h>
+#include <math.h>
+#include <string.h>
+
+_Static_assert(sizeof(RayNode)==32 && sizeof(RayFace)==336, "ray SSBO layout");
+
+enum { SETS = 2048, WAYS = 4 };
+typedef struct {
+    RayFace face;
+    float center[3];
+    uint64_t seen;
+    unsigned repeats;
+    bool large;
+} Record;
+static struct {
+    Record cache[SETS][WAYS];
+    Record *active[RAY_LIMIT];
+    unsigned count, used;
+    uint64_t frame;
+    uint32_t epoch;
+    float eye[3];
+} R;
+
+void ray_scene_reset(void) { memset(&R,0,sizeof R); }
+
+void ray_scene_begin(uint32_t epoch, uint64_t frame, const float eye[3]) {
+    float d2 = 0;
+    for (int j=0; j<3; j++) d2 += (eye[j]-R.eye[j])*(eye[j]-R.eye[j]);
+    if (R.epoch!=epoch || frame<R.frame || d2>1200*1200) ray_scene_reset();
+    if (R.frame!=frame) R.count=0;
+    R.epoch=epoch;
+    R.frame=frame;
+    memcpy(R.eye,eye,sizeof R.eye);
+}
+
+static bool near3(const float *a, const float *b) {
+    return fabsf(a[0]-b[0])<0.7f && fabsf(a[1]-b[1])<0.7f && fabsf(a[2]-b[2])<0.7f;
+}
+
+void ray_scene_add(const RayFace *f) {
+    float center[3], span=0, d2=0;
+    int base[3], step[3], choices[3];
+    for (int j=0; j<3; ++j) {
+        center[j]=f->a[j]+(f->ab[j]+f->ac[j])/3;
+        float d=center[j]-R.eye[j];
+        d2+=d*d;
+        span+=f->ab[j]*f->ab[j]+f->ac[j]*f->ac[j];
+        if (!isfinite(center[j]) || fabsf(center[j])>1e6f) return;
+        base[j]=(int)roundf(center[j]/8);
+        float offset=center[j]-base[j]*8;
+        step[j]=offset>0 ? 1 : -1;
+        // The inverse Q12 projection can put the same point across a
+        // hash boundary. The near3 tests allow up to 7/6 centroid drift.
+        choices[j]=fabsf(offset)>2.8f ? 2 : 1;
+    }
+    if (!isfinite(span) || d2>2100*2100 || span<4 || span>12000000) return;
+    Record *r=NULL;
+    for (int x=0;x<choices[0];++x)
+    for (int y=0;y<choices[1];++y)
+    for (int z=0;z<choices[2];++z) {
+        uint32_t hash=(uint32_t)(base[0]+x*step[0])*73856093u ^
+                      (uint32_t)(base[1]+y*step[1])*19349663u ^
+                      (uint32_t)(base[2]+z*step[2])*83492791u;
+        Record *set=R.cache[(hash^(hash>>16))&(SETS-1)];
+        for (int i=0;i<WAYS;++i) {
+            Record *p=set+i;
+            if (!(x|y|z) && (!r || !p->repeats || p->seen<r->seen)) r=p;
+            if (!p->repeats || !near3(f->a,p->face.a) ||
+                !near3(f->ab,p->face.ab) || !near3(f->ac,p->face.ac)) continue;
+            if (p->seen==R.frame) return;
+            if (R.count==RAY_LIMIT) return;
+            // Keep the first stationary plane. Lighting, UV animation and
+            // palette changes continue to update even on a static mesh.
+            if (p->repeats<255) p->repeats++;
+            p->face.a[3]=f->a[3]; p->face.ab[3]=f->ab[3]; p->face.ac[3]=f->ac[3];
+            memcpy(p->face.uv,f->uv,sizeof f->uv);
+            memcpy(p->face.mask,f->mask,sizeof f->mask);
+            memcpy(p->face.texel,f->texel,sizeof f->texel);
+            p->seen=R.frame;
+            ++R.count;
+            return;
+        }
+    }
+    if (!r || R.count==RAY_LIMIT || (r->repeats && r->seen==R.frame)) return;
+    *r=(Record){.face=*f,.seen=R.frame,.repeats=1,.large=span>40*40};
+    memcpy(r->center,center,sizeof center);
+    ++R.count;
+}
+
+// Depth-first layout. A miss can jump to the end of any subtree in
+// one step. Positive hi.w is the first triangle plus one, negative
+// lo.w gives the number in a leaf. No recursion on the GPU.
+static unsigned split(RayTree *dst, unsigned first, unsigned end, unsigned depth) {
+    unsigned id=R.used++;
+    RayNode *node=dst->node+id;
+    for (int j=0;j<3;++j) { node->lo[j]=1e8f; node->hi[j]=-1e8f; }
+    if (end-first<=3) {
+        for (unsigned i=first;i<end;++i) {
+            const RayFace *f=&R.active[i]->face;
+            dst->face[i]=*f;
+            for (int j=0;j<3;++j) {
+                float a=f->a[j], b=a+f->ab[j], c=a+f->ac[j];
+                node->lo[j]=fminf(node->lo[j],fminf(a,fminf(b,c))-0.015f);
+                node->hi[j]=fmaxf(node->hi[j],fmaxf(a,fmaxf(b,c))+0.015f);
+            }
+        }
+        node->lo[3]=-(float)(end-first);
+        node->hi[3]=(float)(first+1);
+        return id;
+    }
+    float lo[3]={1e8f,1e8f,1e8f}, hi[3]={-1e8f,-1e8f,-1e8f};
+    for (unsigned i=first;i<end;++i)
+        for (int j=0;j<3;++j) {
+            float x=R.active[i]->center[j];
+            if (x<lo[j]) lo[j]=x;
+            if (x>hi[j]) hi[j]=x;
+        }
+    int axis=0;
+    for (int j=1;j<3;++j) if (hi[j]-lo[j]>hi[axis]-lo[axis]) axis=j;
+    unsigned mid=first;
+    float pivot=0.5f*(lo[axis]+hi[axis]);
+    for (unsigned i=first;i<end;++i) {
+        Record *r=R.active[i];
+        if (r->center[axis]<pivot) { R.active[i]=R.active[mid]; R.active[mid++]=r; }
+    }
+    if (mid==first || mid==end || depth>=22) mid=(first+end)/2;
+    unsigned left=split(dst,first,mid,depth+1);
+    unsigned right=split(dst,mid,end,depth+1);
+    for (int j=0;j<3;++j) {
+        node->lo[j]=fminf(dst->node[left].lo[j],dst->node[right].lo[j]);
+        node->hi[j]=fmaxf(dst->node[left].hi[j],dst->node[right].hi[j]);
+    }
+    node->lo[3]=(float)R.used;
+    node->hi[3]=0;
+    return id;
+}
+
+size_t ray_scene_build(RayTree *dst, unsigned *nodes, unsigned *retained) {
+    R.used=0;
+    unsigned count=0;
+    for (unsigned i=0; i<SETS; ++i)
+        for (unsigned j=0; j<WAYS; ++j) {
+            Record *p=&R.cache[i][j];
+            if (p->repeats && p->seen==R.frame) R.active[count++]=p;
+        }
+    for (unsigned i=0; i<SETS && count<RAY_LIMIT; ++i)
+        for (unsigned j=0; j<WAYS && count<RAY_LIMIT; ++j) {
+            Record *p=&R.cache[i][j];
+            if (!p->large || p->repeats<4 || p->seen==R.frame || R.frame-p->seen>360) continue;
+            float d2=0;
+            for (int k=0;k<3;++k) {
+                float d=R.eye[k]-p->center[k]; d2+=d*d;
+            }
+            if (d2<1400*1400) R.active[count++]=p;
+        }
+    if (count) split(dst,0,count,0);
+    *nodes=R.used;
+    *retained=count-R.count;
+    return count ? offsetof(RayTree,face)+count*sizeof(RayFace) : 0;
+}

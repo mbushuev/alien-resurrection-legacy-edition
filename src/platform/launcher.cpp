@@ -1143,6 +1143,17 @@ void draw_settings(ImDrawList *dl) {
                "Deeper shadows, a focused beam, soft glow around lights and textured highlights. "
                "Material detail uses the decoded texture cache. Turn off to restore the softer lighting."))
         mark(&c->contrast_lighting);
+    ImGui::BeginDisabled(!c->contrast_lighting);
+    if (toggle("Reflections", &c->reflections,
+               "Reflect light sources and surrounding surfaces on suitable materials. Diffuse lighting stays on."))
+        mark(&c->reflections);
+    if (toggle("Color grading and contrast", &c->color_grading,
+               "Apply the OLED tone curve, shadow tint, grain and vignette without changing room lighting."))
+        mark(&c->color_grading);
+    if (toggle("Ray tracing and global illumination", &c->ray_tracing,
+               "Trace the room geometry for indirect light and, when enabled, environment reflections. Disable to reduce GPU load."))
+        mark(&c->ray_tracing);
+    ImGui::EndDisabled();
     if (toggle("Blue lens flares", &c->lens_flares,
                "Horizontal blue streaks from bright lights. Independent of high-contrast lighting."))
         mark(&c->lens_flares);

@@ -1,0 +1,22 @@
+#pragma once
+#include <stddef.h>
+#include <stdint.h>
+
+// GPU layout shared with room_ray.glsl. No pointers to live texture tiles.
+enum { RAY_LIMIT = 4096, RAY_NODES = RAY_LIMIT*2 };
+typedef struct {
+    float a[4], ab[4], ac[4];  // world vertices, packed modulation in w
+    float uv[3][2];
+    uint32_t mask[2];
+    uint32_t texel[64];         // filtered RGBA8 copy of the source tile
+} RayFace;
+typedef struct { float lo[4], hi[4]; } RayNode;
+typedef struct {
+    RayNode node[RAY_NODES];
+    RayFace face[RAY_LIMIT];
+} RayTree;
+
+void ray_scene_reset(void);
+void ray_scene_begin(uint32_t epoch, uint64_t frame, const float eye[3]);
+void ray_scene_add(const RayFace *face);
+size_t ray_scene_build(RayTree *dst, unsigned *nodes, unsigned *retained);

@@ -7,16 +7,17 @@ void main() {
     vec4 center = textureLod(rays, v_uv, 0.0);
     o_col = vec4(0);
     if (center.w <= 0.0) return;
-    // A single binomial resolve. A valid ray miss is black, a different
-    // depth or a masked marking contributes neither colour nor weight.
+    // Filter only the additional light. The original texture, material
+    // detail, viewmodel and HUD remain full resolution. A depth edge or
+    // masked marking contributes neither colour nor weight.
     vec2 px = 1.0 / vec2(textureSize(rays, 0));
-    vec3 sum = center.rgb * 4.0;
-    float total = 4.0;
-    for (int y = -1; y <= 1; ++y)
-        for (int x = -1; x <= 1; ++x) {
+    vec3 sum = center.rgb;
+    float total = 1.0;
+    for (int y = -2; y <= 2; ++y)
+        for (int x = -2; x <= 2; ++x) {
             if (x == 0 && y == 0) continue;
             vec4 r = textureLod(rays, v_uv + vec2(x,y)*px, 0.0);
-            float w = (x*y == 0 ? 2.0 : 1.0) *
+            float w = exp2(-0.49*float(x*x+y*y)) *
                       (1.0 - smoothstep(0.025,0.075,abs(r.w - center.w) / center.w));
             sum += w * r.rgb;
             total += w;

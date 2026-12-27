@@ -85,12 +85,27 @@ renderer. Alpha-blended particles, HUD sprites and the weapon do not
 cast world shadows. The USA renderer reads native visibility masks for
 point and line lights and can shadow up to four local sources.
 
-**High-contrast lighting** adds contact shading, diffuse fill, soft
-reflections from visible lights and a wider falloff for native lights.
-The flashlight beam scatters along the line of sight. Shadow edges soften
-with distance from the caster. Reflections follow the camera and can fade
-when an object leaves the screen. Panels painted into textures still lack
-a physical light position.
+**High-contrast lighting** adds contact shading, diffuse fill and a wider
+falloff for native lights. The flashlight beam scatters along the line of
+sight. The renderer locates painted fixtures on their original triangles
+and remembers nearby stationary shadow casters when they leave the view.
+
+The launcher and F2 expose three switches under high-contrast lighting.
+They default to on in Modern. To save GPU time, try turning off ray
+tracing first. The settings file keeps them under `[legacy]`.
+
+- **Reflections** (`reflections`) controls the reflected images of light
+  sources and the room. Direct diffuse light, small material highlights,
+  indirect light and shadows have separate controls or remain active.
+- **Color grading and contrast** (`color_grading`) controls the final
+  tone curve, shadow tint, grain and vignette. Switching it off preserves
+  the new lighting model and leaves the HUD alone.
+- **Ray tracing and global illumination** (`ray_tracing`) traces textured
+  triangles on the GPU for glossy reflections and diffuse light transfer.
+  It uses a local cache of game geometry and requires PGXP and decoded
+  textures. This hybrid renderer works without a dedicated RT API.
+  Unseen areas, transparent surfaces and fine details can be missing.
+  With tracing off, light fixtures still reflect and cast shadows.
 
 **Blue lens flares** adds horizontal blue streaks near bright lights.
 Toggle them in the launcher or F2 under Settings. They default to on
@@ -108,6 +123,9 @@ them off from a configuration file, set `lens_flares = false` under
 - `--no-modern-lighting` restores original lighting.
 - `--no-lens-flares` hides blue streaks. `--lens-flares` enables them.
 - `--no-contrast-lighting` keeps modern shadows with the softer light preset.
+- `--[no-]reflections` switches fixture and environment reflections.
+- `--[no-]color-grading` switches the final colour treatment.
+- `--[no-]ray-tracing` switches room rays and diffuse probes.
 - `--no-flashlight-shadows` keeps the new beam but skips its shadow pass.
 - `--force-flashlight` tests rendering at full brightness and bypasses the
   battery and switch for the beam. Leave it off during normal play.

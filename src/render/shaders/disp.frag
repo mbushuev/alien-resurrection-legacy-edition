@@ -125,7 +125,7 @@ void main() {
         // Keep the receiver's high-frequency detail through the contact
         // lighting, including edges of deck gratings and recessed seams.
         float relief = mix(0.13, 1.0, smoothstep(0.015, 0.26, peak));
-        vec3 indirect = lens.rgb - 64.0/255.0;
+        vec3 indirect = lens.rgb;
         vec3 light = halo * (1.65 * LAB_BLOOM * u.glow);
         // The coverage belongs to the displayed PSX page, including any
         // active-area crop. Mask the composite after filtering.
@@ -148,7 +148,7 @@ void main() {
         float room = max(0.0, 1.0 - max(o_col.r, max(o_col.g, o_col.b)));
         float energy = max(reflection.r, max(reflection.g, reflection.b));
         o_col.rgb += visible * reflection * (0.90 * room / (room + max(0.35,energy)));
-        if (u.glow > 0.0) o_col.rgb = grade_scene(o_col.rgb, v_uv);
+        if ((u.fx & 8u) != 0u) o_col.rgb = grade_scene(o_col.rgb, v_uv);
         // Lens flare is additive in display space, after colour grading.
         o_col.rgb += visible * (1.0 - clamp(o_col.rgb,0.0,1.0)) * streak * mask;
     }

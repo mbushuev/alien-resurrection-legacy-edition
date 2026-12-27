@@ -708,6 +708,11 @@ void main() {
         ivec2 p = ivec2(gl_FragCoord.xy / max(u.scale, 1.0)) & 3;
         float d = float(psx[p.x + p.y * 4]);
         rgb = floor(clamp(rgb * 255.0 + d, 0.0, 255.0) / 8.0) / 31.0;
+    } else if (contrast && !raw && !semi && !marking && (u.flags & F_ENABLE_FOG) != 0u) {
+        // Preserve sub-code gradients before the 8-bit scene target.
+        // Fixed in raster space, bounded to half a code, no time input.
+        float noise = fract(52.982 * fract(dot(gl_FragCoord.xy, vec2(0.06711056,0.00583715))));
+        rgb += (noise-0.5)/255.0;
     }
 
     o_col = vec4(clamp(rgb, 0.0, 1.0), mask);

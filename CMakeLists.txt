@@ -135,6 +135,7 @@ set(RUNTIME_SRC
   src/hw/sio.c
   src/hw/mdec.c
   src/render/gpu_hw.c
+  src/render/ray_scene.c
   src/render/gpu_device.c
   src/render/hd_text.c
   src/render/stage6_gpu.c

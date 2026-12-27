@@ -888,6 +888,9 @@ static void apply_legacy_features(const Settings *c, bool live) {
     g_modern_hud = want_hud;
     g_crosshair = c->crosshair;
     g_modern_lighting = want_lighting;
+    g_disable_reflections = !c->reflections;
+    g_color_grading = want_lighting && c->color_grading;
+    g_ray_tracing = want_lighting && c->ray_tracing;
     g_lens_flares = want_lighting && c->lens_flares;
     g_contrast_lighting = want_lighting && c->contrast_lighting;
     if (!want_hd_text && !want_hud)
@@ -931,6 +934,7 @@ static void apply_live(void) {
     if (c->hd_text != a->hd_text || strcmp(c->loc_lang, a->loc_lang) != 0 ||
         c->prompt_style != a->prompt_style || c->modern_controls != a->modern_controls ||
         c->modern_hud != a->modern_hud || c->crosshair != a->crosshair || c->pgxp != a->pgxp || c->modern_lighting != a->modern_lighting ||
+        c->reflections != a->reflections || c->color_grading != a->color_grading || c->ray_tracing != a->ray_tracing ||
         c->contrast_lighting != a->contrast_lighting || c->lens_flares != a->lens_flares) {
         apply_legacy_features(c, true);
         LOGI("overlay", "Reborn features: hd_text=%d lang=%s prompts=%d controls=%d hud=%d lighting=%d contrast=%d flares=%d",
@@ -1793,9 +1797,10 @@ static void parse_args(int argc, char **argv) {
                    "  --prompt-style pc|ps|xbox|switch  action icons\n"
                    "  --modern-controls, --modern-hud, --modern-lighting (requires PGXP)\n"
                    "  --lens-flares, --no-lens-flares (with modern lighting)\n"
+                   "  --[no-]reflections, --[no-]color-grading, --[no-]ray-tracing\n"
                    "  --contrast-lighting, --no-contrast-lighting (with modern lighting)\n"
                    "  --no-modern-controls, --classic-hud, --no-hd-text, --no-modern-lighting\n"
-                   "  --no-room-relight, --no-room-masks, --no-room-shadows, --no-light-bounce, --no-light-specular, --no-reflections  lighting diagnostics\n"
+                   "  --no-room-relight, --no-room-masks, --no-room-shadows, --no-light-bounce, --no-light-specular  lighting diagnostics\n"
                    "  --trace-lighting, --force-flashlight, --no-flashlight-shadows  diagnostics\n"
                    "  --pgxp-cpu --pgxp-cull --pgxp-cache --pgxp-depth --no-pgxp-depth --pgxp-tolerance 0..16\n"
                    "  --msaa off|2|4|8 --downsample off|box|lanczos --true-color --dither\n"
@@ -2132,8 +2137,18 @@ static void parse_args(int argc, char **argv) {
             g_disable_room_relight = true;
         } else if (!strcmp(a, "--no-light-specular")) {
             g_disable_light_specular = true;
+        } else if (!strcmp(a, "--reflections")) {
+            g_cfg.reflections = true;
         } else if (!strcmp(a, "--no-reflections")) {
-            g_disable_reflections = true;
+            g_cfg.reflections = false;
+        } else if (!strcmp(a, "--color-grading")) {
+            g_cfg.color_grading = true;
+        } else if (!strcmp(a, "--no-color-grading")) {
+            g_cfg.color_grading = false;
+        } else if (!strcmp(a, "--ray-tracing")) {
+            g_cfg.ray_tracing = true;
+        } else if (!strcmp(a, "--no-ray-tracing")) {
+            g_cfg.ray_tracing = false;
         } else if (!strcmp(a, "--no-flashlight-shadows")) {
             g_disable_lamp_shadows = true;
         } else if (!strcmp(a, "--force-flashlight")) {
