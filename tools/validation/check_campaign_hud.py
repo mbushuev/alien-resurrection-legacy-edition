@@ -4,13 +4,48 @@ import csv
 from concurrent.futures import ThreadPoolExecutor
 from itertools import groupby
 from pathlib import Path
+import re
+import struct
 import subprocess
+import sys
 
 from PIL import Image
 
 LEVELS = [1, 2, 3, 5, 6, 7, 8, 9, 11, 12]
-SECTIONS = [6, 6, 6, 11, 11, 10, 7, 12, 10, 7]
 MOVIES = {0: 58157, 1: 59557, 2: 60685, 3: 94285, 20: 108101, 30: 109853, 40: 111357}
+
+
+def section_catalog(cue):
+    """Distinguish playable MAP sections from empty archive sentinels."""
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from extract_iso import Disc, parse_dir
+    first = re.search(r'^\s*FILE\s+"([^"]+)"\s+BINARY', cue.read_text(encoding="utf-8-sig"), re.I | re.M)
+    if not first:
+        raise ValueError("Expected the USA MODE2/2352 CUE with a quoted first BIN")
+    disc = Disc(cue.parent / first[1])
+    try:
+        pvd = disc.data(16)
+        files = []
+        parse_dir(disc, struct.unpack_from("<I", pvd, 158)[0],
+                  struct.unpack_from("<I", pvd, 166)[0], "", files)
+        pack = next(lba for path, lba, _ in files if path.split(";")[0].strip("/") == "PACK.BIN")
+        data = disc.data(pack) + disc.data(pack+1)
+        for i in range(struct.unpack_from("<I", data)[0]):
+            name, size, offset = struct.unpack_from("<12sII", data, 4+i*20)
+            match = re.match(rb"L(\d\d)S(\d\d)\.WAD", name)
+            if not match:
+                continue
+            level, section = int(match[1]), int(match[2])
+            if level not in LEVELS or not section:
+                continue
+            header = disc.data(pack + offset//2048)
+            count = struct.unpack_from("<I", header, 16)[0]
+            tags = [header[32+j*8:36+j*8][::-1].strip(b"\0 ") for j in range(count)]
+            if b"MAP" not in tags and (size != 2048 or count):
+                raise ValueError((name, size, tags))
+            yield f"section{level}.{section}", size, bool(tags)
+    finally:
+        disc.f.close()
 
 
 def intervals(rows, flag):
@@ -41,6 +76,14 @@ def fixture(case):
     if case.startswith("section"):
         level, section = map(int, case[7:].split("."))
         end = 3100
+    elif case == "fade8":
+        level, section, end = 8, 4, 3500
+        shots = [1825, 1826, 1950, 2593, 2594]
+    elif case == "return9":
+        level, section, end = 9, 9, 4200
+        # The first prompt sends us to 9.1, which has a second save prompt.
+        opts += ["--press", "3200:cross:6"]
+        shots = [1680, 1880, 2180, 3100, 3240, 3900]
     elif case == "explosion":
         level, section = 2, 4
         # Point the section entry event at the disc's existing full-screen movie command.
@@ -48,6 +91,15 @@ def fixture(case):
         shots = [1800, 2300, 5500]
         movies = [30]
         end = 5600
+    elif case == "explosion-return":
+        # Separate, synthetic resumption test. Select 30.STR in the same full-screen
+        # slot as 40.STR and use its real end-frame limit for this process only.
+        level, section = 11, 1
+        opts += ["--poke", "3650:96b94:1e:1", "--poke", "3650:96ba2:11e:2",
+                 "--poke", "3800:a4610:0:2", "--poke", "3800:a4630:3:4",
+                 "--poke", "3800:a45d6:1000:2", "--press", "5300:cross:6"]
+        end, movies, destination = 6000, [30], 12
+        shots = [3799, 4100, 4400, 5290, 5800]
     elif case == "inset":
         level, section = 2, 1
         opts += ["--poke", "3800:a87b4:4:2", "--poke", "3800:a47a8:1:1"]
@@ -85,8 +137,11 @@ def fixture(case):
     return opts, end, movies, destination
 
 
-def check(folder, case, end, movies, destination):
+def check(folder, case, end, movies, destination, driver="vulkan"):
     log = (folder/"run.log").read_text(encoding="utf-8", errors="replace")
+    assert f"GPU device: {driver}, hardware renderer" in log, (case, "unexpected renderer")
+    assert "SLUS-00633" in log, (case, "unsupported disc")
+
     def rows(tag):
         return [tuple(map(int, line.split("] ", 1)[1].split())) for line in log.splitlines()
                 if line.startswith("[I "+tag)]
@@ -112,6 +167,14 @@ def check(folder, case, end, movies, destination):
             status = "no-play-window"
         elif any(b-a < 5 for a, b in live):
             status = "review"
+    elif case == "fade8":
+        assert live == [(1544, 1825), (2594, end)], live
+        for tick in (1825, 1826, 1950, 2593, 2594):
+            count = pixels(folder/f"{tick}.png")
+            assert (count < 20 if 1825 < tick < 2594 else count > 45), (case, tick, count)
+    elif case == "return9":
+        assert len(live) == 2 and live[0] == (1597, 1702), live
+        assert live[1][0] > 3200 and live[1][1] == end and hud[-1][2:4] == (9, 1), live
     elif case == "intro":
         assert len(live) == 1 and live[0][0] >= 10800 and live[0][1] == end and rgb, live
     elif case == "explosion":
@@ -121,14 +184,16 @@ def check(folder, case, end, movies, destination):
         assert live and live[0][0] >= 1500 and live[0][1] == 3800, live
         if case == "inset":
             assert len(live) == 2 and live[-1] == (4557, end), live
-            for path in folder.glob("*.png"):
+            captures = list(folder.glob("*.png"))
+            assert {int(path.stem) for path in captures} == {3799, 3801, 3820, 3970, 4170, 4550, 4551, 4552, 4556, 4557, 4561}
+            for path in captures:
                 count = pixels(path)
                 assert (count < 20 if 3800 < int(path.stem) < 4557 else count > 45), (path, count)
         elif destination:
             assert len(live) == 2 and live[-1][1] == end and live[-1][0] >= 4800, live
             assert hud[-1][2:4] == (destination, 1), hud[-1]
             if movies:
-                assert len(rgb) == 1 and rgb[0][1] - rgb[0][0] > 1200
+                assert len(rgb) == 1 and rgb[0][1] - rgb[0][0] > (600 if case == "explosion-return" else 1200)
         else:
             assert len(live) == 1 and hud[-1][2] >= 30, (live, hud[-1])
             if movies:
@@ -152,9 +217,10 @@ def main():
     cmd = [args.exe.resolve(strict=True), "--disc", args.cue.resolve(strict=True), "--headless",
            "--save-dir", ".", "--profile", "modern", "--loc", "ru", "--renderer", "hw",
            "--gpu-driver", args.driver, "--scale", "2", "--trace-controls", "--trace-cd"]
-    cases = ["intro", "inset", "explosion", "title"] + [f"exit{n}" for n in LEVELS]
+    cases = ["intro", "inset", "explosion", "explosion-return", "title", "fade8", "return9"] + [f"exit{n}" for n in LEVELS]
     if args.sections:
-        cases = [f"section{n}.{s}" for n, count in zip(LEVELS, SECTIONS) for s in range(1, count+1)]
+        cases = [case for case, _, playable in section_catalog(args.cue) if playable]
+        assert len(cases) == 75
     if args.cases:
         assert set(args.cases) <= set(cases)
         cases = args.cases
@@ -167,7 +233,7 @@ def main():
             with (folder/"run.log").open("xb") as log:
                 subprocess.run(cmd + opts + ["--frames", str(end)], stdout=log, stderr=subprocess.STDOUT,
                                cwd=folder, timeout=300, check=True)
-            result = check(folder, case, end, movies, destination)
+            result = check(folder, case, end, movies, destination, args.driver)
         except (AssertionError, subprocess.SubprocessError) as exc:
             print(case, repr(exc)[:280], flush=True)
             result = [case, "failed", end, "", "", "", ""]
@@ -180,7 +246,7 @@ def main():
         writer.writerow(["case", "status", "ticks", "movies", "rgb24", "hud", "last_section"])
         writer.writerows(results)
     print(len(results), "cases", [row[:2] for row in results if row[1] != "pass"])
-    assert not any(row[1] == "failed" for row in results)
+    assert all(row[1] in ("pass", "playback-only") for row in results)
 
 
 if __name__ == "__main__":

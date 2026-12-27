@@ -26,6 +26,8 @@ This independent, open-source fan port builds on [Diego de Dios’ AlienReRecomp
 
 Choose **Play mode** in the launcher to switch. Existing profiles keep their settings. **Custom** means your selection differs from the presets. Choosing a preset replaces those options and keeps the disc, language, bindings and saves. Both presets turn off experimental **Extras** and the optional **Legacy balance** changes.
 
+For Russian menus, select **Settings → Text language → Русский (RU)** in the launcher or F2. Both menus switch immediately. The language is saved even in Vanilla and works without the HD pack.
+
 The [HD text, translated screens, HUD and wheels](docs/LEGACY_FEATURES.md) need a separate presentation pack. Without it, the original text and HUD remain. [Modern lighting](docs/GRAPHICS.md) requires hardware rendering and PGXP. Some changes take effect after restart.
 
 This preview has known [combat and timing differences](docs/STAGE3.md). The [60 FPS target and optional balance changes](docs/LEGACY.md) are separate settings. Full campaign and PAL parity are still under review. See the [roadmap](docs/PROJECT.md) and [validation plan](docs/VANILLA.md).

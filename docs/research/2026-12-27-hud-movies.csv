@@ -1,0 +1,20 @@
+driver,case,status,tested_ticks,movies,rgb24,hud,last_section
+vulkan,intro,pass,11550,0 1 2,145-8502,10887-11550,1.4
+vulkan,inset,pass,4800,20,,1934-3800 4557-4800,2.1
+vulkan,explosion,playback-only,5600,30,1575-2208,,2.4
+vulkan,title,pass,5100,,,1934-3800,30.0
+vulkan,exit1,pass,6400,,,2572-3800 4814-6400,2.1
+vulkan,exit2,pass,6400,,,1934-3800 4814-6400,3.1
+vulkan,exit3,pass,6400,,,1934-3800 4814-6400,5.1
+vulkan,exit5,pass,6400,,,1934-3800 4814-6400,6.1
+vulkan,exit6,pass,6400,,,1934-3800 4814-6400,7.1
+vulkan,exit7,pass,6400,,,1934-3800 4814-6400,8.1
+vulkan,exit8,pass,6400,,,1934-3800 4814-6400,9.1
+vulkan,exit9,pass,6400,,,1934-3800 5650-6400,11.1
+vulkan,exit11,pass,7200,40,3872-5195,2741-3800 6114-7200,12.1
+vulkan,exit12,pass,17450,3,3871-9446,1934-3800,30.0
+vulkan,explosion-return,pass,6000,30,3872-4505,2741-3800 5314-6000,12.1
+direct3d12,explosion-return,pass,6000,30,3872-4505,2741-3800 5314-6000,12.1
+direct3d12,inset,pass,4800,20,,1934-3800 4557-4800,2.1
+vulkan,fade8,pass,3500,,,1544-1825 2594-3500,8.4
+vulkan,return9,pass,4200,,,1597-1702 3214-4200,9.1
