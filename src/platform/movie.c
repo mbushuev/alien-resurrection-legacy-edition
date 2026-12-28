@@ -259,6 +259,10 @@ static bool open_clip(SDL_GPUDevice *dev, SDL_AudioStream *audio, const char *pa
         SDL_snprintf(tool,sizeof tool,"%stools/ffmpeg.exe",SDL_GetBasePath());
 #else
         SDL_snprintf(tool,sizeof tool,"%stools/ffmpeg",SDL_GetBasePath());
+#ifdef __linux__
+        if (!SDL_GetPathInfo(tool,NULL))
+            SDL_strlcpy(tool,"/usr/bin/ffmpeg",sizeof tool);
+#endif
 #endif
         exe = tool;
     }

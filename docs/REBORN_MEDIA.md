@@ -34,7 +34,7 @@ With Widescreen enabled, the active 320×160 area of STR 1, 2, 3, 30 and 40 is f
 
 For optional local replacements put a video in `movies/<id>.mp4` or `movies/<id>.mkv` next to the executable. MP4 is tried first. Use even dimensions up to 3840×2160, e.g. 2560×1280 for 2:1. Higher resolutions need more CPU and memory. Try 2560×1280 if playback cannot keep up. Use square pixels, start audio and picture together and match the original duration. The decoder produces 60 frames per second with 48 kHz stereo. If the soundtrack is missing or ends before the picture, the remaining frames play silently. A full audio queue can drop a short sound packet while the image continues. The first frame has a three-second startup allowance. The player fits the entire file without stretching.
 
-Provide a trusted local FFmpeg executable in `tools/ffmpeg.exe` (`tools/ffmpeg` on Unix) or set `REBORN_FFMPEG` to its absolute path. No downloads occur at runtime. The game continues playing its own STR under the replacement. Its scene timing and skip handling remain in charge. The disc takes over on missing media, video decoder failure, mid-clip state load, fast-forward or early end of the video. Space, Enter, left click and Esc request a skip with modern controls. The intro uses the boot loader's own exit flag. Other scenes depend on the game allowing a skip.
+Provide a trusted local FFmpeg executable in `tools/ffmpeg.exe` (`tools/ffmpeg` on Unix) or set `REBORN_FFMPEG` to its absolute path. Linux also checks `/usr/bin/ffmpeg` when neither path was supplied. No downloads occur at runtime. The game continues playing its own STR under the replacement. Its scene timing and skip handling remain in charge. The disc takes over on missing media, video decoder failure, mid-clip state load, fast-forward or early end of the video. Space, Enter, left click and Esc request a skip with modern controls. The intro uses the boot loader's own exit flag. Other scenes depend on the game allowing a skip.
 
 To export only the seven original streams from your own MODE2/2352 track into a **new** directory, run
 
@@ -66,6 +66,33 @@ in RGB24, so external playback of that clip ends just after the sound.
 
 Use the output's movies directory next to the executable as described above.
 Preserve existing replacements separately, including MP4 files which take
-precedence. On Steam Deck with system FFmpeg available, the Steam launch
-options can be set to `REBORN_FFMPEG=/usr/bin/ffmpeg %command%`.
+precedence. On Steam Deck the system FFmpeg works for direct Desktop Mode launches.
 This is an optional local workflow. Keep the results out of distributions.
+
+## Offline neural 4x and 60 fps
+
+Use the seven original US STR extracts, an empty output path, a CUDA-enabled
+PyTorch environment with NumPy and Spandrel, a trusted RealESRGAN x4plus
+checkpoint and compatible local Practical-RIFE code and 4.25 Lite weights.
+The RIFE directory must contain IFNet_HDv3.py and flownet.pkl. The code
+directory supplies model/warplayer.py. Only use trusted local Python sources.
+
+```sh
+python tools/neural_fmv.py raw_str my-neural-movies --ffmpeg /path/to/ffmpeg \
+  --sr /models/RealESRGAN_x4plus.pth --practical-rife /models/Practical-RIFE \
+  --rife /models/rife425_lite/train_log
+```
+
+For a quick comparison use a separate output with `--ids 2 --preview 2240 2480`.
+Use `--batch 1` for smaller GPUs. Processing runs once on the PC. Copy the
+resulting movies folder beside the game. Allow about 1.1 GB for the finished
+clips. Neither CUDA nor the models are needed for playback. The installer
+does not distribute these personal movies or the source files.
+
+RealESRGAN reconstructs high frequencies with a low-frequency colour correction.
+RIFE estimates bidirectional flow at 2x and applies it to the 4x frames.
+Each 60 Hz output time is derived from the disc field clock. High-change cuts
+and nearly identical frames are held. Motion estimation may warp occlusions
+or very quick flashes, and fine textures can gain invented detail. Keep
+the original disc. Each output is decoded again to check dimensions,
+timestamps and source PCM. See checks.json for per-clip results.
