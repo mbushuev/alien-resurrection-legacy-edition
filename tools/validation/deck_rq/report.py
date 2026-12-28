@@ -8,7 +8,7 @@ import sys
 
 
 def measure(path):
-    data = path.read_text(errors="replace")
+    data = path.read_text(encoding="utf-8", errors="replace")
     finish = re.search(r"reached frame limit (\d+)", data)
     if not finish:
         raise ValueError(f"{path} did not finish")
@@ -37,6 +37,6 @@ def measure(path):
 
 
 if __name__ == "__main__":
-    print("run          window      N    FPS  p95_ms  max_ms  >16⅔   >20  cpu_ms    draws")
+    print("run          window      N    FPS  p95_ms  max_ms  >16.67   >20  cpu_ms    draws")
     for filename in sys.argv[1:]:
         measure(Path(filename))
