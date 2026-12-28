@@ -274,7 +274,41 @@ vec3 local_bounce(vec4 sc, vec3 normal, vec3 ray, vec3 axis) {
 // The camera-space pass packs 22 exact visibility bits per fp32 channel.
 // Gather only when this receiver actually needs a light, and reject
 // neighbouring depth layers before filtering its emitter visibility.
-float traced_visibility(vec2 uv, float depth, uint id) {
+// Interpolate only between points sharing both a normal and a plane.
+// The unperturbed face owns the shadow, not the texture bump normal.
+vec2 traced_soft(vec2 uv, vec3 pos, vec3 normal, vec2 dz, out uint rejectMask) {
+    rejectMask=0u;
+    vec4 r=textureLod(shadow_map,uv,0.0);
+    if (r.z==0.0)
+        return mix(r.xy,vec2(1),smoothstep(0.025,0.10,abs(r.w-pos.z)/max(1.0,pos.z)));
+    ivec2 size=textureSize(shadow_map,0);
+    vec2 st=uv*vec2(size)-0.5;
+    ivec2 base=ivec2(floor(st));
+    vec2 f=fract(st);
+    vec2 sum=vec2(0);
+    float total=0.0;
+    for(int k=0;k<4;k++) {
+        ivec2 tap=ivec2(k&1,k>>1);
+        vec4 v=texelFetch(shadow_map,clamp(base+tap,ivec2(0),size-1),0);
+        vec2 d=mix(1.0-f,f,vec2(tap));
+        float err=abs(v.w*(1.0-dot(dz,vec2(tap)-f))-pos.z)/max(pos.z,1.0);
+        float w=d.x*d.y*(1.0-smoothstep(0.005,0.035,err));
+        if(v.z>0.0) {
+            uint code=uint(v.z)-1u;
+            vec3 n=vec3(code&7u,(code>>3u)&7u,code>>6u)-3.0;
+            float same=smoothstep(0.73,0.95,dot(normal,normalize(n)));
+            // Reuse this test for every point and line source. The
+            // packed light mask and soft shadow use the same grid.
+            if(same<0.5) rejectMask|=1u<<k;
+            w*=same;
+        }
+        total+=w;
+        sum+=w*v.xy;
+    }
+    return total>0.001 ? sum/total : vec2(1);
+}
+
+float traced_visibility(vec2 uv, float depth, vec2 dz, uint rejectMask, uint id) {
     vec2 grid=vec2(textureSize(room_map,0));
     vec2 st=uv*grid-0.5;
     ivec2 base=ivec2(floor(st));
@@ -284,7 +318,8 @@ float traced_visibility(vec2 uv, float depth, uint id) {
         ivec2 tap=ivec2(k&1,k>>1);
         vec4 v=texelFetch(room_map,clamp(base+tap,ivec2(0),ivec2(grid)-1),0);
         vec2 d=mix(1.0-f,f,vec2(tap));
-        float w=d.x*d.y*(1.0-smoothstep(0.012,0.07,abs(v.w-depth)/max(depth,1.0)));
+        float err=abs(v.w*(1.0-dot(dz,vec2(tap)-f))-depth)/max(depth,1.0);
+        float w=((rejectMask>>k)&1u)!=0u ? 0.0 : d.x*d.y*(1.0-smoothstep(0.004,0.026,err));
         blocked+=w*float((uint(v[id/22u])>>(id%22u))&1u);
         sum+=w;
     }
@@ -536,10 +571,11 @@ void main() {
         vec2 screen=gl_FragCoord.xy/max(u.scale,1.0);
         screen=vec2(mod(screen.x,384.0),screen.y)/vec2(384,240);
         vec2 soft=vec2(1);
+        uint rejectMask=0u;
+        // One visibility texel spans scale / 1.5 raster samples.
+        vec2 dz=vec2(dpdx.z,dpdy.z)*(u.scale/(1.5*max(1.0,pos.z)));
         if (traced) {
-            vec4 r=textureLod(shadow_map,screen,0.0);
-            float match=1.0-smoothstep(0.025,0.10,abs(r.w-pos.z)/max(1.0,pos.z));
-            soft=mix(soft,r.xy,match);
+            soft=traced_soft(screen,pos,Ng,dz,rejectMask);
             lit_diff*=soft.y;
         }
         uint cell_lights = 0u;
@@ -633,7 +669,7 @@ void main() {
                     atten *= smoothstep(0.008, 0.18, support);
                 }
                 if (!weapon && (traced || L.shadow_slot != 0u)) {
-                    float vis = traced ? traced_visibility(screen,pos.z,i) : room_visibility(-to_light, Ng, L.radius, L.shadow_slot);
+                    float vis = traced ? traced_visibility(screen,pos.z,dz,rejectMask,i) : room_visibility(-to_light, Ng, L.radius, L.shadow_slot);
                     // The guest already mixed the diffuse light into the
                     // vertices. Remove only a bounded estimate in the
                     // source's colour channels. Never darken the torch.

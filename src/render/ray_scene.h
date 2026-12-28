@@ -21,6 +21,7 @@ typedef struct {
 void ray_scene_reset(void);
 void ray_scene_begin(uint32_t epoch, uint64_t frame, const float eye[3]);
 void ray_scene_add(const RayFace *face);
+void ray_scene_door(const RayFace *faces,unsigned count);
 size_t ray_scene_build(RayTree *dst, unsigned *nodes, unsigned *retained);
 
 // A separate immutable index for all rooms in one loaded MAP.

@@ -52,8 +52,12 @@ float visibility(int id, vec3 xyz, vec3 N, float size) {
     vec2 tc = clamp(st,vec2(0),vec2(u.tile_size-1.001));
     vec4 depth = textureGather(panel_depth,(origin+floor(tc)+1.0)/atlas);
     vec2 f = fract(tc);
-    float blocker = mix(mix(depth.w,depth.z,f.x),mix(depth.x,depth.y,f.x),f.y);
-    float radius = 0.76 + clamp((blocker-q)*size*u.tile_size/(u.shadow_near*12.0*u.tan_half),0.0,2.4);
+    // Measure separation from this receiver plane before averaging.
+    // A tilted face in the same footprint must not become a blocker.
+    vec4 plane = q + dot(slope,floor(tc)-st) + vec4(slope.y,slope.x+slope.y,slope.x,0);
+    vec4 gap = max(depth-plane,vec4(0));
+    float separation = mix(mix(gap.w,gap.z,f.x),mix(gap.x,gap.y,f.x),f.y);
+    float radius = 0.76 + clamp(separation*size*u.tile_size/(u.shadow_near*12.0*u.tan_half),0.0,2.4);
     vec2 step0 = vec2(0.91,0.41)*radius;
     vec2 step1 = vec2(-step0.y, step0.x);
     vis += footprint(origin,st, step0,q,slope,atlas);
@@ -100,14 +104,15 @@ float scattering(Panel light, int id, vec3 view, float path, vec3 eye) {
     if (front < 0.001) return 0.0;
     float visible = 1.0;
     if (u.shadow_near>0 && h>u.shadow_near) {
+        // Outside a shadow tile visibility is unknown. Fade the shaft
+        // out instead of restoring full intensity through the wall.
         vec2 p = vec2(dot(delta,T),dot(delta,B))/(u.tan_half*h);
         float rim = max(abs(p.x),abs(p.y));
-        if (rim<1.0) {
-            vec2 origin = vec2(mod(float(id),u.columns),floor(float(id)/u.columns))*u.tile_size;
-            vec2 st = (p*0.5+0.5)*u.tile_size-0.5;
-            float lit = footprint(origin,st,vec2(0),u.shadow_near/h,vec2(0),vec2(textureSize(panel_depth,0)));
-            visible = mix(lit,1.0,smoothstep(0.80,1.0,rim));
-        }
+        if (rim>=1.0) return 0.0;
+        vec2 origin = vec2(mod(float(id),u.columns),floor(float(id)/u.columns))*u.tile_size;
+        vec2 st = (p*0.5+0.5)*u.tile_size-0.5;
+        float lit = footprint(origin,st,vec2(0),u.shadow_near/h,vec2(0),vec2(textureSize(panel_depth,0)));
+        visible = lit*(1.0-smoothstep(0.80,1.0,rim));
     }
     return front*visible*integral*(1.0-smoothstep(4.0,36.0,d2/a));
 }

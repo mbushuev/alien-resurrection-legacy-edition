@@ -21,6 +21,8 @@ static struct {
     Record cache[SETS][WAYS];
     Record *active[RAY_LIMIT];
     unsigned count;
+    struct { float lo[3], hi[3]; } doors[96];
+    unsigned door_count;
     uint64_t frame;
     uint32_t epoch;
     float eye[3];
@@ -33,6 +35,7 @@ void ray_scene_begin(uint32_t epoch, uint64_t frame, const float eye[3]) {
     for (int j=0; j<3; j++) d2 += (eye[j]-R.eye[j])*(eye[j]-R.eye[j]);
     if (R.epoch!=epoch || frame<R.frame || d2>1200*1200) ray_scene_reset();
     if (R.frame!=frame) R.count=0;
+    R.door_count=0;
     R.epoch=epoch;
     R.frame=frame;
     memcpy(R.eye,eye,sizeof R.eye);
@@ -41,6 +44,8 @@ void ray_scene_begin(uint32_t epoch, uint64_t frame, const float eye[3]) {
 static bool near3(const float *a, const float *b) {
     return fabsf(a[0]-b[0])<0.7f && fabsf(a[1]-b[1])<0.7f && fabsf(a[2]-b[2])<0.7f;
 }
+
+static bool in_door(const float p[3]);
 
 void ray_scene_add(const RayFace *f) {
     float center[3], span=0, d2=0;
@@ -77,6 +82,9 @@ void ray_scene_add(const RayFace *f) {
             // Keep the first stationary plane. Lighting, UV animation and
             // palette changes continue to update even on a static mesh.
             if (p->repeats<255) p->repeats++;
+            // At the retention threshold remember this was a door
+            // even if its bounds later disappear at full travel.
+            if (p->repeats==4 && p->large && in_door(center)) p->large=false;
             p->face.a[3]=f->a[3]; p->face.ab[3]=f->ab[3]; p->face.ac[3]=f->ac[3];
             memcpy(p->face.uv,f->uv,sizeof f->uv);
             memcpy(p->face.cut,f->cut,sizeof f->cut);
@@ -91,6 +99,34 @@ void ray_scene_add(const RayFace *f) {
     *r=(Record){.face=*f,.seen=R.frame,.repeats=1,.large=span>40*40};
     memcpy(r->center,center,sizeof center);
     ++R.count;
+}
+
+// Door wings are generated from live state before appending the raster
+// stream. Keep the cached wall triangles, but never retain last frame's
+// door (including the guest's differently subdivided copy).
+void ray_scene_door(const RayFace *faces,unsigned count) {
+    if (!count || R.door_count>=96) return;
+    unsigned d=R.door_count++;
+    for (int j=0;j<3;j++) {
+        float l=faces[0].a[j],h=l;
+        for (unsigned i=0;i<count;i++) {
+            float a=faces[i].a[j], b=a+faces[i].ab[j], c=a+faces[i].ac[j];
+            l=fminf(l,fminf(a,fminf(b,c)));
+            h=fmaxf(h,fmaxf(a,fmaxf(b,c)));
+        }
+        R.doors[d].lo[j]=l-1.0f;
+        R.doors[d].hi[j]=h+1.0f;
+    }
+    for (unsigned i=0;i<count;i++) ray_scene_add(faces+i);
+}
+
+static bool in_door(const float p[3]) {
+    for (unsigned i=0;i<R.door_count;i++) {
+        const float *lo=R.doors[i].lo,*hi=R.doors[i].hi;
+        if (p[0]>=lo[0] && p[0]<=hi[0] && p[1]>=lo[1] && p[1]<=hi[1] &&
+            p[2]>=lo[2] && p[2]<=hi[2]) return true;
+    }
+    return false;
 }
 
 // Depth-first layout. A miss can jump to the end of any subtree in
@@ -248,7 +284,8 @@ size_t ray_scene_build(RayTree *dst, unsigned *nodes, unsigned *retained) {
             for (int k=0;k<3;++k) {
                 float d=R.eye[k]-p->center[k]; d2+=d*d;
             }
-            if (d2<1400*1400) R.active[count++]=p;
+            if (d2<1400*1400 && !in_door(p->center) && ((unsigned)p->face.a[3]>>24)!=2)
+                R.active[count++]=p;
         }
     if (count) split(&builder,0,count,0);
     *nodes=builder.used;

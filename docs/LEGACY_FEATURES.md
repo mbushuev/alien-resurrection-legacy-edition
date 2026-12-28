@@ -91,6 +91,10 @@ particles, HUD sprites and the weapon do not cast world shadows.
 falloff for native lights. The flashlight beam scatters along the line of
 sight. The renderer locates painted fixtures on their original triangles
 and remembers nearby stationary shadow casters when they leave the view.
+On US maps, closed doors exclude disconnected light sources. During
+travel, both tracing modes use the current door panels. Shadow filtering
+follows the receiving surface across slopes and separates faces at corners.
+Original lighting baked into the level textures and vertices remains.
 
 The launcher and F2 expose four switches under high-contrast lighting.
 The first three default to on in Modern. For lower GPU load, turn off

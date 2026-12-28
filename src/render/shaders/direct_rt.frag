@@ -21,7 +21,7 @@ vec2 disk(vec2 xi) {
 #include "ray_samples.glsl"
 
 void main() {
-    o_soft=vec4(1,1,0,0);
+    o_soft=vec4(0);
     o_room=vec4(0);
     vec2 shift;
     vec4 s=receiver_tap(v_uv*vec2(384,240),u.cam.zw,shift);
@@ -57,7 +57,9 @@ void main() {
             delta+=l.axis.xyz*clamp(t,0.0,1.0);
         }
         float d2=dot(delta,delta);
-        if(d2<1.0 || d2>=l.pos.w*l.pos.w || dot(delta,N)<0.0) continue;
+        // A missing bit means visible. Test the extra glossy annulus
+        // too, or a wall beyond the diffuse radius becomes transparent.
+        if(d2<1.0 || d2>=(beam ? 1.0 : u.grid.z)*l.pos.w*l.pos.w || dot(delta,N)<0.0) continue;
         if(beam) {
             if(dot(-delta,l.axis.xyz)<l.axis.w*sqrt(d2)) continue;
             delta+=4.5*(normalize(m[0])*uv.x+normalize(m[1])*uv.y);
@@ -77,6 +79,9 @@ void main() {
     // every frame. Still trace both tests, so doors and actors can move.
     uvec2 bits=uvec2(torch<1.0 ? 1u : 0u,ao<1.0 ? 1u : 0u);
     uvec2 counts=uvec2(1);
+    // Each half stores an exact integer up to 2047. Keep three bits
+    // above each byte for the receiver normal in world space.
+    vec3 surfaceCode=round(3.0*N)+3.0;
     if (u.path.z>0.0 && u.path.x>0.0) {
         vec4 p=vec4(x,1);
         vec3 q=vec3(dot(u.old_view[0],p),dot(u.old_view[1],p),dot(u.old_view[2],p));
@@ -86,13 +91,15 @@ void main() {
             vec4 last=texelFetch(history_tex,ivec2(st*vec2(textureSize(history_tex,0))),0);
             float match=1.0-smoothstep(0.003,0.022,abs(last.w-q.z)/q.z);
             float turn=smoothstep(0.0005,0.022,length(st-v_uv));
-            uint previous=uint(last.z);
+            vec3 gap=floor(last.xyz/256.0)-surfaceCode;
+            match*=1.0-smoothstep(2.0,7.0,dot(gap,gap));
+            uint previous=uint(last.z)&255u;
             uvec2 age=uvec2(previous&15u,previous>>4u);
             vec2 keep=match*vec2(u.path.w,1.0)*mix(vec2(7.0),vec2(0.0,1.0),turn);
             counts+=min(age,uvec2(round(keep)));
             bits|=(uvec2(last.xy)<<1u)&((uvec2(1u)<<counts)-1u);
         }
     }
-    o_soft=vec4(vec2(bits),float(counts.x+counts.y*16u),z);
+    o_soft=vec4(vec3(vec2(bits),float(counts.x+counts.y*16u))+256.0*surfaceCode,z);
     o_room=vec4(vec3(mask),z);
 }

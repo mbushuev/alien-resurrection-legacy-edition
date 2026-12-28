@@ -187,6 +187,7 @@ static struct {
     SDL_GPUTexture *visibility;
     unsigned direct_count, direct_flags;
     uint64_t direct_frame;
+    uint16_t prev_travel[96];
     float direct_view[3][4], direct_cam[4];
     int direct_page;
     SectionStats section_stats;
@@ -205,6 +206,7 @@ static struct {
         float cam[4], inv_fade;
         PanelUniform panels;
         TraceView view;
+        uint16_t travel[96];
         float path_view[3][4];
         uint32_t section_generation, light_count;
         PathLight source[STAGE6_MAX_LIGHTS];
@@ -472,11 +474,12 @@ static SDL_GPUGraphicsPipeline *make_blit_pipeline(void) {
 static SDL_GPUGraphicsPipeline *make_display_pipeline(SDL_GPUTextureFormat fmt, const ShaderBlob *fragment) {
     SDL_GPUShader *vs = make_shader(&k_disp_vert, SDL_GPU_SHADERSTAGE_VERTEX, 0, 0);
     bool direct=fragment==&k_direct_rt_frag;
-    int samplers = direct || fragment==&k_path_trace_frag ? 2 : fragment == &k_disp_frag ? 6 :
+    bool pair=direct || fragment==&k_path_trace_frag ||
+              fragment==&k_visibility_filter_frag || fragment==&k_reflection_filter_frag;
+    int samplers = pair ? 2 : fragment == &k_disp_frag ? 6 :
                    fragment == &k_room_probe_frag ? 1 :
-                   fragment == &k_optics_frag || fragment == &k_reflection_frag ? 4 :
-                   fragment == &k_reflection_filter_frag || fragment == &k_visibility_filter_frag ? 1 : 3;
-    int uniforms = fragment == &k_reflection_filter_frag || fragment == &k_visibility_filter_frag ? 0 : 1;
+                   fragment == &k_optics_frag || fragment == &k_reflection_frag ? 4 : 3;
+    int uniforms = 1;
     bool tracing = fragment == &k_room_trace_frag || fragment == &k_room_probe_frag;
     SDL_GPUShader *fs = make_shader_ex(fragment, SDL_GPU_SHADERSTAGE_FRAGMENT, samplers, direct || fragment == &k_path_trace_frag ? 2 : tracing, uniforms);
     SDL_GPUColorTargetDescription ctd[2] = {{.format=fmt},{.format=SDL_GPU_TEXTUREFORMAT_R32G32B32A32_FLOAT}};
@@ -956,6 +959,7 @@ static void collect_room(int page) {
         extra=layer.glass+layer.sprites;
         // The extra tree is excluded from solid shadow and AO tests.
         layer_nodes=layer.nodes;
+        memcpy(H.receivers[page].travel,live.travel,sizeof live.travel);
         view->grid[1]=(float)live.total;
         if (nodes || extra) bytes=offsetof(RayTree,face)+(live.total+extra)*sizeof(RayFace);
         if (g_trace_lighting)
@@ -966,6 +970,8 @@ static void collect_room(int page) {
                  live.doors,live.props,live.skipped,live.total);
     } else {
         ray_scene_begin(s->epoch,g_gpu_flip_counter,eye);
+        if (g_region==REGION_USA && H.section_id==mem_r16(0x800a4612u))
+            section_local_doors(g_ram,g_vram,eye,H.section_generation);
         for (uint32_t i=0;i<H.ndraws;++i) {
             const DrawCmd *d=H.draws+i;
             if (!d->cached || !shadow_caster(d) || d->sx/384!=page || d->sy>=240) continue;
@@ -1021,10 +1027,12 @@ static void section_emitter(const RayFace *face, const PanelSeed *seed, int reve
 // One immutable upload per MAP, never per draw or camera turn. Use
 // the small room renderer while a level is loading or unavailable.
 static void prepare_section(const Stage6FrameState *s) {
-    bool want=g_path_tracing && g_region==REGION_USA;
+    bool usa=g_region==REGION_USA;
+    bool want=g_path_tracing && usa;
     uint32_t map=want ? mem_r32(0x800a4758u) : 0;
-    uint32_t id=want ? mem_r16(0x800a4612u) : 0;
-    uint32_t atlas=want ? mem_r16(0x800a474cu) : 0;
+    // The local door mesh shares the material cache even without PT.
+    uint32_t id=usa ? mem_r16(0x800a4612u) : 0;
+    uint32_t atlas=usa ? mem_r16(0x800a474cu) : 0;
     if (H.map==map && H.section_id==id && H.atlas==atlas && H.section_epoch==s->epoch &&
         (H.section || !want || g_gpu_flip_counter<H.retry_frame)) return;
     if (H.section) {
@@ -1093,7 +1101,8 @@ static void collect_panels(int page) {
         const PanelLight *p=H.static_lamps+i;
         float delta[3];
         for (int j=0;j<3;j++) delta[j]=p->center[j]-s->view_to_world[j][3];
-        if (panel_dot(delta,delta)<2250*2250) remember_panel(p,true);
+        if (panel_dot(delta,delta)<2250*2250 && stage6_light_reachable(p->center))
+            remember_panel(p,true);
     }
     for (uint32_t i = 0; i < H.ndraws; i++) {
         const DrawCmd *d = H.draws+i;
@@ -1133,7 +1142,7 @@ static void collect_panels(int page) {
         float power=fmaxf(p->rgb[0],fmaxf(p->rgb[1],p->rgb[2]));
         r->score=p->weight*power*p->size*p->size/(dist2+128*128)*(r->resident ? 1.25f : 1);
         r->resident=false;
-        if (r->score<0.00001f) continue;
+        if (r->score<0.00001f || !stage6_light_reachable(p->center)) continue;
         int n=count;
         while (n && H.panels[selected[n-1]].score<r->score) --n;
         if (n==PANEL_COUNT) continue;
@@ -1269,6 +1278,8 @@ static bool direct_rays(int page) {
     p.cur.reuse[1]=!g_disable_light_bounce;
     p.cur.reuse[2]=!g_disable_room_shadows;
     p.cur.reuse[3]=!g_disable_lamp_shadows;
+    // The analytical highlight reaches twice the diffuse radius.
+    p.cur.grid[2]=!g_disable_reflections && !g_disable_light_specular ? 4.0f : 1.0f;
     memcpy(p.source,H.receivers[page].source,H.receivers[page].light_count*sizeof(PathLight));
     memcpy(p.old_view,H.direct_view,sizeof p.old_view);
     memcpy(p.old_cam,H.direct_cam,sizeof p.old_cam);
@@ -1296,8 +1307,9 @@ static bool direct_rays(int page) {
     target[0].texture=H.visibility;
     rp=SDL_BeginGPURenderPass(H.cmd,target,1,NULL);
     SDL_BindGPUGraphicsPipeline(rp,H.visibility_pipe);
-    SDL_GPUTextureSamplerBinding raw={H.soft[next],H.nearest};
-    SDL_BindGPUFragmentSamplers(rp,0,&raw,1);
+    SDL_PushGPUFragmentUniformData(H.cmd,0,p.cur.cam,sizeof p.cur.cam);
+    SDL_GPUTextureSamplerBinding raw[]={{H.soft[next],H.nearest},{H.receivers[page].color,H.nearest}};
+    SDL_BindGPUFragmentSamplers(rp,0,raw,2);
     SDL_DrawGPUPrimitives(rp,3,1,0,0);
     SDL_EndGPURenderPass(rp);
     memcpy(H.direct_view,H.receivers[page].path_view,sizeof H.direct_view);
@@ -3133,6 +3145,10 @@ static SDL_GPUTexture *trace_section(int page, const TraceView *v) {
     bool same=reuse && !memcmp(H.prev_view,H.receivers[page].path_view,sizeof H.prev_view) &&
               !memcmp(v->rect,H.prev_rect,sizeof H.prev_rect) &&
               !memcmp(v->cam,H.prev_cam,sizeof H.prev_cam);
+    // A stationary hatch can keep converging. Shorten history for
+    // door hits only between pages with differing wing positions.
+    p.cur.grid[2]=reuse && memcmp(H.prev_travel,H.receivers[page].travel,sizeof H.prev_travel);
+    memcpy(H.prev_travel,H.receivers[page].travel,sizeof H.prev_travel);
     p.cur.grid[3]=same;
     p.path[0]=(float)H.section_stats.nodes;
     p.path[1]=(float)(H.path_count%64);
@@ -3361,8 +3377,9 @@ static bool prepare_glow(const DisplayInfo *d, SDL_GPUTexture **coverage,
         ct.texture = H.filtered;
         rp = SDL_BeginGPURenderPass(H.cmd, &ct, 1, NULL);
         SDL_BindGPUGraphicsPipeline(rp, H.filter_pipe);
-        SDL_GPUTextureSamplerBinding src = {H.reflection, H.nearest};
-        SDL_BindGPUFragmentSamplers(rp, 0, &src, 1);
+        SDL_GPUTextureSamplerBinding src[] = {{H.reflection,H.nearest},{H.receivers[page].color,H.nearest}};
+        SDL_BindGPUFragmentSamplers(rp, 0, src, 2);
+        SDL_PushGPUFragmentUniformData(H.cmd,0,params,8*sizeof(float));
         SDL_DrawGPUPrimitives(rp, 3, 1, 0, 0);
         SDL_EndGPURenderPass(rp);
         *reflection = H.filtered;

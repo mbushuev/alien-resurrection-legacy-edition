@@ -2,6 +2,7 @@
  * Stage 6: Modern Per-Pixel Lighting & 2048x2048 Reverse-Z Flashlight Shadow Map Manager.
  */
 #include "stage6_gpu.h"
+#include "section_scene.h"
 #include "../runtime/camera.h"
 #include "../runtime/psx.h"
 
@@ -445,7 +446,14 @@ static bool camera_inverse(const float m[3][4], float scale) {
     return true;
 }
 
+static LightRooms light_rooms;
+
+bool stage6_light_reachable(const float p[3]) {
+    return section_light_reachable(&light_rooms,p);
+}
+
 void stage6_sync_camera_lights(void) {
+    light_rooms.reachable=0;
     float charge = g_stage6_force_flashlight ? 1.0f : lamp_level;
     float wscale = detect_world_scale();
     S6.world_to_gte_scale = wscale;
@@ -497,6 +505,14 @@ void stage6_sync_camera_lights(void) {
     S6.eye_z = 0;
     if (g_camera.view_valid && camera_inverse(g_camera.view, wscale) && !g_disable_room_relight) {
         const float (*m)[4] = g_camera.view;
+        if (g_region==REGION_USA && g_contrast_lighting && !g_disable_room_shadows) {
+            float eye[3];
+            for (int j=0;j<3;j++)
+                eye[j]=S6.view_to_world[j][3]+S6.eye_z*S6.view_to_world[j][2];
+            section_light_rooms(&light_rooms,g_ram,eye);
+            if (g_trace_lighting)
+                LOGI("rooms","%u %u %08x",(unsigned)g_gpu_flip_counter,light_rooms.count,light_rooms.reachable);
+        }
         if (g_trace_lighting) {
             LOGI("basis", "%u %u %.6f %.6f %.6f %.3f %.6f %.6f %.6f %.3f %.6f %.6f %.6f %.3f %.3f %.3f %.3f %.3f",
                  (unsigned)g_gpu_frame_counter, (unsigned)g_gpu_flip_counter,
@@ -506,6 +522,12 @@ void stage6_sync_camera_lights(void) {
         }
         for (uint32_t i = 0; i < g_raw_light_count && S6.light_count < STAGE6_MAX_LIGHTS; i++) {
             const RawWorldLight *rl = &g_raw_lights[i];
+            if (!stage6_light_reachable(rl->pos)) {
+                if (!rl->segment) continue;
+                float end[3];
+                for (int j=0;j<3;j++) end[j]=rl->pos[j]+rl->span[j];
+                if (!stage6_light_reachable(end)) continue;
+            }
             Stage6GpuLight *L = &S6.lights[S6.light_count];
             memset(L, 0, sizeof *L);
             for (int j = 0; j < 3; ++j) {

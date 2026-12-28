@@ -83,6 +83,7 @@ static void exercise(unsigned char *m, RayTree *base, unsigned nodes,
         if (door) { parameter[0]=0; parameter[1]=8; } // half travel
         else parameter[1]^=4; // quarter turn
         dynamic_scene(m,vram,trial,eye,generation,&s);
+        if (door) assert(s.travel[j]!=initial->travel[j]);
         assert(s.faces[j] && (s.total!=initial->total ||
                memcmp(base->face,trial->face,s.total*sizeof(RayFace))));
         memcpy(parameter,old,2);
@@ -132,8 +133,99 @@ static void morph_test(unsigned char *m,unsigned generation) {
     }
 }
 
+static void write16(uint8_t *p,unsigned v) {
+    p[0]=(uint8_t)v;
+    p[1]=(uint8_t)(v>>8);
+}
+static void pointer32(uint8_t *p,unsigned v) {
+    write16(p,v);
+    write16(p+2,0x8000|(v>>16));
+}
+
+// Three disjoint boxes. Two portal records for the first door, then
+// a separate shut opening to the third room. No disc data needed.
+static void test_openings(void) {
+    uint8_t *m=calloc(1,1<<21);
+    assert(m);
+    enum { MAP=0x10000, ROOMS=0x11000, PORTALS=0x12000, STATE=0x13000 };
+    pointer32(m+0xa4758,MAP);
+    pointer32(m+MAP+28,PORTALS);
+    pointer32(m+MAP+32,ROOMS);
+    write16(m+MAP+48,3);
+    write16(m+MAP+50,3);
+    for (unsigned i=0;i<3;i++) {
+        uint8_t *r=m+ROOMS+40*i;
+        write16(r+20,i==2 ? 3 : i);
+        write16(r+22,i==2 ? 0 : i+1);
+        write16(r+28,100*i);
+        write16(r+34,100*i+99);
+        write16(r+36,99);
+        write16(r+38,99);
+        write16(m+PORTALS+32*i+6,i==2 ? 2 : 1-i);
+    }
+    write16(m+PORTALS+64+14,1);
+    uint8_t *o=m+0x10d1d0;
+    o[384]=1;
+    write16(o+322,245);
+    pointer32(o+100,STATE);
+    pointer32(m+STATE+20,PORTALS);
+    pointer32(m+STATE+24,PORTALS+32);
+    LightRooms s;
+    const float a[]={50,50,50}, b[]={150,50,50}, c[]={250,50,50}, outside[]={550,50,50};
+    section_light_rooms(&s,m,a);
+    assert(s.reachable==1 && !section_light_reachable(&s,b));
+    assert(section_light_reachable(&s,outside));
+    section_light_rooms(&s,m,b);
+    assert(s.reachable==2 && !section_light_reachable(&s,a));
+    write16(m+STATE+6,2048);
+    section_light_rooms(&s,m,a);
+    assert(s.reachable==3 && section_light_reachable(&s,b) && !section_light_reachable(&s,c));
+    write16(m+STATE+6,0);
+    section_light_rooms(&s,m,a);
+    assert(s.reachable==1);
+    write16(m+ROOMS+22,4);
+    section_light_rooms(&s,m,a);
+    assert(!s.reachable && section_light_reachable(&s,b));
+    free(m);
+}
+
+static void test_cached_door(void) {
+    RayTree *tree=calloc(1,sizeof *tree);
+    assert(tree);
+    const float eye[]={0,0,0};
+    RayFace wall={.a={200,0,0},.ab={60,0,0},.ac={0,60,0}}, wing=wall;
+    wing.a[0]=0;
+    wing.a[3]=0x2646464;
+    RayFace raster=wing;
+    raster.a[3]=0;
+    raster.ab[0]=45;
+    unsigned nodes,kept;
+    for (unsigned t=1;t<=6;t++) {
+        ray_scene_begin(1,t,eye);
+        if (t==5) wing.ab[0]=54;
+        if (t<6) ray_scene_door(&wing,1);
+        if (t<5) {
+            ray_scene_add(&wall);
+            ray_scene_add(&raster);
+        }
+        size_t bytes=ray_scene_build(tree,&nodes,&kept);
+        if (t==6) {
+            assert(kept==1 && bytes==offsetof(RayTree,face)+sizeof(RayFace));
+            assert(tree->face[0].a[0]==200);
+        }
+        if (t==5) {
+            assert(kept==1 && bytes==offsetof(RayTree,face)+2*sizeof(RayFace));
+            assert(tree->face[0].a[0]==200 || tree->face[1].a[0]==200);
+        }
+    }
+    ray_scene_reset();
+    free(tree);
+}
+
 int main(int argc, char **argv) {
-    assert(argc>1);
+    test_openings();
+    test_cached_door();
+    if (argc==1) return 0;
     puts("fixture,rooms,triangles,quads,faces,nodes,materials,emitter_candidates,actors,doors,props,skipped,live_faces,thin,sprites,layer_nodes");
     for (int i=1;i<argc;i++) {
         FILE *file=fopen(argv[i],"rb");

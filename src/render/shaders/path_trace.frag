@@ -91,7 +91,8 @@ vec3 transport(vec3 org, vec3 dir, vec2 xi, bool glossy, out bool actor) {
                 incoming=local;
             }
         }
-        if (glossy && bounce==0 && !from_map) actor=kind==1u;
+        // Moving doors change the reflected silhouette as well.
+        if (glossy && bounce==0 && !from_map) actor=kind==1u || (kind==2u && u.grid.z>0.0);
         bool thin=glossy && bounce==0 && u.grid.x>0;
         bool missed=t>=abs(u.path.w);
         if (missed && !thin) break;
@@ -104,7 +105,7 @@ vec3 transport(vec3 org, vec3 dir, vec2 xi, bool glossy, out bool actor) {
         // isolated bright diffuse hits to keep low sample counts usable.
         if (!missed && bounce==0 && u.reuse.x>0.0) {
             vec3 x=org+dir*t+n*0.65;
-            incoming+=direct_sample(x,n,fract(xi.x*3.0+xi.y*7.0),-dir,pigment,actor);
+            incoming+=direct_sample(x,n,fract(xi.x*3.0+xi.y*7.0),-dir,pigment,actor && kind==1u);
         }
         if (thin) incoming=layers(org,dir,t,incoming);
         if (missed) { energy+=incoming; break; }

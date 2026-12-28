@@ -99,16 +99,16 @@ bool blocked_tree(vec3 origin,vec3 dir,float reach) {
             int k=int(b.hi.w)-1+j;
             vec3 e=tree.faces[k].ab.xyz,f=tree.faces[k].ac.xyz;
             vec3 p=cross(dir,f);
+            // Reject outside triangles with one branch. Do the
+            // barycentric division only for a possible cutout hit.
             float det=dot(p,e);
-            if(abs(det)<1e-6) continue;
             vec3 offset=origin-tree.faces[k].a.xyz;
-            float x=dot(offset,p)/det;
-            if(x<0.0 || x>1.0) continue;
             vec3 q=cross(offset,e);
-            float y=dot(q,dir)/det;
-            if(y<0.0 || x+y>1.0) continue;
-            float t=dot(q,f)/det;
-            if(t<=0.18 || t>=reach) continue;
+            vec3 uvt=vec3(dot(offset,p),dot(q,dir),dot(q,f))*sign(det);
+            float scale=abs(det);
+            if(scale<1e-6 || min(uvt.x,uvt.y)<0.0 || uvt.x+uvt.y>scale ||
+               uvt.z<=0.18*scale || uvt.z>=reach*scale) continue;
+            float x=uvt.x/scale, y=uvt.y/scale;
             vec4 st=tree.faces[k].uv01;
             vec2 uv=st.xy*(1.0-x-y)+st.zw*x+tree.faces[k].uv2.xy*y;
             ivec2 ij=ivec2(clamp(uv*16.0,0.0,15.99));

@@ -2,6 +2,14 @@
 #include "ray_scene.h"
 #include "texcache.h"
 
+typedef struct {
+    int16_t box[32][6];
+    uint32_t count, reachable;
+} LightRooms;
+
+void section_light_rooms(LightRooms *s,const uint8_t *ram,const float eye[3]);
+bool section_light_reachable(const LightRooms *s,const float p[3]);
+
 // The mesh is owned by the caller. Material tiles are copied from VRAM
 // before upload so texture eviction cannot invalidate an off-screen hit.
 typedef struct {
@@ -15,10 +23,12 @@ SectionTree *section_build(const uint8_t *ram, const uint16_t *vram,
 
 typedef struct {
     unsigned actors, doors, props, skipped, total, faces[96], morphs;
+    uint16_t travel[96];
 } DynamicStats;
 // Optional second index after the solid geometry in the same upload.
 // The visibility pass visits only the solid range.
 typedef struct { unsigned glass, sprites, nodes; } LayerStats;
 LayerStats section_layers(RayTree *dst,unsigned first_node,unsigned first_face,unsigned glass);
+void section_local_doors(const uint8_t *ram,const uint16_t *vram,const float eye[3],unsigned generation);
 unsigned dynamic_scene(const uint8_t *ram,const uint16_t *vram,RayTree *dest,
                        const float eye[3],unsigned generation,DynamicStats *stats);

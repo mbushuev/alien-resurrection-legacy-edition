@@ -13,6 +13,76 @@ static bool valid(unsigned p, unsigned n, unsigned stride) {
     return p>=0x10000 && !(p&3) && p<0x200000 && n<=(0x200000-p)/stride;
 }
 
+// The render list contains the entire MAP. Its adjacent rooms can share a
+// wall or even a floor height without sharing a path for light. Cull only
+// disconnected sets. The actual aperture within a connected set is still
+// tested against the moving triangles, including during door travel.
+static uint32_t containing(const LightRooms *s,const float p[3],float margin) {
+    uint32_t found=0;
+    for (unsigned i=0;i<s->count;i++) {
+        const int16_t *b=s->box[i];
+        if (p[0]>=b[0]-margin && p[0]<=b[3]+margin &&
+            p[1]>=b[1]-margin && p[1]<=b[4]+margin &&
+            p[2]>=b[2]-margin && p[2]<=b[5]+margin) found|=1u<<i;
+    }
+    return found;
+}
+
+bool section_light_reachable(const LightRooms *s,const float p[3]) {
+    if (!s->reachable) return true;
+    // Keep a fixture embedded in a wall if either adjacent box is lit.
+    uint32_t rooms=containing(s,p,8);
+    return !rooms || (rooms&s->reachable)!=0;
+}
+
+void section_light_rooms(LightRooms *s,const uint8_t *ram,const float eye[3]) {
+    *s=(LightRooms){0};
+    unsigned map=addr(ram+0xa4758);
+    if (!valid(map,1,64)) return;
+    unsigned base=addr(ram+map+28), rooms=addr(ram+map+32);
+    unsigned n=word(ram+map+50), portals=word(ram+map+48);
+    if (!n || n>32 || !portals || portals>256 ||
+        !valid(rooms,n,40) || !valid(base,portals,32)) return;
+    bool closed[256];
+    for (unsigned j=0;j<portals;j++) closed[j]=word(ram+base+32*j+14)!=0;
+    // The guest flips the portal flag before the panels start travelling.
+    // Use the physical opening on both directed edges (0x74570/0x745a4).
+    for (unsigned i=0;i<96;i++) {
+        const uint8_t *o=ram+0x10d1d0+388*i;
+        if (!o[384] || word(o+322)!=245) continue;
+        unsigned state=addr(o+100);
+        if (!valid(state,1,28)) continue;
+        for (int j=0;j<2;j++) {
+            unsigned off=addr(ram+state+20+4*j)-base;
+            if (off<32*portals && off%32==0)
+                closed[off/32]=o[369]!=2 && (int16_t)word(ram+state+6)<=0;
+        }
+    }
+    uint32_t link[32]={0};
+    for (unsigned i=0;i<n;i++) {
+        const uint8_t *r=ram+rooms+i*40;
+        unsigned first=word(r+20), count=word(r+22);
+        if (first+count>portals) return;
+        for (int j=0;j<6;j++) s->box[i][j]=(int16_t)word(r+28+j*2);
+        for (int j=0;j<3;j++) if (s->box[i][j]>s->box[i][j+3]) return;
+        for (unsigned j=first;j<first+count;j++) {
+            unsigned to=word(ram+base+j*32+6);
+            if (to==65535 || closed[j]) continue;
+            if (to>=n) return;
+            link[i]|=1u<<to;
+            link[to]|=1u<<i;
+        }
+    }
+    s->count=n;
+    uint32_t frontier=containing(s,eye,0);
+    while (frontier) {
+        s->reachable|=frontier;
+        uint32_t next=0;
+        for (unsigned i=0;i<n;i++) if (frontier&(1u<<i)) next|=link[i];
+        frontier=next&~s->reachable;
+    }
+}
+
 enum { MATERIALS=512 };
 typedef struct {
     PanelSeed seed;
@@ -377,12 +447,7 @@ static unsigned model_faces(RayFace *out,unsigned capacity,const uint8_t *obj,
     return count;
 }
 
-// Solid moving geometry replaces the history-based local mesh in PT.
-// Actors are rebuilt from current world state, even in a hidden room.
-// If the cap is reached, prioritize nearer objects, never half a model.
-unsigned dynamic_scene(const uint8_t *ram,const uint16_t *vram,RayTree *dest,
-                       const float eye[3],unsigned generation,DynamicStats *stats) {
-    *stats=(DynamicStats){0};
+static void use_materials(const uint8_t *ram,const uint16_t *vram,unsigned generation) {
     if (!cache.valid || cache.epoch!=generation || cache.ram!=ram || cache.vram!=vram) {
         memset(cache.mats,0,sizeof cache.mats);
         cache.ram=ram;
@@ -391,6 +456,44 @@ unsigned dynamic_scene(const uint8_t *ram,const uint16_t *vram,RayTree *dest,
         cache.valid=true;
         cache.epoch=generation;
     }
+}
+
+static Transform object_root(const uint8_t *o) {
+    Transform root;
+    for (int j=0;j<3;j++) {
+        int32_t x;
+        memcpy(&x,o+48+4*j,4);
+        root.p[j]=floorf(x/4096.f+.5f);
+    }
+    rotate(&root,o+60,false);
+    return root;
+}
+
+void section_local_doors(const uint8_t *ram,const uint16_t *vram,const float eye[3],unsigned generation) {
+    use_materials(ram,vram,generation);
+    for (unsigned i=0;i<96;i++) {
+        const uint8_t *o=ram+0x10d1d0+388*i;
+        if (!o[384] || word(o+322)!=245) continue;
+        Transform root=object_root(o);
+        float dist=0;
+        for (int j=0;j<3;j++) {
+            float dx=root.p[j]-eye[j];
+            dist+=dx*dx;
+        }
+        if (dist>2100*2100) continue;
+        RayFace faces[12];
+        unsigned count=door_faces(faces,o,root);
+        ray_scene_door(faces,count);
+    }
+}
+
+// Solid moving geometry replaces the history-based local mesh in PT.
+// Actors are rebuilt from current world state, even in a hidden room.
+// If the cap is reached, prioritize nearer objects, never half a model.
+unsigned dynamic_scene(const uint8_t *ram,const uint16_t *vram,RayTree *dest,
+                       const float eye[3],unsigned generation,DynamicStats *stats) {
+    *stats=(DynamicStats){0};
+    use_materials(ram,vram,generation);
     struct Entry { unsigned id; float d; } order[96];
     unsigned entries=0, count=0;
     for (unsigned i=0;i<96;i++) {
@@ -415,21 +518,18 @@ unsigned dynamic_scene(const uint8_t *ram,const uint16_t *vram,RayTree *dest,
         unsigned i=order[k].id;
         const uint8_t *o=ram+0x10d1d0+388*i;
         unsigned type=word(o+322);
-        Transform root;
-        for (int j=0;j<3;j++) {
-            int32_t x;
-            memcpy(&x,o+48+4*j,4);
-            root.p[j]=floorf(x/4096.f+.5f);
-        }
-        rotate(&root,o+60,false);
+        Transform root=object_root(o);
         bool morph=false;
         unsigned n=type==245 ? (count+12<=RAY_LIMIT ? door_faces(dest->face+count,o,root) : 0)
                              : model_faces(dest->face+count,RAY_LIMIT-count,o,type,root,&morph);
         if (!n) { stats->skipped++; continue; }
         stats->faces[i]=n;
         stats->morphs+=morph;
-        if (type==245) stats->doors++;
-        else if (addr(o+96)) stats->actors++;
+        if (type==245) {
+            stats->doors++;
+            // door_faces already validated this state pointer.
+            stats->travel[i]=1+word(ram+addr(o+100)+6);
+        } else if (addr(o+96)) stats->actors++;
         else stats->props++;
         count+=n;
     }

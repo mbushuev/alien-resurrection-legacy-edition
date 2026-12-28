@@ -1,26 +1,45 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
 layout(location = 0) in vec2 v_uv;
 layout(location = 0) out vec4 o_col;
 layout(set = 2, binding = 0) uniform sampler2D rays;
+layout(set = 2, binding = 1) uniform sampler2D surface;
+layout(set = 3, binding = 0, std140) uniform Projection { vec4 rect, cam; } u;
+#include "receiver_tap.glsl"
 
 void main() {
-    vec4 center = textureLod(rays, v_uv, 0.0);
-    o_col = vec4(0);
-    if (center.w <= 0.0) return;
-    // Filter only the additional light. The original texture, material
-    // detail, viewmodel and HUD remain full resolution. A depth edge or
-    // masked marking contributes neither colour nor weight.
-    vec2 px = 1.0 / vec2(textureSize(rays, 0));
-    vec3 sum = center.rgb;
-    float total = 1.0;
-    for (int y = -2; y <= 2; ++y)
-        for (int x = -2; x <= 2; ++x) {
-            if (x == 0 && y == 0) continue;
-            vec4 r = textureLod(rays, v_uv + vec2(x,y)*px, 0.0);
-            float w = exp2(-0.49*float(x*x+y*y)) *
-                      (1.0 - smoothstep(0.025,0.075,abs(r.w - center.w) / center.w));
-            sum += w * r.rgb;
-            total += w;
+    vec4 c=textureLod(rays,v_uv,0.0);
+    o_col=vec4(0);
+    if(c.w<=0.0) return;
+    vec2 px=1.0/vec2(textureSize(rays,0));
+    vec2 page=u.rect.xy+v_uv*u.rect.zw;
+    vec2 shift;
+    vec3 n=receiver_tap(page,u.cam.zw,shift).xyz;
+    if(dot(n,n)<0.0001) return;
+    n=normalize(n);
+    vec3 eye=vec3((page-u.cam.xy)/u.cam.zw,1);
+    if(dot(n,eye)>0.0) n=-n;
+    vec2 slope=n.xy*(px*u.rect.zw)/(u.cam.zw*min(-0.002,dot(n,eye)));
+    // Two faces can have equal depth at a crease. Check normals in
+    // the inner ring and require a tight plane fit further out.
+    vec3 sum=c.rgb;
+    float total=1.0;
+    for(int y=-2;y<=2;y++) for(int x=-2;x<=2;x++) {
+        int d2=x*x+y*y;
+        if(d2==0) continue;
+        vec2 d=vec2(x,y);
+        vec4 tap=textureLod(rays,v_uv+d*px,0.0);
+        float error=abs(tap.w*(1.0+dot(slope,d))-c.w)/c.w;
+        float w=exp2(-0.41*float(d2));
+        if(d2<=2) {
+            vec3 face=receiver_tap(page+d*px*u.rect.zw,u.cam.zw,shift).xyz;
+            float similarity=abs(dot(n,face))*inversesqrt(max(dot(face,face),0.0001));
+            w*=smoothstep(0.78,0.97,similarity)*(1.0-smoothstep(0.003,0.017,error));
+        } else {
+            w*=1.0-smoothstep(0.0015,0.005,error);
         }
-    o_col = vec4(sum / total, 1.0);
+        total+=w;
+        sum+=w*tap.rgb;
+    }
+    o_col=vec4(sum/total,1);
 }
