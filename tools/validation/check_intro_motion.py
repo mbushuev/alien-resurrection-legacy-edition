@@ -21,7 +21,7 @@ AREAS = [
 ]
 
 
-def audit(exe, paths):
+def audit(exe, paths, trial_overlay=False):
     # Separate Farneback fit to the mean of both renders. Avoid using the
     # restoration pass's own flow, residual or confidence for evaluation.
     prev = None
@@ -54,6 +54,11 @@ def audit(exe, paths):
                 mask[(contrast < 16) | (cv2.blur(np.abs(warp(old)-avg), (5, 5)) > 5)] = 0
                 mask[(uv[:, :, 1] < 2) | (uv[:, :, 1] > h-3) |
                      (uv[:, :, 0] < 2) | (uv[:, :, 0] > w-3)] = 0
+                if trial_overlay:
+                    # Reject samples near the logo in either frame of a motion pair.
+                    for points in (coords, uv):
+                        cx, cy = points[:, :, 0]+x, points[:, :, 1]+y
+                        mask[(cx >= 160) & (cx < 480) & (cy >= 120) & (cy < 200)] = 0
                 if cv2.countNonZero(mask) >= 160:
                     scores = []
                     for a, b in zip(hp, last):
@@ -64,7 +69,7 @@ def audit(exe, paths):
                     data[name].append(scores)
             prev = avg, hp
     return {name: {"pairs": len(values),
-                   "median_level_change_relative": np.median(values, axis=0).round(4).reshape(2, 3).tolist()}
+                   "median_level_change_relative": np.median(values, axis=0).round(4).reshape(2, 3).tolist() if values else None}
             for name, values in data.items()}
 
 
@@ -73,9 +78,13 @@ if __name__ == "__main__":
     parser.add_argument("files", nargs=2, type=Path)
     parser.add_argument("--ffmpeg", default="ffmpeg")
     parser.add_argument("--report", type=Path, required=True)
+    parser.add_argument("--trial-overlay", action="store_true",
+                        help="Omit the central Topaz Video AI 7.1.5 mark from both numerical scores.")
     args = parser.parse_args()
     cv2.setNumThreads(1)
-    report = audit(args.ffmpeg, args.files)
+    report = audit(args.ffmpeg, args.files, args.trial_overlay)
+    if args.trial_overlay:
+        report["ignored_rect_640x320"] = [160, 120, 480, 200]
     with args.report.open("x", encoding="utf-8") as file:
         json.dump(report, file, indent=2)
         file.write("\n")

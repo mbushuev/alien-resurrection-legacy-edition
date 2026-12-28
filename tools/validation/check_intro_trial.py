@@ -21,6 +21,8 @@ def main():
     parser.add_argument("--report", type=Path, required=True)
     parser.add_argument("--native-only", action="store_true",
                         help="All inputs including the baseline have native cadence.")
+    parser.add_argument("--trial-overlay", action="store_true",
+                        help="Omit the central Topaz Video AI 7.1.5 mark from both numerical scores.")
     args = parser.parse_args()
     cv2.setNumThreads(1)
     rate = FIELD_HZ/2
@@ -47,6 +49,9 @@ def main():
             spread = cv2.morphologyEx(low, cv2.MORPH_GRADIENT, kernel)
             valid = cv2.inRange(low, 21, 228) & cv2.inRange(spread, 0, 12)
             edge = cv2.inRange(spread, 64, 255)
+            if args.trial_overlay:
+                # The 640x320 analysis grid includes a margin for the filter kernels.
+                valid[120:200, 160:480] = edge[120:200, 160:480] = 0
             details = [[high(channel) for channel in f] for f in planes]
             if i:
                 still = cv2.inRange(cv2.blur(cv2.absdiff(low, prev), (5, 5)), 0, 2)
@@ -79,6 +84,8 @@ def main():
     modulation = np.array(modulation)
     strong = levels[:, 0] > 1.0
     result = dict(quiet_pairs=len(r), edge_pairs=len(e), clips={})
+    if args.trial_overlay:
+        result["ignored_rect_640x320"] = [160, 120, 480, 200]
     for j, path in enumerate(args.files):
         pair = r[:, 2+2*j:4+2*j]
         result["clips"][path.name] = dict(
