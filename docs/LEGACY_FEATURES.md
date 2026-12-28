@@ -118,10 +118,16 @@ path tracing first, then local ray tracing. The settings file keeps them under `
   The primary view uses rasterization. Secondary rays can hit the MAP
   or a separate live mesh of enemies, sliding doors and solid objects
   outside the camera view. They use up to three hits, alternating samples
-  and a 480×270 temporal reconstruction. Reflected texture detail, glass
-  and custom object effects are approximate. Only active objects in the
-  loaded section are available. The moving mesh holds 4096 triangles,
-  preferring nearby whole objects if the scene exceeds this limit.
+  and a 480×270 temporal reconstruction. Moving character reflections
+  shorten the history on the affected surface. Flashlight toggles
+  preserve accumulated room occlusion.
+  The first reflection ray also samples semi-transparent map textures
+  and active particle sprites up to the nearest solid hit. Blending,
+  reflected texture detail and custom effects are approximate. Hatching
+  eggs use the animation's vertex interpolation even behind the camera.
+  Only active objects in the loaded section are available. The 4096
+  live face slots go to nearby whole objects first, then translucent
+  triangles (up to 1024) and sprites (up to 256).
   On an unsupported map the renderer falls back to local tracing.
 
 **Blue lens flares** adds horizontal blue streaks near bright lights.

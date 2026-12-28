@@ -94,9 +94,47 @@ static void exercise(unsigned char *m, RayTree *base, unsigned nodes,
     free(trial);
 }
 
+// Hatching callback 0x807ac. Force three fractional times in a private
+// copy of the slot's egg. The guest normally swaps the vertex pointer
+// only while the egg is on screen.
+static void morph_test(unsigned char *m,unsigned generation) {
+    for (unsigned j=0;j<96;j++) {
+        unsigned char *o=m+0x10d1d0+388*j;
+        if (!o[384] || o[322]!=18 || o[323]) continue;
+        unsigned char *state=m+read_ptr(o+100);
+        unsigned char old[12];
+        memcpy(old,state+12,12);
+        unsigned key[3]={0,1,0};
+        RayTree *tree=calloc(1,sizeof *tree);
+        assert(tree);
+        float eye[3]={0};
+        DynamicStats stats;
+        RayFace *last=NULL;
+        unsigned n=0;
+        for (int step=0;step<3;step++) {
+            key[2]=step*2048;
+            memcpy(state+12,key,sizeof key);
+            assert(dynamic_scene(m,vram,tree,eye,generation,&stats));
+            assert(stats.morphs && stats.faces[j] && (!last || n==stats.total));
+            n=stats.total;
+            if (last) assert(memcmp(last,tree->face,n*sizeof *last));
+            else last=malloc(n*sizeof *last);
+            assert(last);
+            memcpy(last,tree->face,n*sizeof *last);
+        }
+        key[1]=65535;
+        memcpy(state+12,key,sizeof key);
+        dynamic_scene(m,vram,tree,eye,generation,&stats);
+        assert(!stats.faces[j]);
+        memcpy(state+12,old,sizeof old);
+        free(last);
+        free(tree);
+    }
+}
+
 int main(int argc, char **argv) {
     assert(argc>1);
-    puts("fixture,rooms,triangles,quads,faces,nodes,materials,emitter_candidates,actors,doors,props,skipped,live_faces");
+    puts("fixture,rooms,triangles,quads,faces,nodes,materials,emitter_candidates,actors,doors,props,skipped,live_faces,thin,sprites,layer_nodes");
     for (int i=1;i<argc;i++) {
         FILE *file=fopen(argv[i],"rb");
         assert(file);
@@ -119,8 +157,19 @@ int main(int argc, char **argv) {
         unsigned nodes=dynamic_scene(m,vram,live,eye,i,&moving);
         assert(nodes && moving.total<=RAY_LIMIT);
         exercise(m,live,nodes,&moving,i);
-        printf("%d,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u\n",i-1,s.rooms,s.triangles,s.quads,s.faces,s.nodes,s.materials,lamps,
-               moving.actors,moving.doors,moving.props,moving.skipped,moving.total);
+        LayerStats layer=section_layers(live,nodes,moving.total,s.translucent);
+        assert(layer.glass==s.translucent && layer.sprites<=256);
+        assert(layer.nodes+nodes<=RAY_NODES);
+        assert(layer.glass+layer.sprites+moving.total<=RAY_LIMIT);
+        unsigned char enabled[32];
+        memcpy(enabled,m+0xa9018,32);
+        memset(m+0xa9018,0,32);
+        LayerStats clear=section_layers(live,nodes,moving.total,s.translucent);
+        assert(!clear.sprites && layer.glass==clear.glass);
+        memcpy(m+0xa9018,enabled,32);
+        morph_test(m,i);
+        printf("%d,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u\n",i-1,s.rooms,s.triangles,s.quads,s.faces,s.nodes,s.materials,lamps,
+               moving.actors,moving.doors,moving.props,moving.skipped,moving.total,layer.glass,layer.sprites,layer.nodes);
         free(live);
         free(tree);
         // Reject a bad word index even if the table itself is in RAM.

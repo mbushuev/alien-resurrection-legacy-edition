@@ -183,7 +183,8 @@ static struct {
     SDL_GPUBuffer *section;
     SDL_GPUGraphicsPipeline *path_pipe, *section_pipe, *resolve_pipe;
     SDL_GPUTexture *history[2], *soft[2], *direct, *path_samples;
-    SDL_GPUGraphicsPipeline *direct_pipe;
+    SDL_GPUGraphicsPipeline *direct_pipe, *visibility_pipe;
+    SDL_GPUTexture *visibility;
     unsigned direct_count, direct_flags;
     uint64_t direct_frame;
     float direct_view[3][4], direct_cam[4];
@@ -474,8 +475,8 @@ static SDL_GPUGraphicsPipeline *make_display_pipeline(SDL_GPUTextureFormat fmt, 
     int samplers = direct || fragment==&k_path_trace_frag ? 2 : fragment == &k_disp_frag ? 6 :
                    fragment == &k_room_probe_frag ? 1 :
                    fragment == &k_optics_frag || fragment == &k_reflection_frag ? 4 :
-                   fragment == &k_reflection_filter_frag ? 1 : 3;
-    int uniforms = fragment == &k_reflection_filter_frag ? 0 : 1;
+                   fragment == &k_reflection_filter_frag || fragment == &k_visibility_filter_frag ? 1 : 3;
+    int uniforms = fragment == &k_reflection_filter_frag || fragment == &k_visibility_filter_frag ? 0 : 1;
     bool tracing = fragment == &k_room_trace_frag || fragment == &k_room_probe_frag;
     SDL_GPUShader *fs = make_shader_ex(fragment, SDL_GPU_SHADERSTAGE_FRAGMENT, samplers, direct || fragment == &k_path_trace_frag ? 2 : tracing, uniforms);
     SDL_GPUColorTargetDescription ctd[2] = {{.format=fmt},{.format=SDL_GPU_TEXTUREFORMAT_R32G32B32A32_FLOAT}};
@@ -942,15 +943,24 @@ static void collect_room(int page) {
         view->grid[j]=(roundf(eye[j]/128)-(j==1 ? 4 : 7))*128;
     }
     view->grid[3]=128;
+    if (g_path_tracing && H.section) view->grid[0]=0;
     view->options[1]=s->eye_z;
     if (!H.tree) H.tree=calloc(1,sizeof(RayTree));
     if (!H.tree) return;
-    unsigned nodes=0,retained=0;
+    unsigned nodes=0,retained=0,extra=0,layer_nodes=0;
     size_t bytes=0;
     if (g_path_tracing && H.section) {
         DynamicStats live;
         nodes=dynamic_scene(g_ram,g_vram,H.tree,eye,H.section_generation,&live);
-        if (nodes) bytes=offsetof(RayTree,face)+live.total*sizeof(RayFace);
+        LayerStats layer=section_layers(H.tree,nodes,live.total,H.section_stats.translucent);
+        extra=layer.glass+layer.sprites;
+        // The extra tree is excluded from solid shadow and AO tests.
+        layer_nodes=layer.nodes;
+        view->grid[1]=(float)live.total;
+        if (nodes || extra) bytes=offsetof(RayTree,face)+(live.total+extra)*sizeof(RayFace);
+        if (g_trace_lighting)
+            LOGI("layers","%u %u %u %u %u",(unsigned)g_gpu_flip_counter,
+                 layer.glass,layer.sprites,layer.nodes,live.morphs);
         if (g_trace_lighting)
             LOGI("moving","%u %u %u %u %u %u",(unsigned)g_gpu_flip_counter,live.actors,
                  live.doors,live.props,live.skipped,live.total);
@@ -988,7 +998,8 @@ static void collect_room(int page) {
     SDL_UploadToGPUBuffer(cp,&src,&dst,true);
     SDL_EndGPUCopyPass(cp);
     view->options[0]=(float)nodes;
-    H.receivers[page].ray_vertices=3*(uint32_t)((bytes - offsetof(RayTree,face))/sizeof(RayFace));
+    if (extra) view->grid[0]=(float)layer_nodes;
+    H.receivers[page].ray_vertices=3*((uint32_t)((bytes - offsetof(RayTree,face))/sizeof(RayFace))-extra);
     if (g_trace_lighting)
         LOGI("rays","%u %u %u %u", (unsigned)g_gpu_flip_counter,
              (unsigned)((bytes - offsetof(RayTree,face))/sizeof(RayFace)),retained,nodes);
@@ -1243,11 +1254,14 @@ static bool direct_rays(int page) {
     const SDL_GPUTextureFormat fmt=SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT;
     if (!H.direct_pipe) {
         H.direct_pipe=make_display_pipeline(fmt,&k_direct_rt_frag);
+        H.visibility_pipe=make_display_pipeline(fmt,&k_visibility_filter_frag);
+        H.visibility=light_target(576,360,fmt);
         for (int i=0;i<2;i++) H.soft[i]=light_target(576,360,fmt);
         H.direct=light_target(576,360,SDL_GPU_TEXTUREFORMAT_R32G32B32A32_FLOAT);
     }
     unsigned flags=(section ? 1 : 0) | (stage6_get_frame()->has_shadow_caster ? 2 : 0);
-    bool reuse=H.direct_count && flags==H.direct_flags && H.direct_frame<=g_gpu_flip_counter &&
+    // Switching the beam invalidates its penumbra but not the room's AO.
+    bool reuse=H.direct_count && (flags&1)==(H.direct_flags&1) && H.direct_frame<=g_gpu_flip_counter &&
                g_gpu_flip_counter-H.direct_frame<=2;
     PathView p={.cur=*view};
     memcpy(p.cur.cam,H.receivers[page].cam,sizeof p.cur.cam);
@@ -1261,6 +1275,9 @@ static bool direct_rays(int page) {
     p.path[0]=section ? (float)H.section_stats.nodes : 0;
     p.path[1]=(float)(H.direct_count%64);
     p.path[2]=reuse;
+    p.path[3]=flags==H.direct_flags;
+    p.cur.grid[3]=reuse && !memcmp(H.direct_view,H.receivers[page].path_view,sizeof H.direct_view) &&
+                  !memcmp(H.direct_cam,p.cur.cam,sizeof H.direct_cam);
     unsigned next=H.direct_count&1;
     SDL_GPUColorTargetInfo target[2]={
         {.texture=H.soft[next],.cycle=true,.load_op=SDL_GPU_LOADOP_DONT_CARE,.store_op=SDL_GPU_STOREOP_STORE},
@@ -1274,6 +1291,13 @@ static bool direct_rays(int page) {
     SDL_GPUBuffer *trees[]={local,section ? H.section : local};
     SDL_BindGPUFragmentStorageBuffers(rp,0,trees,2);
     SDL_PushGPUFragmentUniformData(H.cmd,0,&p,sizeof p);
+    SDL_DrawGPUPrimitives(rp,3,1,0,0);
+    SDL_EndGPURenderPass(rp);
+    target[0].texture=H.visibility;
+    rp=SDL_BeginGPURenderPass(H.cmd,target,1,NULL);
+    SDL_BindGPUGraphicsPipeline(rp,H.visibility_pipe);
+    SDL_GPUTextureSamplerBinding raw={H.soft[next],H.nearest};
+    SDL_BindGPUFragmentSamplers(rp,0,&raw,1);
     SDL_DrawGPUPrimitives(rp,3,1,0,0);
     SDL_EndGPURenderPass(rp);
     memcpy(H.direct_view,H.receivers[page].path_view,sizeof H.direct_view);
@@ -1793,7 +1817,7 @@ static void flush_draws(void) {
                 SDL_GPUTextureSamplerBinding bindings[6] = {
                     {H.vram_read, H.nearest},
                     {texture, H.texture_sampler},
-                    {ray_direct ? H.soft[(H.direct_count-1)&1] : H.shadow_depth, ray_direct ? H.linear : H.nearest},
+                    {ray_direct ? H.visibility : H.shadow_depth, ray_direct ? H.linear : H.nearest},
                     {ray_direct ? H.direct : H.room_depth, H.nearest},
                     {H.surface_map ? H.surface_map : H.vram_read, H.nearest},
                     {d->material ? d->material : H.vram_read, H.image_sampler}
@@ -3106,9 +3130,13 @@ static SDL_GPUTexture *trace_section(int page, const TraceView *v) {
     memcpy(p.old_rect,H.prev_rect,sizeof p.old_rect);
     memcpy(p.old_cam,H.prev_cam,sizeof p.old_cam);
     if (!reuse) H.path_count=0;
+    bool same=reuse && !memcmp(H.prev_view,H.receivers[page].path_view,sizeof H.prev_view) &&
+              !memcmp(v->rect,H.prev_rect,sizeof H.prev_rect) &&
+              !memcmp(v->cam,H.prev_cam,sizeof H.prev_cam);
+    p.cur.grid[3]=same;
     p.path[0]=(float)H.section_stats.nodes;
     p.path[1]=(float)(H.path_count%64);
-    p.path[2]=fminf(0.94f,(float)H.path_count/(1+H.path_count));
+    p.path[2]=fminf(0.977f,(float)H.path_count/(1+H.path_count));
     p.path[3]=g_disable_path_rear ? -131072 : 131072;
     unsigned next=H.path_count&1;
     SDL_GPUColorTargetInfo target={.texture=H.path_samples,.cycle=true,
@@ -3120,7 +3148,7 @@ static SDL_GPUTexture *trace_section(int page, const TraceView *v) {
     SDL_BindGPUFragmentSamplers(rp,0,tex,2);
     // No PGXP mesh is necessary for the immutable section pass. SDL
     // still expects a valid binding for the skipped local traversal.
-    SDL_GPUBuffer *trees[]={v->options[0]>0 ? H.receivers[page].tree : H.section,H.section};
+    SDL_GPUBuffer *trees[]={v->options[0]>0 || v->grid[0]>0 ? H.receivers[page].tree : H.section,H.section};
     SDL_BindGPUFragmentStorageBuffers(rp,0,trees,2);
     SDL_PushGPUFragmentUniformData(H.cmd,0,&p,sizeof p);
     SDL_DrawGPUPrimitives(rp,3,1,0,0);
@@ -3998,6 +4026,8 @@ void render_shutdown(void) {
     for (int i=0;i<2;i++) if (H.history[i]) SDL_ReleaseGPUTexture(H.dev,H.history[i]);
     if (H.section_pipe) SDL_ReleaseGPUGraphicsPipeline(H.dev,H.section_pipe);
     if (H.direct_pipe) SDL_ReleaseGPUGraphicsPipeline(H.dev,H.direct_pipe);
+    if (H.visibility_pipe) SDL_ReleaseGPUGraphicsPipeline(H.dev,H.visibility_pipe);
+    if (H.visibility) SDL_ReleaseGPUTexture(H.dev,H.visibility);
     if (H.direct) SDL_ReleaseGPUTexture(H.dev,H.direct);
     for (int i=0;i<2;i++) if (H.soft[i]) SDL_ReleaseGPUTexture(H.dev,H.soft[i]);
     if (H.path_samples) SDL_ReleaseGPUTexture(H.dev,H.path_samples);

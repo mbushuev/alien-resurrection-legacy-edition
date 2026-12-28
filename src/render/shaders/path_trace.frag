@@ -8,6 +8,8 @@ layout(set=2,binding=1) uniform sampler2D scene_tex;
 layout(location=0) in vec2 v_uv;
 layout(location=0) out vec4 o_col;
 
+#include "path_layers.glsl"
+
 // Cosine importance sampling. Lambert's cosine and the sampling PDF
 // cancel, so the throughput below only needs the diffuse reflectance.
 vec3 hemisphere(vec3 n, vec2 xi) {
@@ -19,7 +21,7 @@ vec3 hemisphere(vec3 n, vec2 xi) {
 // Sample a live source at the next surface, including lights behind
 // the eye. Weight selection by its unoccluded irradiance so even many
 // changing lights cost only one additional visibility ray.
-vec3 direct_sample(vec3 x,vec3 n,float r) {
+vec3 direct_sample(vec3 x,vec3 n,float r,vec3 wo,vec3 pigment,bool character) {
     vec3 incoming=vec3(0), toward=vec3(0);
     float total=0.0, distance_to_light=0.0;
     for (int i=0;i<int(u.reuse.x);i++) {
@@ -50,26 +52,37 @@ vec3 direct_sample(vec3 x,vec3 n,float r) {
     if (total<=0.0) return vec3(0);
     float limit=distance_to_light-1.0;
     if ((u.options.x>0.0 && blocked_local(x,toward,limit)) || blocked_section(x,toward,limit)) return vec3(0);
-    return incoming*min(total,1.6);
+    vec3 response=pigment*pigment*0.72;
+    if (character) {
+        // A character in the reflected view still catches the lamp
+        // on its curved silhouette, even with very dark albedo.
+        vec3 h=toward+wo;
+        float nh=max(0.0,dot(n,h)*inversesqrt(max(dot(h,h),0.0001)));
+        float fresnel=0.04+0.38*pow(1.0-clamp(dot(wo,n),0.0,1.0),5.0);
+        response+=vec3(fresnel*(0.12+3.0*pow(nh,24.0)));
+    }
+    return incoming*min(total,1.6)*response;
 }
 
 // The guest's baked vertex irradiance and luminous textures provide
 // outgoing radiance along the path. Light transport is in approximate
 // linear RGB. Always intersect the section, even for an off-camera ray.
-vec3 transport(vec3 org, vec3 dir, vec2 xi, bool glossy) {
+vec3 transport(vec3 org, vec3 dir, vec2 xi, bool glossy, out bool actor) {
+    actor=false;
     vec3 energy=vec3(0), throughput=vec3(1);
     for (int bounce=0;bounce<3;bounce++) {
         bool from_map=true;
         float t=abs(u.path.w);
         vec3 n, pigment;
         uint kind;
-        vec3 incoming=section_hit(org,dir,t,n,pigment,kind);
+        vec3 incoming=section_hit(org,dir,t,n,pigment,kind,0u);
         // Composite the live actor, door and prop tree for this page.
         // Leave nearly coincident section geometry on the stable index.
         if (u.options.x>0.0 && t>0.35) {
             float limit=t;
             vec3 ln, lc;
-            vec3 local=local_hit(org,dir,limit,ln,lc,kind);
+            uint omit=(glossy && bounce==0) ? (uint(u.reuse.y)&96u) : 0u;
+            vec3 local=local_hit(org,dir,limit,ln,lc,kind,omit);
             if (limit<t) {
                 from_map=false;
                 t=limit;
@@ -78,18 +91,23 @@ vec3 transport(vec3 org, vec3 dir, vec2 xi, bool glossy) {
                 incoming=local;
             }
         }
-        if (t>=abs(u.path.w)) break;
+        if (glossy && bounce==0 && !from_map) actor=kind==1u;
+        bool thin=glossy && bounce==0 && u.grid.x>0;
+        bool missed=t>=abs(u.path.w);
+        if (missed && !thin) break;
         // Test control: isolate first mirror hits behind the eye by class.
-        if (glossy && bounce==0 && ((u.path.w<0 && from_map) || ((uint(u.reuse.y)&kind)!=0u && !from_map))) {
+        if (!missed && glossy && bounce==0 && ((u.path.w<0 && from_map) || ((uint(u.reuse.y)&kind)!=0u && !from_map))) {
             vec3 forward=world_vec(vec3(0,0,1));
             if (dot(org+dir*t-pivot()-forward*u.options.y,forward)<0.0) break;
         }
         // A visible light surface can appear in the glossy image. Clamp
         // isolated bright diffuse hits to keep low sample counts usable.
-        if (bounce==0 && u.reuse.x>0.0) {
+        if (!missed && bounce==0 && u.reuse.x>0.0) {
             vec3 x=org+dir*t+n*0.65;
-            incoming+=pigment*pigment*direct_sample(x,n,fract(xi.x*3.0+xi.y*7.0))*0.72;
+            incoming+=direct_sample(x,n,fract(xi.x*3.0+xi.y*7.0),-dir,pigment,actor);
         }
+        if (thin) incoming=layers(org,dir,t,incoming);
+        if (missed) { energy+=incoming; break; }
         float fog=1.0/(1.0+t*t*(1.0/11000000.0));
         energy+=throughput*fog*min(incoming,vec3(glossy && bounce==0 ? 1.6 : 0.69));
         throughput*=fog*min(pigment*pigment*0.68,vec3(0.65));
@@ -102,6 +120,7 @@ vec3 transport(vec3 org, vec3 dir, vec2 xi, bool glossy) {
 }
 
 #include "receiver_tap.glsl"
+#include "ray_samples.glsl"
 
 void main() {
     o_col=vec4(0);
@@ -126,13 +145,17 @@ void main() {
     vec3 N=normalize(m*(n/vec3(dot(m[0],m[0]),dot(m[1],m[1]),dot(m[2],m[2]))));
     vec3 start=pos+0.85*N;
     float nv=clamp(-dot(N,dir),0.0,1.0);
-    float seed=fract(52.982 * fract(dot(gl_FragCoord.xy,vec2(0.06711056,0.00583715))));
-    vec2 xi=fract(vec2(seed,seed*17.0)+u.path.y*vec2(0.75487766,0.56984029));
+    // Interleaved sites must each cover a full angular sequence.
+    // Reusing the same phase on odd and even columns gives matching
+    // distributions rather than disjoint halves of a sample disk.
+    float phase=mod(floor(0.5*u.path.y),8.0);
+    vec2 xi=fract(ray_samples(ivec2(gl_FragCoord.xy),0.0)+phase*vec2(0.375,0.125));
     vec4 base=textureLod(scene_tex,uv,0.0);
     float pigment=clamp(base.a*2.0-1.0,0.0,1.0);
     vec3 radiance=vec3(0);
+    bool actor=false;
     if (u.options.w>0 && pigment>0.015) {
-        vec3 li=transport(start,hemisphere(N,xi),xi,false);
+        vec3 li=transport(start,hemisphere(N,xi),xi,false,actor);
         vec3 low=base.rgb+0.095;
         radiance=sqrt(low*low+li*pigment*0.78)-low;
     }
@@ -152,8 +175,10 @@ void main() {
         vec3 h=normalize(N+spread*(cos(phi)*tangent+sin(phi)*cross(N,tangent)));
         vec3 ray=reflect(dir,h);
         if(dot(ray,N)<0.02) ray=reflect(dir,N);
-        vec3 li=transport(start,ray,fract(xi+0.5),true);
+        vec3 li=transport(start,ray,fract(xi+0.5),true,actor);
         radiance+=weight*smoothstep(0.004,0.008,weight)*li/(mix(0.188,0.092,polish)+li);
     }
-    o_col=vec4(radiance,z);
+    // Only the intermediate texture uses signed depth. The receiver
+    // still lies on the wall even while the reflected actor moves.
+    o_col=vec4(radiance,actor ? -z : z);
 }

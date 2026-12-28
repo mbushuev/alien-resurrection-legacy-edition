@@ -744,8 +744,11 @@ void main() {
         rgb = floor(clamp(rgb * 255.0 + d, 0.0, 255.0) / 8.0) / 31.0;
     } else if (contrast && !raw && !semi && !marking && (u.flags & F_ENABLE_FOG) != 0u) {
         // Preserve sub-code gradients before the 8-bit scene target.
-        // Fixed in raster space, bounded to half a code, no time input.
-        float noise = fract(52.982 * fract(dot(gl_FragCoord.xy, vec2(0.06711056,0.00583715))));
+        // A page flip moves the same fragment by 384 native pixels.
+        // Anchor the dither to the local raster, not the VRAM address.
+        vec2 raster=gl_FragCoord.xy;
+        raster.x=mod(raster.x,384.0*max(u.scale,1.0));
+        float noise = fract(52.982 * fract(dot(raster, vec2(0.06711056,0.00583715))));
         rgb += (noise-0.5)/255.0;
     }
 

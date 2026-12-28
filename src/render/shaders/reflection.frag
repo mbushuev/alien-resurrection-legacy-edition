@@ -126,7 +126,7 @@ vec3 environment_light(float z, float coat) {
             vec4 r=textureLod(environment,(p+0.5)/grid,0.0);
             vec2 d=p-st;
             float w=exp2(-dot(d,d)*mix(0.7,1.3,coat))*
-                    (1.0-smoothstep(0.015,0.055,abs(r.w-z)/z));
+                    (1.0-smoothstep(0.015,0.055,abs(abs(r.w)-z)/z));
             sum+=r.rgb*w;
             total+=w;
         }

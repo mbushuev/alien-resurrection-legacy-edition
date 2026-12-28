@@ -17,6 +17,7 @@ enum { MATERIALS=512 };
 typedef struct {
     PanelSeed seed;
     int x,y,w,h;
+    uint32_t stp[8];
 } Material;
 
 static bool decode(Material *out, const uint8_t *uv, const uint16_t *vram, uint16_t *raw) {
@@ -44,7 +45,38 @@ static bool decode(Material *out, const uint8_t *uv, const uint16_t *vram, uint1
     }
     out->x=l; out->y=t; out->w=r-l+1; out->h=b-t+1;
     out->seed=texcache_proxy(raw,out->w,out->h,l,t);
+    memset(out->stp,0,sizeof out->stp);
+    for (unsigned j=0;j<256;j++) {
+        unsigned row=(2*(j>>4)+1)*out->h/32, col=(2*(j&15)+1)*out->w/32;
+        if (raw[row*out->w+col]&0x8000) out->stp[j>>5]|=1u<<(j&31);
+    }
     return true;
+}
+
+// Like the MAP upload, the CPU copy of the thin layers lives for one
+// section. GT3/GT4 copy bit 25 of the last word to the command at
+// 0xa664c/0xa6240. Only nonzero texture samples with STP set blend.
+static RayFace thin[1024];
+
+static void split_layer(RayFace *f,const Material *item,unsigned mode,SectionStats *stats) {
+    if (stats->translucent>=sizeof thin/sizeof *thin) return;
+    unsigned bits=0;
+    for (unsigned j=0;j<8;j++) bits|=item->stp[j];
+    if (!bits) return;
+    RayFace *layer=thin+stats->translucent++;
+    *layer=*f;
+    layer->mask[0]=mode;
+    layer->mask[1]=0;
+    for (unsigned j=0;j<8;j++) {
+        layer->cut[j]=item->stp[j];
+        f->cut[j]&=~item->stp[j];
+    }
+    // The panel atlas also needs the opaque-only coverage, at 8x8.
+    for (unsigned j=0;j<64;j++) {
+        unsigned k=(j/8)*32+(j%8)*2;
+        if (!(f->cut[k>>5]&(0x30003u<<(k&31))))
+            f->mask[j>>5]&=~(1u<<(j&31));
+    }
 }
 
 SectionTree *section_build(const uint8_t *ram, const uint16_t *vram,
@@ -107,6 +139,8 @@ SectionTree *section_build(const uint8_t *ram, const uint16_t *vram,
             memcpy(f->cut,item->seed.cut,sizeof f->cut);
             for (int k=0;k<64;k++)
                 if ((f->texel[k]>>24)>114) f->mask[k>>5]|=1u<<(k&31);
+            if (word(poly+(four ? 10 : 18))&0x200)
+                split_layer(f,item,(word(ram+atlas+id+6)>>5)&3,s);
             if (emit && item->seed.texels) {
                 PanelSeed light=item->seed;
                 light.u=(light.u-item->x)/item->w;
@@ -242,7 +276,7 @@ static unsigned door_faces(RayFace *out,const uint8_t *obj,Transform root) {
 }
 
 static unsigned model_faces(RayFace *out,unsigned capacity,const uint8_t *obj,
-                            unsigned type,Transform root) {
+                            unsigned type,Transform root,bool *morph) {
     const uint8_t *ram=cache.ram;
     unsigned index=ram[0x990fc+24*type+15];
     if (index>=64) return 0;
@@ -262,13 +296,28 @@ static unsigned model_faces(RayFace *out,unsigned capacity,const uint8_t *obj,
     for (int j=0;j<3;j++) for (int k=0;k<3;k++)
         root.m[j][k]*=word(obj+(k==1 ? 336 : 334))/4096.f;
     root.p[1]-=(int8_t)obj[373];
+    // 0x807ac renders a temporary vertex stream for the hatching egg.
+    // Read the two keyframes even outside the camera, without redirecting
+    // the guest mesh pointer or overwriting its shared scratch vertices.
+    unsigned frame0=obj[372], frame1=frame0;
+    int mix=0;
+    if (type==18 && !pose) {
+        unsigned state=addr(obj+100);
+        if (!valid(state,1,24)) return 0;
+        frame0=addr(ram+state+12);
+        frame1=addr(ram+state+16);
+        if (frame0>=parts || frame1>=parts) return 0;
+        mix=(int16_t)word(ram+state+20);
+        if (mix<0 || mix>4096) return 0;
+        *morph=frame0!=frame1;
+    }
     Transform stack[33];
     stack[0]=root;
     int top=0;
     unsigned mask=word(obj+284) | ((uint32_t)word(obj+286)<<16), count=0;
     for (unsigned j=0;j<(pose ? joints : 1);j++) {
         const uint8_t *bone=ram+bones+12*j;
-        unsigned part=obj[372];
+        unsigned part=*morph ? 0 : frame0;
         if (pose) {
             part=word(bone);
             if (j==3 && (word(obj+42)&0x4000)) part=0;
@@ -282,6 +331,11 @@ static unsigned model_faces(RayFace *out,unsigned capacity,const uint8_t *obj,
         if (part>=parts) return 0;
         const uint8_t *piece=ram+list+12*part;
         unsigned vertex=word(piece+2),n=word(piece+4),begin=word(piece+6);
+        unsigned second=vertex;
+        if (*morph) {
+            vertex=word(ram+list+12*frame0+2);
+            second=word(ram+list+12*frame1+2);
+        }
         if (mask&(1u<<j)) n=0;
         if (begin+n>total || count+n>capacity) return 0;
         for (unsigned k=0;k<n;k++) {
@@ -296,11 +350,23 @@ static unsigned model_faces(RayFace *out,unsigned capacity,const uint8_t *obj,
                 unsigned v=verts+vertex*12+word(t+2*c);
                 if (v+12>faces || word(t+2*c)%12) return 0;
                 const uint8_t *p=ram+v;
-                transform(xyz[c],stack+top,(int16_t)word(p),(int16_t)word(p+2),(int16_t)word(p+8));
+                int a[3]={(int16_t)word(p),(int16_t)word(p+2),(int16_t)word(p+8)};
+                if (*morph) {
+                    unsigned next=verts+second*12+word(t+2*c);
+                    if (next+12>faces) return 0;
+                    for (int axis=0;axis<3;axis++) {
+                        int b=(int16_t)word(ram+next+(axis==2 ? 8 : 2*axis));
+                        a[axis]+=((b-a[axis])*mix)>>12;
+                    }
+                }
+                transform(xyz[c],stack+top,a[0],a[1],a[2]);
                 f->uv[c][0]=(t[8+4*c]+.5f)/mat->w;
                 f->uv[c][1]=(t[9+4*c]+.5f)/mat->h;
             }
             finish_face(f,mat,pose ? 0x1606060 : 0x4606060);
+            // The second vertex carries a warrior-only diagnostic tag.
+            // RGB stays exactly representable (multiple of 32).
+            if (pose && type==21) f->ab[3]=(float)0x15606060u;
         }
         if (pose) {
             int delta=(int16_t)word(bone+2);
@@ -356,10 +422,12 @@ unsigned dynamic_scene(const uint8_t *ram,const uint16_t *vram,RayTree *dest,
             root.p[j]=floorf(x/4096.f+.5f);
         }
         rotate(&root,o+60,false);
+        bool morph=false;
         unsigned n=type==245 ? (count+12<=RAY_LIMIT ? door_faces(dest->face+count,o,root) : 0)
-                             : model_faces(dest->face+count,RAY_LIMIT-count,o,type,root);
+                             : model_faces(dest->face+count,RAY_LIMIT-count,o,type,root,&morph);
         if (!n) { stats->skipped++; continue; }
         stats->faces[i]=n;
+        stats->morphs+=morph;
         if (type==245) stats->doors++;
         else if (addr(o+96)) stats->actors++;
         else stats->props++;
@@ -367,4 +435,79 @@ unsigned dynamic_scene(const uint8_t *ram,const uint16_t *vram,RayTree *dest,
     }
     stats->total=count;
     return ray_scene_index(dest->node,dest->face,dest->face,count,false);
+}
+
+// The USA effect pass at 0x1a850 uses the occupancy bitmap and
+// lifetime, then 0xa4a2c reads the live sprite and atlas frame.
+// Keep the billboard in world space. Orient it to the incident ray
+// in the shader, independent of the current raster projection.
+typedef struct { unsigned frame; uint32_t tile[64]; } Cell;
+static Cell cells[64];
+
+static bool sprite_face(RayFace *f,const uint8_t *p) {
+    unsigned sprite=addr(p+64),frame=addr(p+68);
+    if (!valid(sprite,1,8) || !valid(frame,1,12)) return false;
+    const uint8_t *s=cache.ram+sprite,*t=cache.ram+frame;
+    int w=t[8],h=t[9],x=t[4],y=t[5];
+    if (!w || !h || x+w>256 || y+h>256 || !(p[72]|p[73]|p[74])) return false;
+    float sx=word(p+84)/4096.f,sy=word(p+86)/4096.f;
+    float width=w*sx,height=h*sy;
+    if (width<0.25f || height<0.25f) return false;
+    // Cache one decoded tile per animation cell for this frame only.
+    unsigned idx=(frame/12)%64;
+    Cell *cell=cells+idx;
+    if (cell->frame!=frame) {
+        uint8_t uv[12]={x,y,t[2],t[3],x+w-1,y,t[0],t[1],x,y+h-1,x+w-1,y+h-1};
+        Material mat;
+        if (!decode(&mat,uv,cache.vram,cache.raw)) return false;
+        memcpy(cell->tile,mat.seed.tile,sizeof cell->tile);
+        cell->frame=frame;
+    }
+    memset(f,0,sizeof *f);
+    memcpy(f->texel,cell->tile,sizeof f->texel);
+    float dx=((int8_t)t[10]-(s[4]>>1))*sx,dy=((int8_t)t[11]-s[5])*sy;
+    float r=hypotf(fmaxf(fabsf(dx),fabsf(dx+width)),fmaxf(fabsf(dy),fabsf(dy+height)));
+    for (int j=0;j<3;j++) {
+        int32_t q;
+        memcpy(&q,p+4*j,4);
+        f->a[j]=q/4096.f;
+        f->ab[j]=-r;
+        f->ac[j]=r;
+    }
+    f->a[3]=(float)(p[72]|(p[73]<<8)|(p[74]<<16));
+    f->uv[0][0]=1.f/width;
+    f->uv[0][1]=1.f/height;
+    f->uv[1][0]=-dx/width;
+    f->uv[1][1]=-dy/height;
+    unsigned angle=word(p+98)&4095u;
+    const uint8_t *rot=cache.ram+0x9d3d0+4*angle;
+    f->uv[2][0]=(int16_t)word(rot+2)/4096.f;
+    f->uv[2][1]=(int16_t)word(rot)/4096.f;
+    f->mask[0]=(word(t)>>5)&3;
+    f->mask[1]=1;
+    return true;
+}
+
+LayerStats section_layers(RayTree *dst,unsigned first_node,unsigned first_face,unsigned glass) {
+    LayerStats result={0};
+    if (!cache.valid || first_face>=RAY_LIMIT || first_node>2*first_face ||
+        glass>sizeof thin/sizeof *thin) return result;
+    RayFace *out=dst->face+first_face;
+    unsigned room=RAY_LIMIT-first_face;
+    result.glass=glass<room ? glass : room;
+    memcpy(out,thin,result.glass*sizeof *out);
+    unsigned count=result.glass;
+    memset(cells,0,sizeof cells);
+    for (unsigned j=0;j<8 && count<room;j++) {
+        uint32_t used;
+        memcpy(&used,cache.ram+0xa9018+4*j,4);
+        for (unsigned bit=0;used && count<room;bit++,used>>=1) {
+            if (!(used&1)) continue;
+            const uint8_t *p=cache.ram+0xa9038+140*(32*j+bit);
+            if (p[76] && sprite_face(out+count,p)) count++;
+        }
+    }
+    result.sprites=count-result.glass;
+    result.nodes=ray_scene_index(dst->node+first_node,out,out,count,false);
+    return result;
 }

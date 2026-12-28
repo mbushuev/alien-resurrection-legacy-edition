@@ -9,7 +9,7 @@ vec2 tile_uv(int id, vec3 w) {
 // Intersect the actual opaque triangles, including a coarse cutout test.
 // The interval is shortened after each hit. Escape indices skip subtrees
 // without a private per-pixel traversal stack.
-vec3 cast_tree(vec3 origin, vec3 dir, inout float range, out vec3 hit_normal, out vec3 albedo, out uint kind) {
+vec3 cast_tree(vec3 origin, vec3 dir, inout float range, out vec3 hit_normal, out vec3 albedo, out uint kind, uint omit) {
     vec3 inv=1.0/mix(vec3(1e-7),dir,greaterThan(abs(dir),vec3(1e-7)));
     int id=-1;
     vec3 bary=vec3(0);
@@ -50,6 +50,15 @@ vec3 cast_tree(vec3 origin, vec3 dir, inout float range, out vec3 hit_normal, ou
             ivec2 ij=ivec2(clamp(uv*16.0,0.0,15.99));
             int bit=ij.y*16+ij.x;
             if ((tree.faces[k].cut[bit>>7][(bit>>5)&3]&(1u<<(bit&31)))==0u) continue;
+#if defined(SECTION_PATH) && !defined(tree)
+            // Paired test: let the glossy ray reach the background.
+            // Do not change any shadow or secondary diffuse query.
+            if (omit!=0u && (uint(tree.faces[k].a.w)>>24)==1u &&
+                ((omit&64u)!=0u || (uint(tree.faces[k].ab.w)>>24)==21u)) {
+                vec3 forward=world_vec(vec3(0,0,1));
+                if (dot(origin+dir*t-pivot()-forward*u.options.y,forward)<0.0) continue;
+            }
+#endif
             id=k;
             range=t;
             bary=w;

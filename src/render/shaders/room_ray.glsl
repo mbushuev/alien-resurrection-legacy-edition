@@ -41,7 +41,7 @@ vec3 modulation(float rgb) {
 vec3 cast_room(vec3 org, vec3 dir, inout float reach, out vec3 normal) {
     vec3 albedo;
     uint kind;
-    return local_hit(org,dir,reach,normal,albedo,kind);
+    return local_hit(org,dir,reach,normal,albedo,kind,0u);
 }
 #ifdef SECTION_PATH
 layout(set=2,binding=RAY_BINDING+1,std430) readonly buffer Section {

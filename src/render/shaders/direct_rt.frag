@@ -18,6 +18,7 @@ vec2 disk(vec2 xi) {
     return sqrt(xi.x)*vec2(cos(a),sin(a));
 }
 #include "receiver_tap.glsl"
+#include "ray_samples.glsl"
 
 void main() {
     o_soft=vec4(1,1,0,0);
@@ -33,8 +34,11 @@ void main() {
     mat3 m=transpose(mat3(u.world[0].xyz,u.world[1].xyz,u.world[2].xyz));
     vec3 N=normalize(m*(n/vec3(dot(m[0],m[0]),dot(m[1],m[1]),dot(m[2],m[2]))));
     vec3 start=x+0.38*N;
-    float seed=fract(52.982*fract(dot(gl_FragCoord.xy,vec2(0.06711056,0.00583715))));
-    vec2 xi=fract(vec2(seed,seed*13.0)+u.path.y*vec2(0.75487766,0.56984029));
+    // Static local RT has no frame jitter. PT integrates a balanced
+    // cycle of lens samples. A light stored as one bit uses the
+    // closest point of the tube, never a new random position.
+    float phase=u.path.x>0.0 ? mod(u.path.y,8.0) : 0.0;
+    vec2 xi=fract(ray_samples(ivec2(gl_FragCoord.xy),0.0)+phase*vec2(0.375,0.125));
     vec2 uv=disk(xi);
     float ao=1.0, torch=1.0;
     if (u.reuse.y>0.0) {
@@ -50,7 +54,7 @@ void main() {
         vec3 delta=l.pos.xyz-start;
         if(l.axis.w<0.0) {
             float t=-dot(delta,l.axis.xyz)/max(dot(l.axis.xyz,l.axis.xyz),0.001);
-            delta+=l.axis.xyz*clamp(t+0.44*(seed-0.5),0.0,1.0);
+            delta+=l.axis.xyz*clamp(t,0.0,1.0);
         }
         float d2=dot(delta,delta);
         if(d2<1.0 || d2>=l.pos.w*l.pos.w || dot(delta,N)<0.0) continue;
@@ -68,18 +72,27 @@ void main() {
             else mask.z|=1u<<(i-44);
         }
     }
-    vec2 soft=vec2(torch,ao);
-    if (u.path.z>0.0) {
+    // Two exact FIFO masks in half-float channels. Once the full
+    // cycle has been seen a stationary surface gives the same answer
+    // every frame. Still trace both tests, so doors and actors can move.
+    uvec2 bits=uvec2(torch<1.0 ? 1u : 0u,ao<1.0 ? 1u : 0u);
+    uvec2 counts=uvec2(1);
+    if (u.path.z>0.0 && u.path.x>0.0) {
         vec4 p=vec4(x,1);
         vec3 q=vec3(dot(u.old_view[0],p),dot(u.old_view[1],p),dot(u.old_view[2],p));
         vec2 st=(u.old_cam.xy+u.old_cam.zw*q.xy/max(q.z,1.0))/vec2(384,240);
-        if(q.z>1.0 && all(greaterThanEqual(st,vec2(0))) && all(lessThanEqual(st,vec2(1)))) {
-            vec4 last=textureLod(history_tex,st,0);
+        if (u.grid.w>0.0) { st=v_uv; q.z=z; }
+        if(q.z>1.0 && all(greaterThanEqual(st,vec2(0))) && all(lessThan(st,vec2(1)))) {
+            vec4 last=texelFetch(history_tex,ivec2(st*vec2(textureSize(history_tex,0))),0);
             float match=1.0-smoothstep(0.003,0.022,abs(last.w-q.z)/q.z);
             float turn=smoothstep(0.0005,0.022,length(st-v_uv));
-            soft=mix(soft,last.xy,match*mix(vec2(0.79,0.93),vec2(0.30,0.68),turn));
+            uint previous=uint(last.z);
+            uvec2 age=uvec2(previous&15u,previous>>4u);
+            vec2 keep=match*vec2(u.path.w,1.0)*mix(vec2(7.0),vec2(0.0,1.0),turn);
+            counts+=min(age,uvec2(round(keep)));
+            bits|=(uvec2(last.xy)<<1u)&((uvec2(1u)<<counts)-1u);
         }
     }
-    o_soft=vec4(soft,0,z);
+    o_soft=vec4(vec2(bits),float(counts.x+counts.y*16u),z);
     o_room=vec4(vec3(mask),z);
 }

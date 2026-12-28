@@ -2149,6 +2149,14 @@ static void parse_args(int argc, char **argv) {
             g_cfg.color_grading = false;
         } else if (!strcmp(a, "--no-dynamic-rear")) {
             g_disable_dynamic_rear = 7;
+        } else if (!strcmp(a, "--omit-rear-warriors")) {
+            g_disable_dynamic_rear |= 32;
+        } else if (!strcmp(a, "--omit-rear-actors")) {
+            g_disable_dynamic_rear |= 64;
+        } else if (!strcmp(a, "--no-path-glass")) {
+            g_disable_dynamic_rear |= 8;
+        } else if (!strcmp(a, "--no-path-particles")) {
+            g_disable_dynamic_rear |= 16;
         } else if (!strcmp(a, "--no-actor-rear")) {
             g_disable_dynamic_rear |= 1;
         } else if (!strcmp(a, "--no-door-rear")) {
