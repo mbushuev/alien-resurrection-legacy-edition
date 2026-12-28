@@ -188,7 +188,7 @@ static struct {
     SDL_GPUTexture *history[2], *soft[2], *direct, *path_samples;
     SDL_GPUGraphicsPipeline *direct_pipe, *visibility_pipe;
     SDL_GPUTexture *visibility[2];
-    unsigned direct_count, direct_flags;
+    unsigned direct_count, direct_flags, direct_still;
     uint64_t direct_frame;
     uint16_t prev_travel[96];
     float direct_view[3][4], direct_cam[4], direct_lens[3];
@@ -954,7 +954,8 @@ static unsigned trace_strips(RayFace *out, unsigned room, int page, const Stage6
 // Match FaceBlock in room_mesh.glsl. Most probes reject the face
 // without touching UV2, coverage or colour. Keep adjacent triangles
 // adjacent in GPU cache, including in the live object tree.
-enum { BLOCK_FACES=16, HOT_BYTES=64 };
+// Keep a 4 KiB run of intersection data together before the masks.
+enum { BLOCK_FACES=64, HOT_BYTES=64 };
 _Static_assert(offsetof(RayFace,uv[2])==HOT_BYTES && RAY_LIMIT%BLOCK_FACES==0 &&
                SECTION_LIMIT%BLOCK_FACES==0, "GPU face block layout");
 
@@ -970,8 +971,11 @@ static void upload_faces(void *out,const void *src,size_t bytes,size_t header) {
     size_t left=(bytes-header)/sizeof(RayFace);
     while (left) {
         size_t n=left<BLOCK_FACES ? left : BLOCK_FACES;
-        if (n<BLOCK_FACES) memset(dst,0,BLOCK_FACES*sizeof(RayFace));
         uint8_t *cold=dst+BLOCK_FACES*HOT_BYTES;
+        if (n<BLOCK_FACES) {
+            memset(dst+n*HOT_BYTES,0,(BLOCK_FACES-n)*HOT_BYTES);
+            memset(cold+n*(sizeof(RayFace)-HOT_BYTES),0,(BLOCK_FACES-n)*(sizeof(RayFace)-HOT_BYTES));
+        }
         for (size_t j=0;j<n;j++,in+=sizeof(RayFace)) {
             memcpy(dst+j*HOT_BYTES,in,HOT_BYTES);
             memcpy(cold+j*(sizeof(RayFace)-HOT_BYTES),in+HOT_BYTES,sizeof(RayFace)-HOT_BYTES);
@@ -1452,8 +1456,13 @@ static bool direct_rays(int page) {
     p.path[1]=(float)((H.direct_count+((g_test_pt_phase || g_test_shadow_phase) ? 4u : 0u))%64);
     p.path[2]=reuse;
     p.path[3]=flags==H.direct_flags;
-    p.cur.grid[3]=reuse && !memcmp(H.direct_view,H.receivers[page].path_view,sizeof H.direct_view) &&
-                  !memcmp(H.direct_cam,p.cur.cam,sizeof H.direct_cam);
+    // Zero denotes motion. While the camera is fixed the moving ray
+    // pairs are replaced by one stationary stratum per frame. Stop
+    // blending once all eight bits belong to that stationary pattern.
+    bool still=reuse && !memcmp(H.direct_view,H.receivers[page].path_view,sizeof H.direct_view) &&
+               !memcmp(H.direct_cam,p.cur.cam,sizeof H.direct_cam);
+    H.direct_still=!reuse ? 8u : still ? SDL_min(H.direct_still+1,8u) : 0u;
+    p.cur.grid[3]=still ? (float)H.direct_still : 0.0f;
     unsigned next=H.direct_count&1;
     SDL_GPUColorTargetInfo target[2]={
         {.texture=H.soft[next],.cycle=true,.load_op=SDL_GPU_LOADOP_DONT_CARE,.store_op=SDL_GPU_STOREOP_STORE},

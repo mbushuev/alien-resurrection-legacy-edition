@@ -56,6 +56,8 @@ def main():
     parser.add_argument("--jobs", type=int, default=2)
     parser.add_argument("--routes", nargs="+", choices=[r[0] for r in routes()])
     parser.add_argument("--shadows-only", action="store_true", help="Offset direct visibility samples only, keeping GI and reflections identical")
+    parser.add_argument("--after-turn", action="store_true",
+                        help="Capture the end of each turn and the following stationary frames")
     args = parser.parse_args()
     args.scale = 3
     for key in ("exe", "cue", "states"):
@@ -67,6 +69,9 @@ def main():
         if args.routes and name not in args.routes:
             continue
         ticks = range(65, 113) if name == "rails" else range(34, 96)
+        # Limit each invocation to the 64 slots in the native capture queue.
+        if args.after_turn and name != "walk":
+            ticks = range(78, 142) if name == "rails" else range(47, 111)
         tests.append((name, ticks))
         probe = "--test-shadow-phase" if args.shadows_only else "--test-pt-phase"
         for letter, phase in (("A", []), ("B", [probe])):
@@ -81,7 +86,17 @@ def main():
             rows = list(compare(args.out, name, ticks))
             writer.writerows(rows)
             moving = [row[2:] for row in rows if name == "rails" or 51 <= row[1] <= 86]
-            print(name, np.mean(moving, axis=0).round(5))
+            if args.after_turn and name != "walk":
+                # First interval starts after the last scripted turn. The
+                # ladder route can still have residual camera motion.
+                start = {"pitch": 89, "yaw": 92, "rails": 113}[name]
+                for offset in (0, 8):
+                    first = start + offset
+                    tail = [row[2:] for row in rows if first <= row[1] < first + 8]
+                    assert len(tail) == 8
+                    print(name, first, np.mean(tail, axis=0).round(5))
+            else:
+                print(name, np.mean(moving, axis=0).round(5))
 
 
 if __name__ == "__main__":

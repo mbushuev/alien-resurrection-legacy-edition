@@ -165,6 +165,17 @@ void main() {
             vec2 eps=vec2(0.0,margin);
             result=mix(result,clamp(last.xy,lo-eps,hi+eps),confidence*keep);
         }
+    } else if (u.path.x>0.0 && u.grid.w>0.0 && u.grid.w<8.0) {
+        // A stopped camera has exact texel correspondence. Bridge the
+        // change from moving pairs to the stationary disk, without
+        // retaining an obsolete receiver or a switched-off flashlight.
+        vec4 last=texelFetch(previous,p,0);
+        float valid=1.0-smoothstep(0.001,0.006,abs(last.w-c.w)/c.w);
+        if (last.z>0.0 && last.z!=code) valid=0.0;
+        vec2 keep=1.0-smoothstep(vec2(0.09,0.04),vec2(0.28,0.16),abs(result-last.xy));
+        keep.x*=u.path.w*(1.0-smoothstep(0.1,1.0,u.old_rect.w));
+        float fade=1.0-smoothstep(3.0,8.0,u.grid.w);
+        result=mix(result,clamp(last.xy,lo-vec2(0,0.06),hi+vec2(0,0.06)),0.85*valid*fade*keep);
     }
     o_col=vec4(result,edge*code,c.w);
 }

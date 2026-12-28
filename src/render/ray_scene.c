@@ -166,8 +166,8 @@ static void merge(Bin *b, const Bin *a) {
     if (!a->n) return;
     if (!b->n) { *b=*a; return; }
     for (int k=0;k<3;k++) {
-        if (a->lo[k]<b->lo[k]) b->lo[k]=a->lo[k];
-        if (a->hi[k]>b->hi[k]) b->hi[k]=a->hi[k];
+        b->lo[k]=lower(a->lo[k],b->lo[k]);
+        b->hi[k]=upper(a->hi[k],b->hi[k]);
     }
     b->n+=a->n;
 }
@@ -234,8 +234,8 @@ static unsigned split(Builder *dst, unsigned first, unsigned end, unsigned depth
     for (unsigned i=first;i<end;++i)
         for (int j=0;j<3;++j) {
             float x=dst->active[i]->center[j];
-            if (x<lo[j]) lo[j]=x;
-            if (x>hi[j]) hi[j]=x;
+            lo[j]=lower(x,lo[j]);
+            hi[j]=upper(x,hi[j]);
         }
     int axis=0;
     for (int j=1;j<3;++j) if (hi[j]-lo[j]>hi[axis]-lo[axis]) axis=j;

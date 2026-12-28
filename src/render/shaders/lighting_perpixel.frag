@@ -321,6 +321,30 @@ vec2 traced_soft(vec2 uv, vec3 pos, vec3 normal, vec2 dz, out uint rejectMask) {
         total+=w;
         sum+=w*v.xy;
     }
+    // A subpixel sliver may fall between all four centres of the
+    // visibility grid. Look one cell farther along each screen axis,
+    // but accept only taps on this receiver with compatible slopes.
+    if (total<0.15) {
+        ivec2 at=ivec2(floor(st+0.5));
+        ivec2 step_dir=ivec2(mix(vec2(-1),vec2(1),greaterThanEqual(f,vec2(0.5))));
+        float extra=1.0-smoothstep(0.0,0.15,total);
+        for (int k=0;k<4;k++) {
+            ivec2 offset=k<2 ? ivec2(step_dir.x,k) : ivec2(k-2,step_dir.y);
+            ivec2 q=k<2 ? ivec2(at.x,base.y)+offset : ivec2(base.x,at.y)+offset;
+            q=clamp(q,ivec2(0),size-1);
+            vec4 v=texelFetch(shadow_map,q,0);
+            float err=abs(v.w*(1.0-dot(dz,vec2(q)-st))-pos.z)/max(pos.z,1.0);
+            float w=extra*(1.0-smoothstep(0.004,0.020,err));
+            w*=k==0 ? 1.0-f.y : k==1 ? f.y : k==2 ? 1.0-f.x : f.x;
+            if(v.z>0.0) {
+                uint code=uint(v.z)-1u;
+                vec3 n=vec3(code&7u,(code>>3u)&7u,code>>6u)-3.0;
+                w*=smoothstep(0.82,0.98,dot(normal,normalize(n)));
+            }
+            total+=w;
+            sum+=w*v.xy;
+        }
+    }
     return total>0.001 ? sum/total : vec2(1);
 }
 
@@ -419,11 +443,11 @@ vec3 perturb_micro_normal(vec3 N, vec3 pos, float height, float strength) {
 }
 
 // Physically based GGX Microfacet Specular BRDF (Trowbridge-Reitz + Smith-Schlick + Schlick Fresnel)
-vec3 eval_ggx_specular(vec3 N, vec3 V, vec3 L, float roughness, vec3 F0) {
+float eval_ggx_specular(vec3 N, vec3 V, vec3 L, float roughness, float F0) {
     float ndotv = max(dot(N, V), 0.001);
     float ndotl = max(dot(N, L), 0.0);
     if (ndotl <= 0.0)
-        return vec3(0.0);
+        return 0.0;
 
     vec3 H = (L + V) / max(length(L + V), 1e-5);
     float ndoth = clamp(dot(N, H), 0.0, 1.0);
@@ -440,10 +464,14 @@ vec3 eval_ggx_specular(vec3 N, vec3 V, vec3 L, float roughness, vec3 F0) {
     float Gl = ndotl / (ndotl * (1.0 - k) + k);
     float G = Gv * Gl;
 
-    vec3 F = F0 + (vec3(1.0) - F0) * pow(1.0 - vdoth, 5.0);
-    vec3 spec = (D * G * F) / max(4.0 * ndotv * ndotl, 0.05);
+    // This dielectric response is achromatic. Apply the source tint
+    // once after evaluating Schlick, including for coloured lights.
+    float v = 1.0 - vdoth;
+    float v2 = v*v;
+    float F = F0 + (1.0 - F0) * (v2*v2*v);
+    float spec = (D * G * F) / max(4.0 * ndotv * ndotl, 0.05);
     // Soft cap prevents harsh single-pixel aliasing sparkles on low-res PS1 geometry
-    return min(spec, vec3(1.8)) * ndotl;
+    return min(spec, 1.8) * ndotl;
 }
 
 // UV handedness can flip between mirrored trims. Use the actual triangle
@@ -539,7 +567,7 @@ void main() {
         float finish = textured ? neutral * middle : 0.0;
         bool weapon = (LIGHT_FLAGS & F_ENABLE_FOG) == 0u;
         float roughness = mix(0.78, weapon ? 0.53 : 0.56, finish);
-        vec3 F0 = vec3(mix(0.029, 0.042, finish));
+        float F0 = mix(0.029, 0.042, finish);
 
         // High-contrast texel edges (stencils, grilles) must not act as
         // polished bevels. Gradually widen the lobe as detail gets smaller.
@@ -805,7 +833,7 @@ void main() {
                 emitters += tint * (gain * (1.0 + boost * gleam));
             }
             if ((LIGHT_FLAGS & F_ENABLE_SPECULAR) != 0u && atten > 0.0) {
-                vec3 response = eval_ggx_specular(material_n, eye_dir,
+                float response = eval_ggx_specular(material_n, eye_dir,
                                                   projected ? normalize(ldir*metric) : ldir, roughness, F0);
                 if (contrast) response *= LAB_SPECULAR*1.50;
                 lit_spec += tint * response * (reflectance * L.intensity * atten * horizon);
