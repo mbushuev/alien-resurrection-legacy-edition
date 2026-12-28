@@ -1094,10 +1094,6 @@ static void text_anim_track_cmd(const HdTextCmd *c, uint32_t now_f) {
     aslot->last_seen_vb = now_f;
 }
 
-void hd_text_menu_cursor(int y) {
-    T.back.cursor_y = y;
-}
-
 void hd_text_on_flip(void) {
     T.anim_frame++;
     T.front = T.back;
@@ -1554,6 +1550,26 @@ bool hd_text_calibration(void) {
 static bool menu_label(const HdTextCmd *c, uint16_t index) {
     const char *label = T.loc ? loc_get_bank_string(T.loc, "TEXTUK.TUK", index) : NULL;
     return label && *label && !strcmp(label, c->utf8);
+}
+
+// The GPU encounters the stripe after the text queue has flipped.
+// Suppress it only when this queue has both a replacement panel and
+// an actual focus row. Title, save and original-font screens keep it.
+static bool menu_settings_title(const HdTextCmd *c) {
+    return menu_label(c,113) || menu_label(c,114) || menu_label(c,115) ||
+           menu_label(c,116) || menu_label(c,146);
+}
+
+bool hd_text_menu_cursor(int y) {
+    T.back.cursor_y = y;
+    bool panel = false, row = false;
+    for (int i=0; i<T.front.count; ++i) {
+        const HdTextCmd *c = &T.front.cmds[i];
+        if (c->align == 2 && c->y <= 56)
+            panel |= menu_settings_title(c) || menu_label(c,145) || menu_label(c,18);
+        row |= c->y == y && c->align != 0;
+    }
+    return T.dev && T.font_tex && panel && row;
 }
 
 bool hd_text_menu_has_back(void) {
@@ -2889,8 +2905,7 @@ void hd_text_prepare(SDL_GPUDevice *dev, SDL_GPUCommandBuffer *cmd,
         if (c->align != 2 || c->y > 56) continue;
         is_pause_screen |= menu_label(c, 18);
         is_objectives_screen |= menu_label(c, 151);
-        settings |= menu_label(c, 113) || menu_label(c, 114) || menu_label(c, 115) || menu_label(c, 116) ||
-                    menu_label(c, 146);
+        settings |= menu_settings_title(c);
         layout |= menu_label(c, 145);
     }
     bool actions = false, go_back = false;
@@ -2898,7 +2913,7 @@ void hd_text_prepare(SDL_GPUDevice *dev, SDL_GPUCommandBuffer *cmd,
     float unit = vp_h / 720.0f;
     if (settings || layout) {
         /* A muted glass backing keeps the lettering legible when the
-         * attract camera flies past a lamp. Preserve the selection glow. */
+         * attract camera flies past a lamp. The HD focus row is drawn below. */
         float edge = 0.12f*vp_w;
         float y0 = 59*scale_y, y1 = 183*scale_y;
         draw_grad_rect_h(0, y0, edge, y1, 1, 9, 8, 0, 1, 9, 8, 118);

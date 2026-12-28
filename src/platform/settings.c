@@ -666,7 +666,24 @@ void input_wheel(float delta) {
     if (delta < 0) wheel |= 2;
 }
 
+/* Consume the complete chord even if Alt is released first. */
+static bool fullscreen_enter;
+bool input_fullscreen_key(const SDL_KeyboardEvent *key) {
+    if (key->repeat) return false;
+    if (key->scancode == SDL_SCANCODE_RETURN || key->scancode == SDL_SCANCODE_KP_ENTER) {
+        fullscreen_enter = (key->mod & SDL_KMOD_ALT) != 0;
+        return fullscreen_enter;
+    }
+    return key->scancode == SDL_SCANCODE_F11 ||
+           (key->scancode == SDL_SCANCODE_F && (key->mod & SDL_KMOD_GUI) && (key->mod & SDL_KMOD_CTRL));
+}
+
+bool input_enter_held(const bool *keys) {
+    return !fullscreen_enter && (keys[SDL_SCANCODE_RETURN] || keys[SDL_SCANCODE_KP_ENTER]);
+}
+
 static bool key_held(const bool *kb, uint32_t mouse_buttons, int code) {
+    if (fullscreen_enter && (code == SDL_SCANCODE_RETURN || code == SDL_SCANCODE_KP_ENTER)) return false;
     if (code == BIND_WHEEL_UP) return (wheel & 1) != 0;
     if (code == BIND_WHEEL_DOWN) return (wheel & 2) != 0;
     if (code > BIND_MOUSE && code <= BIND_MOUSE + 5)
@@ -676,6 +693,7 @@ static bool key_held(const bool *kb, uint32_t mouse_buttons, int code) {
 
 void input_read(const Settings *s, SDL_Gamepad *pad, uint32_t mouse_buttons, InputState *out) {
     const bool *kb = SDL_GetKeyboardState(NULL);
+    if (!kb[SDL_SCANCODE_RETURN] && !kb[SDL_SCANCODE_KP_ENTER]) fullscreen_enter = false;
     memset(out, 0, sizeof *out);
     bool *held = out->held;
     for (int a = 0; a < ACT_COUNT; a++) {

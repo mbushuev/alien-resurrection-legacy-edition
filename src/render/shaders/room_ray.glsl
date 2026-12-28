@@ -46,7 +46,7 @@ vec3 cast_room(vec3 org, vec3 dir, inout float reach, out vec3 normal) {
 #ifdef SECTION_PATH
 layout(set=2,binding=RAY_BINDING+1,std430) readonly buffer Section {
     Box nodes[65536];
-    Face faces[];
+    FaceBlock faces[];
 } section_tree;
 #define tree section_tree
 #define face_texel section_tile

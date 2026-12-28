@@ -7,7 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-_Static_assert(sizeof(RayNode)==32 && sizeof(RayFace)==368, "ray SSBO layout");
+_Static_assert(sizeof(RayNode)==32 && sizeof(RayFace)==848, "ray SSBO layout");
 
 enum { SETS = 2048, WAYS = 4 };
 typedef struct {
@@ -207,7 +207,7 @@ static unsigned split(Builder *dst, unsigned first, unsigned end, unsigned depth
         for (unsigned i=first;i<end;++i) {
             const RayFace *f=&dst->active[i]->face;
             dst->face[i]=*f;
-            for (int k=0;k<8;k++) opaque&=f->cut[k];
+            for (int k=0;k<128;k++) opaque&=f->cut[k];
             for (int j=0;j<3;++j) {
                 float a=f->a[j], b=a+f->ab[j], c=a+f->ac[j];
                 node->lo[j]=fminf(node->lo[j],fminf(a,fminf(b,c))-0.015f);

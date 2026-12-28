@@ -178,26 +178,44 @@ bool map_sound_begin(void) {
            (g_rooms&0x1fffffffu)<=RAM_SIZE-ROOM_SIZE*g_room_count;
 }
 
+static float wall_range(const float origin[3], int axis, int sign, float limit) {
+    float p[3]={origin[0],origin[1],origin[2]};
+    float lo=0, hi=limit;
+    for (float d=4; d<hi; d+=(d<144 ? 4 : d<256 ? 12 : 32)) {
+        p[axis]=origin[axis]+sign*d;
+        if (is_solid(p[0],p[1],p[2])) { hi=d; break; }
+        lo=d;
+    }
+    for (int j=0;j<4;j++) {
+        float mid=.5f*(lo+hi);
+        p[axis]=origin[axis]+sign*mid;
+        if (is_solid(p[0],p[1],p[2])) hi=mid;
+        else lo=mid;
+    }
+    return hi;
+}
+
 bool map_room_spans(const float origin[3], float spans[6]) {
     if (!map_sound_begin() || is_solid(origin[0],origin[1],origin[2])) return false;
     /* Only the audio probe uses a short range limit. Walk through room
      * seams and refine the first hit. No collision or discovery writes. */
     for (int i=0;i<6;i++) {
         int axis=i/2, sign=(i&1)?1:-1;
-        float p[3]={origin[0],origin[1],origin[2]};
-        float lo=0, hi=1152;
-        for (float d=8; d<hi; d+=(d<256 ? 12 : 32)) {
-            p[axis]=origin[axis]+sign*d;
-            if (is_solid(p[0],p[1],p[2])) { hi=d; break; }
-            lo=d;
+        float hit=wall_range(origin,axis,sign,1152);
+        // A single axial ray can pass between adjacent bulkhead ribs
+        // while the same wall still reflects sound at both ears. Probe
+        // the first return over a short lateral footprint. Do not mix
+        // the near and far delays into a fictitious intermediate wall.
+        if (axis!=1 && hit>128) {
+            for (int j=-1;j<=1;j+=2) {
+                float p[3]={origin[0],origin[1],origin[2]};
+                p[2-axis]+=24*j;
+                if (is_solid(p[0],p[1],p[2])) continue;
+                float side=wall_range(p,axis,sign,144);
+                if (side<128 && hit>side*2) hit=side;
+            }
         }
-        for (int j=0;j<4;j++) {
-            float mid=.5f*(lo+hi);
-            p[axis]=origin[axis]+sign*mid;
-            if (is_solid(p[0],p[1],p[2])) hi=mid;
-            else lo=mid;
-        }
-        spans[i]=hi;
+        spans[i]=hit;
     }
     return true;
 }

@@ -136,7 +136,10 @@ static void locate_voices(unsigned frame, uint32_t sends) {
             *path=fx.mapped ? sound_path_to(source,actor) :
                             (SoundPath){.listener=-1,.source=-1};
         }
-        float steer=path->redirected ? (path->bend ? .90f : .65f*path->door) : 0;
+        // A persistent stereo loop already has the guest's signed
+        // channel gains. A changing portal must not pan the entire bed
+        // or gate it as though it were a point source around a corner.
+        float steer=!v->ambient && path->redirected ? (path->bend ? .90f : .65f*path->door) : 0;
         float range2=0;
         for (int j=0;j<3;j++) {
             delta[j]=source[j]-listener[j];
@@ -149,7 +152,8 @@ static void locate_voices(unsigned frame, uint32_t sends) {
         }
         if (probe) {
             float length=sqrtf(local[0]*local[0]+local[1]*local[1]+local[2]*local[2]);
-            propagation_target(filter,path->door,path->bend,local[0]/fmaxf(1,length),steer,sqrtf(range2));
+            propagation_target(filter,path->door,v->ambient ? 0.f : path->bend,
+                               local[0]/fmaxf(1,length),steer,v->ambient ? 0.f : sqrtf(range2));
             if (trace_spatial) {
                 LOGI("path","%u %u %x %x %u %x %d %d %.3f %.3f %.0f %.0f %.0f %.0f %.0f %.0f",
                      frame,i,V[i].start,actor,actor_type(actor),flags,path->listener,path->source,

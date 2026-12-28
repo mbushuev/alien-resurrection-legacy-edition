@@ -9,7 +9,7 @@ typedef struct {
     float a[4], ab[4], ac[4];  // world vertices, packed modulation in w
     float uv[3][2];
     uint32_t mask[2];
-    uint32_t cut[8];          // 16 x 16 binary coverage
+    uint32_t cut[128];         // 64 x 64 binary coverage, see room_mesh.glsl
     uint32_t texel[64];         // filtered RGBA8 copy of the source tile
 } RayFace;
 typedef struct { float lo[4], hi[4]; } RayNode;

@@ -679,6 +679,9 @@ void main() {
                     float reach = smoothstep(0.04, 0.42, cam_dist / L.radius);
                     atten *= spill * (0.105 + 0.95 * lens) * mix(0.94,1.50,reach);
                     float existing = max(room_base.r, max(room_base.g,room_base.b));
+                    // A little more throw on unlit walls without lifting
+                    // the ambient floor, safety lamps or first-person mesh.
+                    atten *= 1.0 + (0.15 + 0.30*reach)*(1.0-smoothstep(0.16,1.05,existing));
                     atten /= 1.0 + 0.60*existing;
                     reflectance *= marking ? 0.85 : 1.08;
                 } else {

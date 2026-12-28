@@ -259,11 +259,9 @@ static bool same_node(const LightPulse *e, uint32_t p) {
     return true;
 }
 
-// The title lamp repeatedly jumps between radii 1 and 256 on
-// consecutive frames. Remove that alternating component at the source
-// before both vertex and per-pixel lighting. A new light starts clean.
-static float flyby_pulse(LightPulse *e, int i, float sample, bool reset) {
-    if (!g_camera.flyby) return sample;
+// Reject alternating frames on attached lamps before vertex and
+// per-pixel lighting. A new light starts without any stale history.
+static float filtered_pulse(LightPulse *e, int i, float sample, bool reset) {
     float pair = reset ? sample : 0.5f * (sample + e->prior[i]);
     float result = reset ? sample : 0.5f * (pair + e->pair[i]);
     e->prior[i] = sample;
@@ -284,24 +282,30 @@ uint16_t stage6_traversal_radius(uint32_t p, uint16_t raw) {
         return raw;
     }
     uint32_t frame = (uint32_t)g_gpu_flip_counter;
-    bool reset = !same_node(e,p) || frame - e->frame > 1u;
-    if (!reset && frame == e->frame) return e->radius;
-    if (reset) {
-        e->owner = mem_r32(p + 0x10);
-        e->kind = mem_r32(p + 8);
-        for (int j = 0; j < 3; j++) e->pos[j] = mem_r16(p + 0x18 + 2*j);
-        e->reach = raw;
+    // Attachment motion is not a new emitter. Keep its continuous
+    // envelope, but still identify the scratch copy by exact position.
+    bool reset = e->owner != mem_r32(p+0x10) || e->kind != mem_r32(p+8) ||
+                 frame - e->frame > 1u;
+    for (int j=0; j<3; j++) {
+        uint16_t pos = mem_r16(p+0x18+2*j);
+        int delta = (int16_t)(pos-e->pos[j]);
+        if (delta < -48 || delta > 48 || (frame == e->frame && delta)) reset = true;
+        e->pos[j] = pos;
     }
+    if (!reset && frame == e->frame) return e->radius;
+    e->owner = mem_r32(p+0x10);
+    e->kind = mem_r32(p+8);
+    if (reset) e->reach = raw;
     // A fast rise and a slower release retain natural changes. Attenuate
     // colour as well so an intentionally dark interval really goes dark.
     float relative = fminf(1, raw / e->reach);
     e->reach += (raw - e->reach) * (raw > e->reach ? 0.24f : 0.045f);
-    e->radius = (uint16_t)(flyby_pulse(e, 3, e->reach, reset) + 0.5f);
+    e->radius = (uint16_t)(filtered_pulse(e, 3, e->reach, reset) + 0.5f);
     for (int j = 0; j < 3; j++) {
         float target = fmaxf(0,(int16_t)mem_r16(p + 0x2c + 2*j)) * relative;
         if (reset) e->color[j] = target;
         else e->color[j] += (target - e->color[j]) * (target > e->color[j] ? 0.19f : 0.085f);
-        e->output[j] = flyby_pulse(e, j, e->color[j], reset);
+        e->output[j] = filtered_pulse(e, j, e->color[j], reset);
         e->rgb[j] = (uint16_t)(e->output[j] + 0.5f);
     }
     e->frame = frame;

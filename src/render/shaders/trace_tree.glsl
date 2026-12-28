@@ -1,12 +1,12 @@
 vec4 face_texel(int id, ivec2 p) {
     int i=p.x+8*p.y;
-    return unpackUnorm4x8(tree.faces[id].tile[i>>2][i&3]);
+    return unpackUnorm4x8(DETAIL(id).tile[i>>2][i&3]);
 }
 vec2 tile_uv(int id, vec3 w) {
-    vec4 uv=tree.faces[id].uv01;
-    return clamp((uv.xy*w.x+uv.zw*w.y+tree.faces[id].uv2.xy*w.z)*8.0-0.5,0.0,6.999);
+    vec4 uv=GEO(id).uv01;
+    return clamp((uv.xy*w.x+uv.zw*w.y+DETAIL(id).uv2.xy*w.z)*8.0-0.5,0.0,6.999);
 }
-// Intersect the actual opaque triangles, including a coarse cutout test.
+// Intersect the actual opaque triangles, including 64x64 cutout coverage.
 // The interval is shortened after each hit. Escape indices skip subtrees
 // without a private per-pixel traversal stack.
 vec3 cast_tree(vec3 origin, vec3 dir, inout float range, out vec3 hit_normal, out vec3 albedo, out uint kind, uint omit) {
@@ -32,11 +32,11 @@ vec3 cast_tree(vec3 origin, vec3 dir, inout float range, out vec3 hit_normal, ou
         int count=int(-b.lo.w);
         for (int j=0;j<count;++j) {
             int k=int(b.hi.w)-1+j;
-            vec3 e=tree.faces[k].ab.xyz, f=tree.faces[k].ac.xyz;
+            vec3 e=GEO(k).ab.xyz, f=GEO(k).ac.xyz;
             vec3 p=cross(dir,f);
             float det=dot(p,e);
             if (abs(det)<1e-6) continue;
-            vec3 off=origin-tree.faces[k].a.xyz;
+            vec3 off=origin-GEO(k).a.xyz;
             float x=dot(off,p)/det;
             if (x<0.0 || x>1.0) continue;
             vec3 q=cross(off,e);
@@ -47,17 +47,17 @@ vec3 cast_tree(vec3 origin, vec3 dir, inout float range, out vec3 hit_normal, ou
             vec3 w=vec3(1.0-x-y,x,y);
             // The very same coverage flag used by binary rays.
             if (fract(b.hi.w)==0.0) {
-                vec4 st=tree.faces[k].uv01;
-                vec2 uv=st.xy*w.x+st.zw*x+tree.faces[k].uv2.xy*y;
-                ivec2 ij=ivec2(clamp(uv*16.0,0.0,15.99));
-                int bit=ij.y*16+ij.x;
-                if ((tree.faces[k].cut[bit>>7][(bit>>5)&3]&(1u<<(bit&31)))==0u) continue;
+                vec4 st=GEO(k).uv01;
+                vec2 uv=st.xy*w.x+st.zw*x+DETAIL(k).uv2.xy*y;
+                ivec2 ij=ivec2(clamp(uv*64.0,0.0,63.99));
+                int bit=ij.y*64+ij.x;
+                if ((DETAIL(k).cut[bit>>7][(bit>>5)&3]&(1u<<(bit&31)))==0u) continue;
             }
 #if defined(SECTION_PATH) && !defined(tree)
             // Paired test: let the glossy ray reach the background.
             // Do not change any shadow or secondary diffuse query.
-            if (omit!=0u && (uint(tree.faces[k].a.w)>>24)==1u &&
-                ((omit&64u)!=0u || (uint(tree.faces[k].ab.w)>>24)==21u)) {
+            if (omit!=0u && (uint(GEO(k).a.w)>>24)==1u &&
+                ((omit&64u)!=0u || (uint(GEO(k).ab.w)>>24)==21u)) {
                 vec3 forward=world_vec(vec3(0,0,1));
                 if (dot(origin+dir*t-pivot()-forward*u.options.y,forward)<0.0) continue;
             }
@@ -68,24 +68,24 @@ vec3 cast_tree(vec3 origin, vec3 dir, inout float range, out vec3 hit_normal, ou
         }
     }
     if (id<0) return vec3(0);
-    vec3 n=normalize(cross(tree.faces[id].ab.xyz,tree.faces[id].ac.xyz));
+    vec3 n=normalize(cross(GEO(id).ab.xyz,GEO(id).ac.xyz));
     hit_normal=dot(n,dir)>0.0 ? -n : n;
     vec2 st=tile_uv(id,bary);
     ivec2 a=ivec2(st);
     vec2 f=fract(st);
     vec3 c=mix(mix(face_texel(id,a),face_texel(id,a+ivec2(1,0)),f.x),
                mix(face_texel(id,a+ivec2(0,1)),face_texel(id,a+ivec2(1)),f.x),f.y).rgb;
-    vec3 lit=modulation(tree.faces[id].a.w)*bary.x+
-             modulation(tree.faces[id].ab.w)*bary.y+
-             modulation(tree.faces[id].ac.w)*bary.z;
+    vec3 lit=modulation(GEO(id).a.w)*bary.x+
+             modulation(GEO(id).ab.w)*bary.y+
+             modulation(GEO(id).ac.w)*bary.z;
     albedo=c;
-    kind=uint(tree.faces[id].a.w)>>24;
+    kind=uint(GEO(id).a.w)>>24;
     vec3 colour=min(c*lit,vec3(1.5));
     return colour*colour;
 }
 
 // Early binary visibility. Use the same triangle tests for local and
-// section meshes and preserve the opening in punched metal at 16x16.
+// section meshes and preserve the opening in punched metal at 64x64.
 bool blocked_tree(vec3 origin,vec3 dir,float reach) {
     vec3 inv=1.0/mix(vec3(1e-7),dir,greaterThan(abs(dir),vec3(1e-7)));
     int end=int(NODE_COUNT), node=0;
@@ -100,12 +100,12 @@ bool blocked_tree(vec3 origin,vec3 dir,float reach) {
         int count=int(-b.lo.w);
         for(int j=0;j<count;++j) {
             int k=int(b.hi.w)-1+j;
-            vec3 e=tree.faces[k].ab.xyz,f=tree.faces[k].ac.xyz;
+            vec3 e=GEO(k).ab.xyz,f=GEO(k).ac.xyz;
             vec3 p=cross(dir,f);
             // Reject outside triangles with one branch. Do the
             // barycentric division only for a possible cutout hit.
             float det=dot(p,e);
-            vec3 offset=origin-tree.faces[k].a.xyz;
+            vec3 offset=origin-GEO(k).a.xyz;
             vec3 q=cross(offset,e);
             vec3 uvt=vec3(dot(offset,p),dot(q,dir),dot(q,f))*sign(det);
             float scale=abs(det);
@@ -115,11 +115,11 @@ bool blocked_tree(vec3 origin,vec3 dir,float reach) {
             // in this leaf have full coverage at every cutout texel.
             if(fract(b.hi.w)>0.0) return true;
             float x=uvt.x/scale, y=uvt.y/scale;
-            vec4 st=tree.faces[k].uv01;
-            vec2 uv=st.xy*(1.0-x-y)+st.zw*x+tree.faces[k].uv2.xy*y;
-            ivec2 ij=ivec2(clamp(uv*16.0,0.0,15.99));
-            int bit=ij.y*16+ij.x;
-            if((tree.faces[k].cut[bit>>7][(bit>>5)&3]&(1u<<(bit&31)))!=0u) return true;
+            vec4 st=GEO(k).uv01;
+            vec2 uv=st.xy*(1.0-x-y)+st.zw*x+DETAIL(k).uv2.xy*y;
+            ivec2 ij=ivec2(clamp(uv*64.0,0.0,63.99));
+            int bit=ij.y*64+ij.x;
+            if((DETAIL(k).cut[bit>>7][(bit>>5)&3]&(1u<<(bit&31)))!=0u) return true;
         }
     }
     return false;

@@ -20,22 +20,22 @@ vec3 layers(vec3 origin,vec3 dir,float reach,vec3 rgb) {
         int count=int(-b.lo.w);
         for(int j=0;j<count;j++) {
             int k=int(u.grid.y)+int(b.hi.w)-1+j;
-            vec3 off=origin-tree.faces[k].a.xyz;
-            uvec2 flags=tree.faces[k].mask;
+            vec3 off=origin-GEO(k).a.xyz;
+            uvec2 flags=DETAIL(k).mask;
             bool sprite=flags.y!=0u;
             if((uint(u.reuse.y)&(sprite ? 16u : 8u))!=0u) continue;
-            vec4 st=tree.faces[k].uv01;
+            vec4 st=GEO(k).uv01;
             vec2 uv;
-            vec3 tint=modulation(tree.faces[k].a.w);
+            vec3 tint=modulation(GEO(k).a.w);
             if(sprite) {
                 float t=-dot(off,dir);
                 if(t<=0.35 || t>=reach) continue;
                 vec2 p=vec2(dot(off,right),dot(off,down));
-                vec2 cs=tree.faces[k].uv2;
+                vec2 cs=DETAIL(k).uv2;
                 uv=vec2(dot(p,cs),dot(p,vec2(-cs.y,cs.x)))*st.xy+st.zw;
                 if(any(lessThan(uv,vec2(0))) || any(greaterThanEqual(uv,vec2(1)))) continue;
             } else {
-                vec3 e=tree.faces[k].ab.xyz,f=tree.faces[k].ac.xyz;
+                vec3 e=GEO(k).ab.xyz,f=GEO(k).ac.xyz;
                 vec3 p=cross(dir,f);
                 float det=dot(p,e);
                 if(abs(det)<1e-6) continue;
@@ -45,11 +45,11 @@ vec3 layers(vec3 origin,vec3 dir,float reach,vec3 rgb) {
                 float y=dot(q,dir)/det;
                 float t=dot(q,f)/det;
                 if(y<0.0 || x+y>1.0 || t<=0.35 || t>=reach) continue;
-                uv=st.xy*(1.0-x-y)+st.zw*x+tree.faces[k].uv2*y;
-                ivec2 ij=ivec2(clamp(uv*16.0,0.0,15.99));
-                int bit=ij.y*16+ij.x;
-                if((tree.faces[k].cut[bit>>7][(bit>>5)&3]&(1u<<(bit&31)))==0u) continue;
-                tint=tint*(1.0-x-y)+modulation(tree.faces[k].ab.w)*x+modulation(tree.faces[k].ac.w)*y;
+                uv=st.xy*(1.0-x-y)+st.zw*x+DETAIL(k).uv2*y;
+                ivec2 ij=ivec2(clamp(uv*64.0,0.0,63.99));
+                int bit=ij.y*64+ij.x;
+                if((DETAIL(k).cut[bit>>7][(bit>>5)&3]&(1u<<(bit&31)))==0u) continue;
+                tint=tint*(1.0-x-y)+modulation(GEO(k).ab.w)*x+modulation(GEO(k).ac.w)*y;
             }
             vec2 pos=clamp(uv*8.0-0.5,0.0,6.999);
             ivec2 cell=ivec2(pos);

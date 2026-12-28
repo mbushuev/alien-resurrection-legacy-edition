@@ -37,7 +37,7 @@ static unsigned visit(SectionTree *tree, SectionStats *s, unsigned id, unsigned 
     while (size--) {
         assert(*n<s->faces);
         RayFace *f=tree->face+(*n)++;
-        for (int j=0;j<8;++j)
+        for (int j=0;j<128;++j)
             if (f->cut[j]!=UINT32_MAX) solid=false;
         for (int i=0;i<3;i++) {
             float a=f->a[i], b=a+f->ab[i], c=a+f->ac[i];
@@ -227,6 +227,14 @@ static void test_cached_door(void) {
 }
 
 int main(int argc, char **argv) {
+    // A one-texel diagonal crosses both 32-bit words on every row,
+    // including the last bit. Neither coarse colour nor STP can fill it.
+    uint16_t grille[64*64];
+    for (unsigned i=0;i<64*64;i++)
+        grille[i]=(i/64==i%64) ? 0 : (i&1 ? 0x8000 : 0x7fff);
+    PanelSeed seed=texcache_proxy(grille,64,64,0,0);
+    for (unsigned i=0;i<64*64;i++)
+        assert(((seed.cut[i/32]>>(i%32))&1u)==(i/64!=i%64));
     test_openings();
     test_cached_door();
     if (argc==1) return 0;

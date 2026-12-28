@@ -13,6 +13,20 @@ double fov_original_deg(double k) { (void)k; return 53.0; }
 
 int main(int argc, char **argv) {
     assert(argc == 2);
+    bool keys[SDL_SCANCODE_COUNT] = {0};
+    for (int pad = 0; pad <= 1; ++pad) {
+        SDL_KeyboardEvent e = {0};
+        e.scancode = pad ? SDL_SCANCODE_KP_ENTER : SDL_SCANCODE_RETURN;
+        keys[e.scancode] = true;
+        e.mod = pad ? SDL_KMOD_RALT : SDL_KMOD_LALT;
+        assert(input_fullscreen_key(&e) && !input_enter_held(keys));
+        e.repeat = true;
+        e.mod = SDL_KMOD_NONE;
+        assert(!input_fullscreen_key(&e) && !input_enter_held(keys));
+        e.repeat = false;
+        assert(!input_fullscreen_key(&e) && input_enter_held(keys));
+        keys[e.scancode] = false;
+    }
     int fd = open(argv[1],O_CREAT|O_EXCL|O_WRONLY,S_IREAD|S_IWRITE);
     assert(fd >= 0);
     FILE *f = fdopen(fd, "w");

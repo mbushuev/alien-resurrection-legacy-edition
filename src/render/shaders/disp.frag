@@ -71,6 +71,27 @@ void resolve_scene() {
     pos -= 0.5;
     ivec2 base = ivec2(floor(pos));
     vec2 f = fract(pos);
+    // A fixed 4x4 footprint for 1:1 and magnification. Keep the same
+    // kernel, clamp and accumulation order without dynamic array indexing
+    // or the packed video branch in the inner loop.
+    if (!down && mode >= 2u && u.rgb24 == 0u) {
+        ivec2 origin = ivec2(u.rect.xy * u.scale);
+        ivec4 columns = origin.x + clamp(base.x + ivec4(-1,0,1,2), 0, extent.x-1);
+        vec4 weights = vec4(kernel(-1.0-f.x,mode),kernel(-f.x,mode),
+                            kernel(1.0-f.x,mode),kernel(2.0-f.x,mode));
+        vec3 s = vec3(0);
+        float norm = 0.0;
+        for (int i=-1; i<=2; ++i) {
+            int row = origin.y + clamp(base.y+i, 0, extent.y-1);
+            vec4 w = weights * kernel(float(i)-f.y, mode);
+            s += texelFetch(vram,ivec2(columns.x,row),0).rgb*w.x; norm += w.x;
+            s += texelFetch(vram,ivec2(columns.y,row),0).rgb*w.y; norm += w.y;
+            s += texelFetch(vram,ivec2(columns.z,row),0).rgb*w.z; norm += w.z;
+            s += texelFetch(vram,ivec2(columns.w,row),0).rgb*w.w; norm += w.w;
+        }
+        o_col = vec4(clamp(s/max(norm,0.00001),0.0,1.0),1.0);
+        return;
+    }
     float wx[12];
     for (int x=1-radius.x; x<=radius.x; x++)
         wx[x+5] = kernel((float(x)-f.x)/width.x, mode);

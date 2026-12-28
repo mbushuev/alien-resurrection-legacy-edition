@@ -32,7 +32,10 @@ float footprint(vec2 origin, vec2 st, vec2 tap, float depth, vec2 slope, vec2 at
     vec2 base = floor(p);
     vec4 z = textureGather(panel_depth, (origin + base + 1.0) / atlas);
     vec4 plane = depth + dot(slope,base-st) + vec4(slope.y,slope.x+slope.y,slope.x,0);
-    float eps = 0.0015*depth + 0.025*length(slope);
+    // The GTE raster and the immutable world use different subpixel
+    // rounding. Bound the depth mismatch by a fraction of a tile
+    // texel and a small world-space tolerance, even on a grazing deck.
+    float eps = depth*(0.0025 + min(0.018,0.16*depth)) + 0.16*length(slope);
     vec4 test = smoothstep(vec4(-eps),vec4(eps),plane + eps - z);
     vec2 f = fract(p);
     return mix(mix(test.w,test.z,f.x),mix(test.x,test.y,f.x),f.y);
@@ -179,7 +182,7 @@ void main() {
     float nv = -dot(eye,n) / length(eye);
     float coat = smoothstep(0.255,0.64,finish);
     float range = s.w * length(eye) * u.inv_fade;
-    float valid = (1.0 - smoothstep(1.6,4.0,range)) * smoothstep(0.015,0.06,nv);
+    float valid = (1.0 - smoothstep(1.9,5.1,range)) * smoothstep(0.015,0.06,nv);
     if (valid <= 0.0) return;
 
     float z = s.w * (1.0 + clamp(dot(n.xy,offset) / dot(n,eye), -0.05, 0.05));

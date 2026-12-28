@@ -11,7 +11,7 @@ typedef struct TextureKey {
 typedef struct SDL_GPUTexture SDL_GPUTexture;
 typedef struct {
     float u, v, rgb[3], texels, variance_u, variance_v;
-    uint32_t tile[64], cut[8];
+    uint32_t tile[64], cut[128];
 } PanelSeed;
 PanelSeed texcache_proxy(const uint16_t *decoded, int w, int h, int u, int v);
 const PanelSeed *texcache_panel(uint16_t page, uint16_t clut, uint32_t rect, SDL_GPUTexture *tex);

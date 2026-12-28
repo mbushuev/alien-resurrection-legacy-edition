@@ -46,7 +46,7 @@ void hd_text_queue(const char *utf8, int align, int x, int y,
                    int *out_final_x, int *out_final_y);
 
 /* Frame synchronization: called from gpu.c on GP1(05) display flip */
-void hd_text_menu_cursor(int y);
+bool hd_text_menu_cursor(int y);
 void hd_text_on_flip(void);
 void hd_text_clear_all(void);
 

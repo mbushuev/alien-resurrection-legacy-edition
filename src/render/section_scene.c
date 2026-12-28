@@ -87,7 +87,7 @@ enum { MATERIALS=512 };
 typedef struct {
     PanelSeed seed;
     int x,y,w,h;
-    uint32_t stp[8];
+    uint32_t stp[128];
 } Material;
 
 static bool decode(Material *out, const uint8_t *uv, const uint16_t *vram, uint16_t *raw) {
@@ -116,8 +116,8 @@ static bool decode(Material *out, const uint8_t *uv, const uint16_t *vram, uint1
     out->x=l; out->y=t; out->w=r-l+1; out->h=b-t+1;
     out->seed=texcache_proxy(raw,out->w,out->h,l,t);
     memset(out->stp,0,sizeof out->stp);
-    for (unsigned j=0;j<256;j++) {
-        unsigned row=(2*(j>>4)+1)*out->h/32, col=(2*(j&15)+1)*out->w/32;
+    for (unsigned j=0;j<4096;j++) {
+        unsigned row=(2*(j>>6)+1)*out->h/128, col=(2*(j&63)+1)*out->w/128;
         if (raw[row*out->w+col]&0x8000) out->stp[j>>5]|=1u<<(j&31);
     }
     return true;
@@ -131,20 +131,21 @@ static RayFace thin[1024];
 static void split_layer(RayFace *f,const Material *item,unsigned mode,SectionStats *stats) {
     if (stats->translucent>=sizeof thin/sizeof *thin) return;
     unsigned bits=0;
-    for (unsigned j=0;j<8;j++) bits|=item->stp[j];
+    for (unsigned j=0;j<128;j++) bits|=item->stp[j];
     if (!bits) return;
     RayFace *layer=thin+stats->translucent++;
     *layer=*f;
     layer->mask[0]=mode;
     layer->mask[1]=0;
-    for (unsigned j=0;j<8;j++) {
+    for (unsigned j=0;j<128;j++) {
         layer->cut[j]=item->stp[j];
         f->cut[j]&=~item->stp[j];
     }
     // The panel atlas also needs the opaque-only coverage, at 8x8.
     for (unsigned j=0;j<64;j++) {
-        unsigned k=(j/8)*32+(j%8)*2;
-        if (!(f->cut[k>>5]&(0x30003u<<(k&31))))
+        unsigned k=(j/8)*16+(j%8)/4, rows=0;
+        for (unsigned r=0;r<8;r++) rows|=f->cut[k+2*r];
+        if (!(rows & (255u<<((j&3)*8))))
             f->mask[j>>5]&=~(1u<<(j&31));
     }
 }

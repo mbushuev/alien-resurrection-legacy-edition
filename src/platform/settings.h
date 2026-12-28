@@ -154,6 +154,8 @@ typedef struct InputState {
     bool held[ACT_COUNT];
 } InputState;
 void input_wheel(float delta);
+bool input_fullscreen_key(const SDL_KeyboardEvent *key);
+bool input_enter_held(const bool *keys);
 const char *action_label(const Settings *s, Action action, int column,
                          SDL_GamepadType pad, char *buf, size_t size);
 void input_read(const Settings *s, SDL_Gamepad *pad, uint32_t mouse_buttons,

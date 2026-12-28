@@ -308,8 +308,24 @@ static uint16_t scripted_buttons(bool *sprint, bool *map,
  * directly (camera.h), MOUSE_LOOK_UNITS game angle units (4096 = a full
  * turn) per count at sensitivity 1 */
 #define MOUSE_LOOK_UNITS 0.2f
-static bool g_mouse_captured;
+static bool g_mouse_captured, g_mouse_resume;
 static uint32_t g_mouse_buttons;
+
+static void release_mouse(bool resume) {
+    g_mouse_resume = resume && (g_mouse_captured || g_mouse_resume);
+    if (g_mouse_captured) SDL_SetWindowRelativeMouseMode(g_win, false);
+    g_mouse_captured = false;
+    g_mouse_buttons = 0;
+    g_mouse_dx = g_mouse_dy = 0;
+    g_cam_mouse_x = g_cam_mouse_y = 0;
+}
+
+static void capture_mouse(void) {
+    if (SDL_GetKeyboardFocus() != g_win || !g_mouse_look) return;
+    g_mouse_captured = SDL_SetWindowRelativeMouseMode(g_win, true);
+    g_mouse_resume = false;
+    g_mouse_buttons = 0;
+}
 
 static void mouse_look(float dx, float dy) {
     /* dropped when the game has not turned for a few vblanks (menus,
@@ -534,7 +550,7 @@ static void poll_input(void) {
                 }
             } else {
                 if (!g_input_hold) {
-                    menu_accept |= kb[SDL_SCANCODE_RETURN] || kb[SDL_SCANCODE_KP_ENTER] || kb[SDL_SCANCODE_SPACE];
+                    menu_accept |= input_enter_held(kb) || kb[SDL_SCANCODE_SPACE];
                     menu_back |= kb[SDL_SCANCODE_ESCAPE] || kb[SDL_SCANCODE_BACKSPACE];
                     menu_click |= (g_mouse_buttons & SDL_BUTTON_LMASK) != 0u;
                     if (kb[SDL_SCANCODE_W]) b |= PAD_UP;
@@ -550,7 +566,7 @@ static void poll_input(void) {
             /* Keep a held Space, Enter or fire button owned by gameplay
              * through the handoff. Escape still works on either side. */
             const bool *keys = (opt.headless || opt.window_test) ? NULL : SDL_GetKeyboardState(NULL);
-            menu_accept |= keys && (keys[SDL_SCANCODE_RETURN] || keys[SDL_SCANCODE_KP_ENTER] || keys[SDL_SCANCODE_SPACE]);
+            menu_accept |= keys && (input_enter_held(keys) || keys[SDL_SCANCODE_SPACE]);
             menu_click |= keys && (g_mouse_buttons & SDL_BUTTON_LMASK);
             menu_held = menu_accept ? KEY_ACCEPT : menu_click ? KEY_CLICK : KEY_NONE;
             menu_latched = 0;
@@ -1295,10 +1311,7 @@ static void run_overlay(void) {
     }
     LOGI("overlay", "opened at frame %ld", g_frame);
     bool was_captured = g_mouse_captured;
-    g_mouse_captured = false;
-    g_mouse_buttons = 0;
-    g_cam_mouse_x = g_cam_mouse_y = 0;
-    SDL_SetWindowRelativeMouseMode(g_win, false);
+    release_mouse(false);
     if (g_audio)
         SDL_PauseAudioStreamDevice(g_audio);
     float aspect_before = opt.aspect;
@@ -1369,8 +1382,7 @@ static void run_overlay(void) {
     if (g_audio && !g_refill_audio)
         SDL_ResumeAudioStreamDevice(g_audio);
     if (was_captured && g_mouse_look) {
-        g_mouse_captured = true;
-        SDL_SetWindowRelativeMouseMode(g_win, true);
+        capture_mouse();
     }
     /* a new aspect ratio: reshape the window like at start-up */
     if (opt.aspect != aspect_before && !g_cfg.fullscreen &&
@@ -1681,13 +1693,16 @@ void platform_vblank(void) {
      * mouse motion arriving during the wait reaches that same update.
      * Poll the whole queue once to keep buttons, wheels and focus changes
      * ordered. Leave title, pause and movie handling on their usual path. */
+    bool live_view = !g_modern_controls || (!movie_inset() && stage4_is_gameplay_live());
     bool late_input = g_legacy_60 && g_legacy_active && g_modern_controls &&
-                      (g_mouse_look || g_scripted_mouse) && !movie_inset() &&
-                      stage4_is_gameplay_live();
+                      (g_mouse_look || g_scripted_mouse) && live_view;
     if (late_input) {
         update_game_overlays();
         timed_present();
     }
+    // Keep the Windows title bar and resize borders reachable in all
+    // menus. Alt temporarily unlocks an active view without pausing.
+    if (g_mouse_captured && (!live_view || !g_mouse_look)) release_mouse(g_mouse_look);
     script_tick();
     SDL_Event e;
     while (SDL_PollEvent(&e)) {
@@ -1727,9 +1742,8 @@ void platform_vblank(void) {
         case SDL_EVENT_MOUSE_BUTTON_DOWN:
             if (!g_mouse_look)
                 break;
-            if (!g_mouse_captured) {
-                g_mouse_captured = true;
-                SDL_SetWindowRelativeMouseMode(g_win, true);
+            if (live_view && !g_mouse_captured) {
+                if (!(SDL_GetModState() & SDL_KMOD_ALT)) capture_mouse();
             } else {
                 g_mouse_buttons |= SDL_BUTTON_MASK(e.button.button);
             }
@@ -1742,15 +1756,13 @@ void platform_vblank(void) {
                 update_pacing(!opt.no_vsync);
             break;
         case SDL_EVENT_WINDOW_FOCUS_LOST:
-            g_mouse_captured = false;
-            g_mouse_buttons = 0;
-            SDL_SetWindowRelativeMouseMode(g_win, false);
+            release_mouse(false);
             break;
         case SDL_EVENT_KEY_DOWN:
             if (e.key.scancode == SDL_SCANCODE_F1) {
-                g_mouse_captured = false;
-                g_mouse_buttons = 0;
-                SDL_SetWindowRelativeMouseMode(g_win, false);
+                release_mouse(false);
+            } else if (e.key.scancode == SDL_SCANCODE_LALT || e.key.scancode == SDL_SCANCODE_RALT) {
+                if (g_mouse_captured && !g_cfg.fullscreen) release_mouse(true);
             } else if (e.key.scancode == SDL_SCANCODE_F2 && !e.key.repeat) {
                 g_overlay_want = true;
             } else if (e.key.scancode == SDL_SCANCODE_F12) {
@@ -1759,13 +1771,14 @@ void platform_vblank(void) {
                 char p[64];
                 snprintf(p, sizeof p, ARLE_ID "_%s_%05ld.png", vram ? "vram" : "shot", g_frame);
                 write_shot(p, vram);
-            } else if (!e.key.repeat &&
-                       (e.key.scancode == SDL_SCANCODE_F11 ||
-                        (e.key.scancode == SDL_SCANCODE_F && (e.key.mod & SDL_KMOD_GUI) &&
-                         (e.key.mod & SDL_KMOD_CTRL)))) {
-                g_cfg.fullscreen = !g_cfg.fullscreen;
-                g_applied.fullscreen = g_cfg.fullscreen;
-                SDL_SetWindowFullscreen(g_win, g_cfg.fullscreen);
+            } else if (input_fullscreen_key(&e.key)) {
+                bool enter = !g_cfg.fullscreen;
+                if (SDL_SetWindowFullscreen(g_win, enter)) {
+                    g_applied.fullscreen = g_cfg.fullscreen = enter;
+                    if (!enter && (e.key.mod & SDL_KMOD_ALT)) release_mouse(true);
+                } else {
+                    LOGW("main", "fullscreen switch failed: %s", SDL_GetError());
+                }
             }
             break;
         default:
@@ -1776,6 +1789,9 @@ void platform_vblank(void) {
         LOGI("main", "quit requested");
         exit(0);
     }
+    if (live_view && g_mouse_resume && !(SDL_GetModState() & SDL_KMOD_ALT) &&
+        !g_mouse_buttons && !g_overlay_want)
+        capture_mouse();
     poll_input();
     if (g_overlay_want) {
         g_overlay_want = false;

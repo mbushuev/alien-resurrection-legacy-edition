@@ -373,8 +373,9 @@ static void draw_polygon(const uint32_t *w) {
      * ordering table as its labels, including the shorter pause strip. */
     if (g_hd_text_enabled && g_ot_slot == 2 && tex && quad &&
         ((tpage == 0xbe && clut == 0x7db0 && v[2].y-v[0].y == 10) ||
-         (tpage == 0x3f && clut == 0x7ffc && v[2].y-v[0].y == 5)))
-        hd_text_menu_cursor(v[0].y - (tpage == 0x3f));
+         (tpage == 0x3f && clut == 0x7ffc && v[2].y-v[0].y == 5)) &&
+        hd_text_menu_cursor(v[0].y - (tpage == 0x3f)))
+        return;
     queue_triangle(v, flags);
     if (quad)
         queue_triangle(v + 1, flags);

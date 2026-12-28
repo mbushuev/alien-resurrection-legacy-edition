@@ -136,8 +136,8 @@ void main() {
             // to distinguish that expansion from a lateral sweep.
             float travel=abs(dot(u.old_view[2],vec4(u.world[0].w,u.world[1].w,u.world[2].w,1)));
             float advance=smoothstep(8.0,48.0,travel);
-            float history=mix(mix(0.985,0.82,pan),0.97,advance);
-            vec2 keep=vec2(0.94*u.path.w,history)*
+            float history=mix(mix(0.985,0.77,pan),0.985,advance);
+            vec2 keep=vec2(0.96*u.path.w,history)*
                 (1.0-smoothstep(vec2(0.19,0.18),vec2(0.40,0.36),diff));
             // Single-bit neighbours understate the variance on bright
             // surfaces. Allow sub-sample AO differences to converge,

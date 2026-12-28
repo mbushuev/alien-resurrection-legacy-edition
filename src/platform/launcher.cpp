@@ -1392,9 +1392,9 @@ void draw_settings(ImDrawList *dl) {
     }
 #endif
 #ifdef __APPLE__
-    if (toggle("Fullscreen", &c->fullscreen, "Also toggled in game with F11 or Cmd+Ctrl+F.")) {
+    if (toggle("Fullscreen", &c->fullscreen, "Also toggled in game with Alt+Enter, F11 or Cmd+Ctrl+F.")) {
 #else
-    if (toggle("Fullscreen", &c->fullscreen, "Also toggled in game with F11.")) {
+    if (toggle("Fullscreen", &c->fullscreen, "Also toggled in game with Alt+Enter or F11.")) {
 #endif
         mark(&c->fullscreen);
         SDL_SetWindowFullscreen(L.win, c->fullscreen);
@@ -2055,16 +2055,14 @@ void run_script() {
         L.script_pos++;
 }
 
-/* F11 / Cmd+Ctrl+F: toggle fullscreen (saved like the Settings toggle) */
+/* Alt+Enter / F11 / Cmd+Ctrl+F: toggle fullscreen (saved like the Settings toggle) */
 bool fullscreen_key(const SDL_Event &e) {
-    if (e.type != SDL_EVENT_KEY_DOWN || e.key.repeat ||
-        !(e.key.scancode == SDL_SCANCODE_F11 ||
-          (e.key.scancode == SDL_SCANCODE_F && (e.key.mod & SDL_KMOD_GUI) &&
-           (e.key.mod & SDL_KMOD_CTRL))))
+    if (e.type != SDL_EVENT_KEY_DOWN || !input_fullscreen_key(&e.key))
         return false;
-    L.cfg->fullscreen = !L.cfg->fullscreen;
-    mark(&L.cfg->fullscreen);
-    SDL_SetWindowFullscreen(L.win, L.cfg->fullscreen);
+    if (SDL_SetWindowFullscreen(L.win, !L.cfg->fullscreen)) {
+        L.cfg->fullscreen = !L.cfg->fullscreen;
+        mark(&L.cfg->fullscreen);
+    }
     return true;
 }
 

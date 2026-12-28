@@ -7,10 +7,10 @@ layout(location=1) flat out uvec2 coverage;
 void main() {
     int k=gl_VertexIndex/3;
     int i=gl_VertexIndex%3;
-    vec3 p=tree.faces[k].a.xyz;
-    if (i==1) p+=tree.faces[k].ab.xyz;
-    if (i==2) p+=tree.faces[k].ac.xyz;
+    vec3 p=GEO(k).a.xyz;
+    if (i==1) p+=GEO(k).ab.xyz;
+    if (i==2) p+=GEO(k).ac.xyz;
     gl_Position=u.transform*vec4(p,1.0);
-    uv=i==0 ? tree.faces[k].uv01.xy : i==1 ? tree.faces[k].uv01.zw : tree.faces[k].uv2;
-    coverage=tree.faces[k].mask;
+    uv=i==0 ? GEO(k).uv01.xy : i==1 ? GEO(k).uv01.zw : DETAIL(k).uv2;
+    coverage=DETAIL(k).mask;
 }

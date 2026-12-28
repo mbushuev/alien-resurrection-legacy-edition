@@ -925,6 +925,36 @@ static void trace_triangle(const HwVertex *v, const PanelSeed *seed, const Stage
     ray_scene_add(&f);
 }
 
+// Match FaceBlock in room_mesh.glsl. Most probes reject the face
+// without touching UV2, coverage or colour. Keep adjacent triangles
+// adjacent in GPU cache, including in the live object tree.
+enum { BLOCK_FACES=16, HOT_BYTES=64 };
+_Static_assert(offsetof(RayFace,uv[2])==HOT_BYTES && RAY_LIMIT%BLOCK_FACES==0 &&
+               SECTION_LIMIT%BLOCK_FACES==0, "GPU face block layout");
+
+static uint32_t upload_size(size_t bytes,size_t header) {
+    size_t block=BLOCK_FACES*sizeof(RayFace);
+    return (uint32_t)(header+((bytes-header+block-1)/block)*block);
+}
+
+static void upload_faces(void *out,const void *src,size_t bytes,size_t header) {
+    memcpy(out,src,header);
+    uint8_t *dst=(uint8_t*)out+header;
+    const uint8_t *in=(const uint8_t*)src+header;
+    size_t left=(bytes-header)/sizeof(RayFace);
+    while (left) {
+        size_t n=left<BLOCK_FACES ? left : BLOCK_FACES;
+        if (n<BLOCK_FACES) memset(dst,0,BLOCK_FACES*sizeof(RayFace));
+        uint8_t *cold=dst+BLOCK_FACES*HOT_BYTES;
+        for (size_t j=0;j<n;j++,in+=sizeof(RayFace)) {
+            memcpy(dst+j*HOT_BYTES,in,HOT_BYTES);
+            memcpy(cold+j*(sizeof(RayFace)-HOT_BYTES),in+HOT_BYTES,sizeof(RayFace)-HOT_BYTES);
+        }
+        dst+=BLOCK_FACES*sizeof(RayFace);
+        left-=n;
+    }
+}
+
 static void collect_room(int page) {
     TraceView *view=&H.receivers[page].view;
     const Stage6FrameState *s=stage6_get_frame();
@@ -1011,11 +1041,11 @@ static void collect_room(int page) {
     if (!H.ray_tb || !H.receivers[page].tree) return;
     void *p=SDL_MapGPUTransferBuffer(H.dev,H.ray_tb,true);
     if (!p) return;
-    memcpy(p,H.tree,bytes);
+    upload_faces(p,H.tree,bytes,offsetof(RayTree,face));
     SDL_UnmapGPUTransferBuffer(H.dev,H.ray_tb);
     SDL_GPUCopyPass *cp=SDL_BeginGPUCopyPass(H.cmd);
     SDL_GPUTransferBufferLocation src={H.ray_tb,0};
-    SDL_GPUBufferRegion dst={H.receivers[page].tree,0,(uint32_t)bytes};
+    SDL_GPUBufferRegion dst={H.receivers[page].tree,0,upload_size(bytes,offsetof(RayTree,face))};
     SDL_UploadToGPUBuffer(cp,&src,&dst,true);
     SDL_EndGPUCopyPass(cp);
     view->options[0]=(float)nodes;
@@ -1073,11 +1103,11 @@ static void prepare_section(const Stage6FrameState *s) {
         if (g_trace_lighting) LOGI("path","section %x unavailable, using local rays",id);
         return;
     }
-    SDL_GPUTransferBufferCreateInfo info={.usage=SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD,.size=(uint32_t)st->bytes};
+    SDL_GPUTransferBufferCreateInfo info={.usage=SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD,.size=upload_size(st->bytes,offsetof(SectionTree,face))};
     SDL_GPUTransferBuffer *tb=SDL_CreateGPUTransferBuffer(H.dev,&info);
     void *data=tb ? SDL_MapGPUTransferBuffer(H.dev,tb,false) : NULL;
     if (data) {
-        memcpy(data,tree,st->bytes);
+        upload_faces(data,tree,st->bytes,offsetof(SectionTree,face));
         SDL_UnmapGPUTransferBuffer(H.dev,tb);
         // Releasing the small title MAP left a hole on the Vulkan page
         // shared with long-lived render targets. SDL then relocated that
