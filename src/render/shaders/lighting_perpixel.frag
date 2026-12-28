@@ -308,22 +308,36 @@ vec2 traced_soft(vec2 uv, vec3 pos, vec3 normal, vec2 dz, out uint rejectMask) {
     return total>0.001 ? sum/total : vec2(1);
 }
 
-float traced_visibility(vec2 uv, float depth, vec2 dz, uint rejectMask, uint id) {
+// Source bits share four plane-tested samples. Lights in one group
+// only need a different bit position, never another texture gather.
+struct VisibilityGroup {
+    uvec4 masks;
+    vec4 weights;
+    float sum;
+};
+VisibilityGroup gather_group(vec2 uv, float depth, vec2 dz, uint rejectMask, uint group) {
     vec2 grid=vec2(textureSize(room_map,0));
     vec2 st=uv*grid-0.5;
     ivec2 base=ivec2(floor(st));
     vec2 f=fract(st);
-    float blocked=0.0, sum=0.0;
+    VisibilityGroup g;
+    g.sum=0.0;
     for(int k=0;k<4;k++) {
         ivec2 tap=ivec2(k&1,k>>1);
         vec4 v=texelFetch(room_map,clamp(base+tap,ivec2(0),ivec2(grid)-1),0);
         vec2 d=mix(1.0-f,f,vec2(tap));
         float err=abs(v.w*(1.0-dot(dz,vec2(tap)-f))-depth)/max(depth,1.0);
         float w=((rejectMask>>k)&1u)!=0u ? 0.0 : d.x*d.y*(1.0-smoothstep(0.004,0.026,err));
-        blocked+=w*float((uint(v[id/22u])>>(id%22u))&1u);
-        sum+=w;
+        g.masks[k]=uint(v[group]);
+        g.weights[k]=w;
+        g.sum+=w;
     }
-    return 1.0-blocked/max(sum,0.001);
+    return g;
+}
+
+float source_visibility(VisibilityGroup g, uint id) {
+    vec4 bits=vec4((g.masks>>(id%22u))&1u);
+    return 1.0-dot(g.weights,bits)/max(g.sum,0.001);
 }
 
 float room_visibility(vec3 ray, vec3 N, float radius, uint slot) {
@@ -578,6 +592,8 @@ void main() {
             soft=traced_soft(screen,pos,Ng,dz,rejectMask);
             lit_diff*=soft.y;
         }
+        VisibilityGroup group;
+        uint group_index=3u;
         uint cell_lights = 0u;
         bool have_cell = false;
 
@@ -669,7 +685,14 @@ void main() {
                     atten *= smoothstep(0.008, 0.18, support);
                 }
                 if (!weapon && (traced || L.shadow_slot != 0u)) {
-                    float vis = traced ? traced_visibility(screen,pos.z,dz,rejectMask,i) : room_visibility(-to_light, Ng, L.radius, L.shadow_slot);
+                    float vis;
+                    if (traced) {
+                        if (group_index!=i/22u) {
+                            group_index=i/22u;
+                            group=gather_group(screen,pos.z,dz,rejectMask,group_index);
+                        }
+                        vis=source_visibility(group,i);
+                    } else vis=room_visibility(-to_light, Ng, L.radius, L.shadow_slot);
                     // The guest already mixed the diffuse light into the
                     // vertices. Remove only a bounded estimate in the
                     // source's colour channels. Never darken the torch.

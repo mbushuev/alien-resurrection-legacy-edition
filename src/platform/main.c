@@ -107,6 +107,7 @@ static int g_pending_frames;
 static SDL_Gamepad *g_pad;
 static uint64_t g_next_frame_ns;
 static uint64_t g_frame_end_ns; /* when the last frame was presented and paced */
+static uint64_t g_divided_frame_ns; /* 60 Hz gameplay on 120/180/240 Hz displays */
 static bool g_vsync_paced;  /* display refresh ~= PS1 refresh: let vsync pace */
 static uint64_t g_frame_ns = (uint64_t)FRAME_NS; /* host time per emulated frame */
 static bool g_quit;
@@ -825,12 +826,21 @@ static void apply_camera(const Settings *c) {
 
 static void load_texture_packs(void);
 
-static void update_pacing(bool vsync) {
-    const SDL_DisplayMode *dm = g_win && vsync ? SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(g_win)) : NULL;
-    float hz = dm ? dm->refresh_rate : 0;
+static void set_display_rate(float hz) {
+    // At 120 Hz, the NTSC timer would periodically hold a 60 fps game
+    // image for three refreshes instead of two. Use an integral divisor
+    // only on matching displays and only for enhanced gameplay.
+    unsigned divisor = hz > 0.0f ? (unsigned)(hz / 60.0f + 0.5f) : 0;
+    g_divided_frame_ns = divisor >= 2 && fabsf(hz / divisor - 60.0f) < 0.10f
+        ? (uint64_t)(1e9*divisor/hz) : 0;
     g_vsync_paced = hz > 58.5f && hz < 61.5f;
     g_frame_ns = g_vsync_paced ? (uint64_t)(1e9 / hz) : (uint64_t)FRAME_NS;
     g_next_frame_ns = 0;
+}
+
+static void update_pacing(bool vsync) {
+    const SDL_DisplayMode *dm = g_win && vsync ? SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(g_win)) : NULL;
+    set_display_rate(dm ? dm->refresh_rate : 0.0f);
 }
 
 static void commit_video(void) {
@@ -1467,16 +1477,19 @@ static void timed_present(void) {
     uint64_t now = SDL_GetTicksNS();
     if (!g_next_frame_ns)
         g_next_frame_ns = now;
-    g_next_frame_ns += g_frame_ns;
+    bool divided = g_divided_frame_ns && g_legacy_60 && g_legacy_active;
+    uint64_t period = divided ? g_divided_frame_ns : g_frame_ns;
+    g_next_frame_ns += period;
     if (g_turbo) {
         g_next_frame_ns = now;
     } else if (g_next_frame_ns > now) {
-        SDL_DelayNS(g_next_frame_ns - now);
-    } else if ((g_legacy_active || g_legacy_title) && g_legacy_60 && now - g_next_frame_ns > g_frame_ns) {
+        if (divided) SDL_DelayPrecise(g_next_frame_ns - now);
+        else SDL_DelayNS(g_next_frame_ns - now);
+    } else if ((g_legacy_active || g_legacy_title) && g_legacy_60 && now - g_next_frame_ns > period) {
         /* After a host stall, leave at most half a refresh of debt.
          * Bursting several presents in a row makes both mouse motion
          * and the audio queue jump. Do not skip any guest updates. */
-        g_next_frame_ns = now - g_frame_ns / 2;
+        g_next_frame_ns = now - period / 2;
     } else if (now - g_next_frame_ns > 100000000ull) {
         g_next_frame_ns = now; /* fell behind: resync */
     }
@@ -1690,6 +1703,10 @@ void platform_vblank(void) {
             break;
         case SDL_EVENT_MOUSE_BUTTON_UP:
             g_mouse_buttons &= ~SDL_BUTTON_MASK(e.button.button);
+            break;
+        case SDL_EVENT_WINDOW_DISPLAY_CHANGED:
+            if (g_win && e.window.windowID == SDL_GetWindowID(g_win))
+                update_pacing(!opt.no_vsync);
             break;
         case SDL_EVENT_WINDOW_FOCUS_LOST:
             g_mouse_captured = false;
@@ -2165,6 +2182,8 @@ static void parse_args(int argc, char **argv) {
             g_disable_dynamic_rear |= 4;
         } else if (!strcmp(a, "--no-path-rear")) {
             g_disable_path_rear = true;
+        } else if (!strcmp(a, "--test-pt-phase")) {
+            g_test_pt_phase = true;
         } else if (!strcmp(a, "--path-tracing")) {
             g_cfg.path_tracing = true;
         } else if (!strcmp(a, "--no-path-tracing")) {
@@ -2383,6 +2402,7 @@ int main(int argc, char **argv) {
             disc_resolve("AlienResurrectionBinary", cue, sizeof cue))
             snprintf(g_cfg.disc, sizeof g_cfg.disc, "%s", cue);
     }
+    if (g_test_pt_phase && !opt.headless) fatal("--test-pt-phase requires --headless");
     if (opt.window_test) {
         if (opt.headless || opt.pace_test || !opt.save_dir || opt.max_frames <= 0 ||
             opt.launcher_page || opt.launcher_shot || !opt.renderer_set || opt.software)
@@ -2520,13 +2540,9 @@ int main(int argc, char **argv) {
         SDL_free(pads);
     }
     if (g_win && !opt.no_vsync) {
-        /* if the display runs at ~60 Hz, present with vsync and let it pace
-         * emulation (smoothest); otherwise keep PS1-accurate sleep pacing */
         const SDL_DisplayMode *dm = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(g_win));
         float hz = dm ? dm->refresh_rate : 0.0f;
-        g_vsync_paced = hz > 58.5f && hz < 61.5f;
-        if (g_vsync_paced)
-            g_frame_ns = (uint64_t)(1e9 / hz);
+        set_display_rate(hz);
         LOGI("main", "display refresh %.2f Hz: %s", hz,
              g_vsync_paced ? "vsync paced" : "timer paced, vsync presentation");
     }

@@ -184,7 +184,7 @@ static struct {
     SDL_GPUGraphicsPipeline *path_pipe, *section_pipe, *resolve_pipe;
     SDL_GPUTexture *history[2], *soft[2], *direct, *path_samples;
     SDL_GPUGraphicsPipeline *direct_pipe, *visibility_pipe;
-    SDL_GPUTexture *visibility;
+    SDL_GPUTexture *visibility[2];
     unsigned direct_count, direct_flags;
     uint64_t direct_frame;
     uint16_t prev_travel[96];
@@ -477,7 +477,7 @@ static SDL_GPUGraphicsPipeline *make_display_pipeline(SDL_GPUTextureFormat fmt, 
     SDL_GPUShader *vs = make_shader(&k_disp_vert, SDL_GPU_SHADERSTAGE_VERTEX, 0, 0);
     bool direct=fragment==&k_direct_rt_frag;
     bool pair=direct || fragment==&k_path_trace_frag ||
-              fragment==&k_visibility_filter_frag || fragment==&k_reflection_filter_frag;
+              fragment==&k_reflection_filter_frag;
     int samplers = pair ? 2 : fragment == &k_disp_frag ? 6 :
                    fragment == &k_room_probe_frag ? 1 :
                    fragment == &k_optics_frag || fragment == &k_reflection_frag ? 4 : 3;
@@ -1266,8 +1266,10 @@ static bool direct_rays(int page) {
     if (!H.direct_pipe) {
         H.direct_pipe=make_display_pipeline(fmt,&k_direct_rt_frag);
         H.visibility_pipe=make_display_pipeline(fmt,&k_visibility_filter_frag);
-        H.visibility=light_target(576,360,fmt);
-        for (int i=0;i<2;i++) H.soft[i]=light_target(576,360,fmt);
+        for (int i=0;i<2;i++) {
+            H.soft[i]=light_target(576,360,fmt);
+            H.visibility[i]=light_target(576,360,fmt);
+        }
         H.direct=light_target(576,360,SDL_GPU_TEXTUREFORMAT_R32G32B32A32_FLOAT);
     }
     unsigned flags=(section ? 1 : 0) | (stage6_get_frame()->has_shadow_caster ? 2 : 0);
@@ -1286,7 +1288,7 @@ static bool direct_rays(int page) {
     memcpy(p.old_view,H.direct_view,sizeof p.old_view);
     memcpy(p.old_cam,H.direct_cam,sizeof p.old_cam);
     p.path[0]=section ? (float)H.section_stats.nodes : 0;
-    p.path[1]=(float)(H.direct_count%64);
+    p.path[1]=(float)((H.direct_count+(g_test_pt_phase ? 4u : 0u))%64);
     p.path[2]=reuse;
     p.path[3]=flags==H.direct_flags;
     p.cur.grid[3]=reuse && !memcmp(H.direct_view,H.receivers[page].path_view,sizeof H.direct_view) &&
@@ -1306,12 +1308,13 @@ static bool direct_rays(int page) {
     SDL_PushGPUFragmentUniformData(H.cmd,0,&p,sizeof p);
     SDL_DrawGPUPrimitives(rp,3,1,0,0);
     SDL_EndGPURenderPass(rp);
-    target[0].texture=H.visibility;
+    target[0].texture=H.visibility[next];
     rp=SDL_BeginGPURenderPass(H.cmd,target,1,NULL);
     SDL_BindGPUGraphicsPipeline(rp,H.visibility_pipe);
-    SDL_PushGPUFragmentUniformData(H.cmd,0,p.cur.cam,sizeof p.cur.cam);
-    SDL_GPUTextureSamplerBinding raw[]={{H.soft[next],H.nearest},{H.receivers[page].color,H.nearest}};
-    SDL_BindGPUFragmentSamplers(rp,0,raw,2);
+    SDL_PushGPUFragmentUniformData(H.cmd,0,&p,offsetof(PathView,source));
+    SDL_GPUTextureSamplerBinding raw[]={{H.soft[next],H.nearest},{H.receivers[page].color,H.nearest},
+        {reuse ? H.visibility[next^1] : H.receivers[page].scene,H.linear}};
+    SDL_BindGPUFragmentSamplers(rp,0,raw,3);
     SDL_DrawGPUPrimitives(rp,3,1,0,0);
     SDL_EndGPURenderPass(rp);
     memcpy(H.direct_view,H.receivers[page].path_view,sizeof H.direct_view);
@@ -1667,6 +1670,52 @@ static void remember_scene(void) {
     memcpy(scene->draws, H.draws, H.ndraws * sizeof *H.draws);
 }
 
+// The guest submits the room back to front. On a near encounter a
+// single foreground batch can cover most of that shading. Move only
+// opaque, depth-writing batches with strictly separated depth ranges.
+// Never cross an intersecting range, cutout pass, decal tie or blend.
+static void front_opaque(void) {
+    float nearest[MAX_DRAWS];
+    unsigned first=0, moved=0, distance=0;
+    for (unsigned i=0;i<H.ndraws;i++) {
+        const DrawCmd *d=H.draws+i;
+        if (!d->depth || d->blend!=-1 || d->pass || d->image || d->layer!=LAYER_WORLD_3D) {
+            first=i+1;
+            continue;
+        }
+        const HwVertex *v=H.verts+d->first;
+        float lo=1e30f, hi=0, x0=1e30f, x1=-1e30f, y0=1e30f, y1=-1e30f;
+        for (unsigned j=0;j<d->count;j++) {
+            // Below the near clamp, clip depth is no longer 1/w.
+            if (!(v[j].w>0.017f)) { lo=0; break; }
+            if (v[j].w<lo) lo=v[j].w;
+            if (v[j].w>hi) hi=v[j].w;
+            if (v[j].x<x0) x0=v[j].x;
+            if (v[j].x>x1) x1=v[j].x;
+            if (v[j].y<y0) y0=v[j].y;
+            if (v[j].y>y1) y1=v[j].y;
+        }
+        if (!lo) { first=i+1; continue; }
+        unsigned j=i;
+        // Only promote batches with a large footprint. Keep CPU copy
+        // cost bounded even for a view full of overlapping meshes.
+        if ((x1-x0)*(y1-y0)>1600.0f && distance<16384) {
+            while (j>first && hi*1.001f<nearest[j-1]) j--;
+            if (j<i) {
+                DrawCmd copy=*d;
+                memmove(H.draws+j+1,H.draws+j,(i-j)*sizeof copy);
+                memmove(nearest+j+1,nearest+j,(i-j)*sizeof *nearest);
+                H.draws[j]=copy;
+                moved++;
+                distance+=i-j;
+            }
+        }
+        nearest[j]=lo;
+    }
+    if (g_trace_lighting)
+        LOGI("front","%u %u %u %u",(unsigned)g_gpu_flip_counter,H.ndraws,moved,distance);
+}
+
 static void flush_draws(void) {
     if (!H.ndraws) {
         H.nverts = 0;
@@ -1747,6 +1796,7 @@ static void flush_draws(void) {
     // A viewmodel can arrive in a separate flush. Never let it replace
     // world geometry used for contact or screen-space ray tests.
     if (has_weapon && H.coverage_pipe) receiver_pass(at, false, true);
+    if (ray_direct && g_path_tracing && H.section && H.ndraws>40) front_opaque();
 
     SDL_GPUColorTargetInfo ct = vram_target();
     SDL_GPUDepthStencilTargetInfo dt = {
@@ -1831,7 +1881,7 @@ static void flush_draws(void) {
                 SDL_GPUTextureSamplerBinding bindings[6] = {
                     {H.vram_read, H.nearest},
                     {texture, H.texture_sampler},
-                    {ray_direct ? H.visibility : H.shadow_depth, ray_direct ? H.linear : H.nearest},
+                    {ray_direct ? H.visibility[(H.direct_count-1)&1] : H.shadow_depth, ray_direct ? H.linear : H.nearest},
                     {ray_direct ? H.direct : H.room_depth, H.nearest},
                     {H.surface_map ? H.surface_map : H.vram_read, H.nearest},
                     {d->material ? d->material : H.vram_read, H.image_sampler}
@@ -3168,7 +3218,7 @@ static SDL_GPUTexture *trace_section(int page, const TraceView *v) {
     if (g_trace_lighting)
         LOGI("settle","%u %u %u",(unsigned)g_gpu_flip_counter,H.path_count,H.steady_frames);
     p.path[0]=(float)H.section_stats.nodes;
-    p.path[1]=(float)(H.path_count%64);
+    p.path[1]=(float)((H.path_count+(g_test_pt_phase ? 8u : 0u))%64);
     p.path[2]=fminf(0.977f,(float)H.path_count/(1+H.path_count));
     p.path[3]=g_disable_path_rear ? -131072 : 131072;
     unsigned next=H.path_count&1;
@@ -4062,7 +4112,7 @@ void render_shutdown(void) {
     if (H.section_pipe) SDL_ReleaseGPUGraphicsPipeline(H.dev,H.section_pipe);
     if (H.direct_pipe) SDL_ReleaseGPUGraphicsPipeline(H.dev,H.direct_pipe);
     if (H.visibility_pipe) SDL_ReleaseGPUGraphicsPipeline(H.dev,H.visibility_pipe);
-    if (H.visibility) SDL_ReleaseGPUTexture(H.dev,H.visibility);
+    for (int i=0;i<2;i++) if (H.visibility[i]) SDL_ReleaseGPUTexture(H.dev,H.visibility[i]);
     if (H.direct) SDL_ReleaseGPUTexture(H.dev,H.direct);
     for (int i=0;i<2;i++) if (H.soft[i]) SDL_ReleaseGPUTexture(H.dev,H.soft[i]);
     if (H.path_samples) SDL_ReleaseGPUTexture(H.dev,H.path_samples);

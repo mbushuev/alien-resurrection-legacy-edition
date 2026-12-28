@@ -26,6 +26,7 @@ bool g_disable_light_bounce = false;
 bool g_disable_light_specular = false;
 unsigned g_disable_dynamic_rear = 0;
 bool g_disable_path_rear = false;
+bool g_test_pt_phase = false;
 bool g_disable_reflections = false, g_color_grading = true, g_ray_tracing = false, g_path_tracing = false;
 
 typedef struct {
@@ -161,6 +162,34 @@ static float detect_world_scale(void) {
     return 8.0f;
 }
 
+// The guest stores parents before children. Fold only complete subtrees
+// with identical masks. The fragment walk has a 48-step limit, so leave
+// unfamiliar layouts and taller trees untouched.
+static void fold_light_cells(uint32_t count) {
+    uint8_t height[STAGE6_MAX_CELLS];
+    for (uint32_t i=count;i-->0;) {
+        if ((S6.cells[i][0]&65535u)==3u) {
+            height[i]=1;
+            continue;
+        }
+        uint32_t left=S6.cells[i][1]&65535u, right=S6.cells[i][1]>>16;
+        if (left<=i || right<=i || left>=count || right>=count) return;
+        uint8_t h=height[left]>height[right] ? height[left] : height[right];
+        if (h>=48) return;
+        height[i]=h+1;
+    }
+    for (uint32_t i=count;i-->0;) {
+        if (height[i]==1) continue;
+        uint32_t left=S6.cells[i][1]&65535u, right=S6.cells[i][1]>>16;
+        if (height[left]==1 && height[right]==1 && S6.cells[left][1]==S6.cells[right][1]) {
+            S6.cells[i][0]=3;
+            S6.cells[i][1]=S6.cells[left][1];
+            height[i]=1;
+        }
+    }
+    if (height[0]==1) S6.cell_count=1;
+}
+
 /* ALIEN_8001D544 partitions level space with 20-byte nodes. Internal
  * nodes split one axis. A leaf (axis 3) stores the bitset of emitters
  * accepted by the guest this tick, before any camera-space shading. */
@@ -185,6 +214,7 @@ static void snapshot_light_cells(void) {
         if (axis == 3) active |= S6.cells[i][1];
     }
     S6.cell_count = count;
+    if (g_ray_tracing) fold_light_cells(count);
     if (g_trace_lighting)
         LOGI("cells", "%u %u %08x", (unsigned)g_gpu_flip_counter, count, active);
 }

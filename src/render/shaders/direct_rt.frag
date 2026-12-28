@@ -18,6 +18,7 @@ vec2 disk(vec2 xi) {
     return sqrt(xi.x)*vec2(cos(a),sin(a));
 }
 #include "receiver_tap.glsl"
+#include "history_plane.glsl"
 #include "ray_samples.glsl"
 
 void main() {
@@ -88,14 +89,21 @@ void main() {
         vec2 st=(u.old_cam.xy+u.old_cam.zw*q.xy/max(q.z,1.0))/vec2(384,240);
         if (u.grid.w>0.0) { st=v_uv; q.z=z; }
         if(q.z>1.0 && all(greaterThanEqual(st,vec2(0))) && all(lessThan(st,vec2(1)))) {
-            vec4 last=texelFetch(history_tex,ivec2(st*vec2(textureSize(history_tex,0))),0);
-            float match=1.0-smoothstep(0.003,0.022,abs(last.w-q.z)/q.z);
-            float turn=smoothstep(0.0005,0.022,length(st-v_uv));
+            vec2 grid=vec2(textureSize(history_tex,0));
+            ivec2 prev=ivec2(st*grid);
+            vec4 last=texelFetch(history_tex,prev,0);
+            // The nearest FIFO belongs to its texel centre. Evaluate
+            // that depth on this plane before aging its visibility bits.
+            float scale=1.0;
+            if (u.grid.w==0.0)
+                scale+=dot(old_slope(N,q),((vec2(prev)+0.5)/grid-st)*vec2(384,240));
+            float match=1.0-smoothstep(0.003,0.022,abs(last.w*scale-q.z)/q.z);
+            float turn=smoothstep(0.004,0.050,length(st-v_uv));
             vec3 gap=floor(last.xyz/256.0)-surfaceCode;
             match*=1.0-smoothstep(2.0,7.0,dot(gap,gap));
             uint previous=uint(last.z)&255u;
             uvec2 age=uvec2(previous&15u,previous>>4u);
-            vec2 keep=match*vec2(u.path.w,1.0)*mix(vec2(7.0),vec2(0.0,1.0),turn);
+            vec2 keep=match*vec2(u.path.w,1.0)*mix(vec2(7.0),vec2(1.0,4.0),turn);
             counts+=min(age,uvec2(round(keep)));
             bits|=(uvec2(last.xy)<<1u)&((uvec2(1u)<<counts)-1u);
         }

@@ -2,7 +2,13 @@
 #extension GL_GOOGLE_include_directive : require
 layout(set=2,binding=0) uniform sampler2D visibility;
 layout(set=2,binding=1) uniform sampler2D surface;
-layout(set=3,binding=0,std140) uniform Projection { vec4 cam; } u;
+layout(set=2,binding=2) uniform sampler2D previous;
+layout(set=3,binding=0,std140) uniform Projection {
+    vec4 world[3];
+    vec4 rect, cam, grid, options, reuse;
+    vec4 old_view[3];
+    vec4 old_rect, old_cam, path;
+} u;
 layout(location=0) in vec2 v_uv;
 layout(location=0) out vec4 o_col;
 #include "receiver_tap.glsl"
@@ -58,5 +64,24 @@ void main() {
     // Reserve zero for the fast bilinear path. Only discontinuities
     // need a second, face-aware gather at full raster resolution.
     float code=1.0+dot(round(n*3.0)+3.0,vec3(1,8,64));
-    o_col=vec4(sum/total,edge*code,c.w);
+    vec2 result=sum/total;
+    // The binary FIFO is exact at rest. In motion a nearest-texel
+    // history jumps between different disk patterns. Stabilise only
+    // interior pixels, using the previous spatially integrated result.
+    if (u.path.x>0.0 && u.path.z>0.0 && u.grid.w==0.0 && edge==0.0) {
+        vec4 v=vec4(eye*c.w,1);
+        vec4 world=vec4(dot(u.world[0],v),dot(u.world[1],v),dot(u.world[2],v),1);
+        vec3 q=vec3(dot(u.old_view[0],world),dot(u.old_view[1],world),dot(u.old_view[2],world));
+        vec2 st=(u.old_cam.xy+u.old_cam.zw*q.xy/max(q.z,1.0))/vec2(384,240);
+        if(q.z>1.0 && all(greaterThanEqual(st,vec2(0))) && all(lessThan(st,vec2(1)))) {
+            vec4 last=textureLod(previous,st,0);
+            float confidence=1.0-smoothstep(0.002,0.013,abs(last.w-q.z)/q.z);
+            if(last.z>0.0) confidence=0.0;
+            vec2 diff=abs(last.xy-result);
+            vec2 keep=vec2(0.68*u.path.w,0.77)*
+                (1.0-smoothstep(vec2(0.07,0.05),vec2(0.23,0.16),diff));
+            result=mix(result,last.xy,confidence*keep);
+        }
+    }
+    o_col=vec4(result,edge*code,c.w);
 }

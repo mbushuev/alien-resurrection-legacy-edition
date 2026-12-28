@@ -16,6 +16,7 @@ layout(set=3,binding=0,std140) uniform Resolve {
 // frame. Secondary paths alternate across a checkerboard. Reconstruct
 // missing samples at the new surface before consulting the old image.
 #include "receiver_tap.glsl"
+#include "history_plane.glsl"
 
 void main() {
     o_col=vec4(0);
@@ -69,9 +70,45 @@ void main() {
         // through two quantised matrices would advect the history.
         if (u.grid.w>0.0) { st=v_uv; q.z=z; }
         if(q.z>1.0 && all(greaterThanEqual(st,vec2(0))) && all(lessThanEqual(st,vec2(1)))) {
-            vec4 last=u.grid.w>0.0 ? texelFetch(history_tex,pixel,0) : textureLod(history_tex,st,0);
-            float match=1.0-smoothstep(0.003,0.025,abs(abs(last.w)-q.z)/q.z);
-            float turn=smoothstep(0.0004,0.028,length(st-v_uv));
+            vec4 last;
+            float match, turn=0.0;
+            if(u.grid.w>0.0) {
+                last=texelFetch(history_tex,pixel,0);
+                match=1.0-smoothstep(0.003,0.025,abs(abs(last.w)-q.z)/q.z);
+            } else {
+                // A rotation can move the pixel a long way with no change
+                // to the world reflection vector. Measure eye translation
+                // relative to range separately from displacement on screen.
+                mat3 m=transpose(mat3(u.world[0].xyz,u.world[1].xyz,u.world[2].xyz));
+                vec3 N=m*(n/vec3(dot(m[0],m[0]),dot(m[1],m[1]),dot(m[2],m[2])));
+                vec3 axis=vec3(0,0,u.options.y);
+                vec3 ray=m*(v.xyz-axis);
+                vec3 shift=q-axis-vec3(dot(u.old_view[0].xyz,ray),
+                    dot(u.old_view[1].xyz,ray),dot(u.old_view[2].xyz,ray));
+                float motion=length(st-v_uv);
+                turn=max(smoothstep(0.048,0.15,motion),
+                         smoothstep(0.002,0.055,length(shift)/max(1.0,length(q-axis))));
+                // Filter only matching depths. The sign stores actor state,
+                // so hardware linear sampling of depth can cancel to zero.
+                vec2 scale=vec2(textureSize(history_tex,0));
+                vec2 at=st*scale-0.5;
+                vec2 f=fract(at);
+                vec2 grad=old_slope(N,q)*u.old_rect.zw/scale;
+                last=vec4(0);
+                float support=0.0;
+                for(int k=0;k<4;k++) {
+                    ivec2 d=ivec2(k&1,k>>1);
+                    ivec2 p=clamp(ivec2(floor(at))+d,ivec2(0),ivec2(scale)-1);
+                    vec4 tap=texelFetch(history_tex,p,0);
+                    vec2 w=mix(1.0-f,f,vec2(d));
+                    float err=abs(abs(tap.w)*(1.0+dot(grad,vec2(p)-at))-q.z)/q.z;
+                    float a=w.x*w.y*(1.0-smoothstep(0.003,0.021,err));
+                    last+=a*vec4(tap.rgb,sign(tap.w));
+                    support+=a;
+                }
+                last/=max(0.0001,support);
+                match=smoothstep(0.10,0.84,support);
+            }
             // Reject coherent disocclusion, not a lone hot sample.
             // A noisy neighbourhood tolerates wider radiance history.
             vec3 sigma=sqrt(max(vec3(0),moment/max(total,0.0001)-current*current));
@@ -83,6 +120,7 @@ void main() {
             float still=smoothstep(12.0,48.0,u.reuse.z);
             float agreement=1.0-smoothstep(0.005,0.036,length(last.rgb-clipped));
             float blend=min(u.path.z,mix(0.977,0.40,turn));
+            if(u.grid.w==0.0) blend=min(blend,0.94);
             // Once settled, suppress sub-code oscillations within the
             // estimated envelope. Moving silhouettes override this below.
             blend=mix(blend,0.9985,still*agreement);
