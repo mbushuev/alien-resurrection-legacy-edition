@@ -233,7 +233,7 @@ static uint32_t light_bit(uint32_t p) {
 typedef struct {
     uint32_t owner, kind, frame;
     uint16_t pos[3], rgb[3], radius;
-    float reach, color[3];
+    float reach, color[3], output[3], prior[4], pair[4];
 } LightPulse;
 
 static LightPulse pulses[32];
@@ -257,6 +257,18 @@ static bool same_node(const LightPulse *e, uint32_t p) {
     for (int j = 0; j < 3; j++)
         if (e->pos[j] != mem_r16(p + 0x18 + 2*j)) return false;
     return true;
+}
+
+// The title lamp repeatedly jumps between radii 1 and 256 on
+// consecutive frames. Remove that alternating component at the source
+// before both vertex and per-pixel lighting. A new light starts clean.
+static float flyby_pulse(LightPulse *e, int i, float sample, bool reset) {
+    if (!g_camera.flyby) return sample;
+    float pair = reset ? sample : 0.5f * (sample + e->prior[i]);
+    float result = reset ? sample : 0.5f * (pair + e->pair[i]);
+    e->prior[i] = sample;
+    e->pair[i] = pair;
+    return result;
 }
 
 uint16_t stage6_traversal_radius(uint32_t p, uint16_t raw) {
@@ -284,12 +296,13 @@ uint16_t stage6_traversal_radius(uint32_t p, uint16_t raw) {
     // colour as well so an intentionally dark interval really goes dark.
     float relative = fminf(1, raw / e->reach);
     e->reach += (raw - e->reach) * (raw > e->reach ? 0.24f : 0.045f);
-    e->radius = (uint16_t)(e->reach + 0.5f);
+    e->radius = (uint16_t)(flyby_pulse(e, 3, e->reach, reset) + 0.5f);
     for (int j = 0; j < 3; j++) {
         float target = fmaxf(0,(int16_t)mem_r16(p + 0x2c + 2*j)) * relative;
         if (reset) e->color[j] = target;
         else e->color[j] += (target - e->color[j]) * (target > e->color[j] ? 0.19f : 0.085f);
-        e->rgb[j] = (uint16_t)(e->color[j] + 0.5f);
+        e->output[j] = flyby_pulse(e, j, e->color[j], reset);
+        e->rgb[j] = (uint16_t)(e->output[j] + 0.5f);
     }
     e->frame = frame;
     if (g_trace_lighting)
@@ -351,7 +364,7 @@ void stage6_extract_frame_lights(void) {
                 rl->pos[j] = (float)(int16_t)mem_r16(p + 0x18 + k);
                 rl->span[j] = kind == 1 ? (float)(int16_t)mem_r16(p + 0x26 + k) : 0;
                 // Overbright emergency colors exceed 255. Preserve their hue.
-                float rgb = filtered ? e->color[j] : (float)(int16_t)mem_r16(p + 0x2c + k);
+                float rgb = filtered ? e->output[j] : (float)(int16_t)mem_r16(p + 0x2c + k);
                 rl->color[j] = fmaxf(0, rgb / 255.0f);
                 peak_rgb = fmaxf(peak_rgb, rl->color[j]);
             }
@@ -473,7 +486,7 @@ static bool camera_inverse(const float m[3][4], float scale) {
     /* Same +256 forward offset as observe_eye in gte.c. The projection
      * origin moves on an arc during a turn. Use the actual pivot for
      * highlights without moving geometry or the light's shadow frustum. */
-    if (g_region == REGION_USA) S6.eye_z = 256.0f;
+    if (g_region == REGION_USA && !g_camera.flyby) S6.eye_z = 256.0f;
     return true;
 }
 

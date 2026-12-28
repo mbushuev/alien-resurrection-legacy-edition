@@ -68,14 +68,17 @@ def main():
            '#include "shader_blob.h"',
            '']
     with tempfile.TemporaryDirectory() as tmp:
-        for name in SHADERS:
-            src = os.path.join(SRC, name)
+        for name in SHADERS + ['lighting_traced.frag']:
+            direct = name == 'lighting_traced.frag'
+            src = os.path.join(SRC, 'lighting_perpixel.frag' if direct else name)
+            defines = ['-DTRACED_WORLD=1'] if direct else []
             spv = os.path.join(tmp, name + '.spv')
-            run('glslangValidator', '-V', '--target-env', 'vulkan1.0', '-I' + SRC, '-o', spv, src)
+            run('glslangValidator', '-V', '--target-env', 'vulkan1.0', '-I' + SRC, *defines, '-o', spv, src)
             hlsl = run('spirv-cross', spv, '--hlsl', '--shader-model', '51')
             msl = run('spirv-cross', spv, '--msl', '--msl-version', '20100')
             with open(src, encoding='utf-8') as glsl:
-                msl = metal_samplers(glsl.read(), msl)
+                source = run('glslangValidator', '-E', '-I' + SRC, *defines, src) if 'lighting_' in name else glsl.read()
+                msl = metal_samplers(source, msl)
             data = open(spv, 'rb').read()
             ident = 'k_' + name.replace('.', '_')
             out += ['static const unsigned char %s_spirv[] = {' % ident, c_bytes(data), '};',

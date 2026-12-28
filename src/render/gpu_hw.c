@@ -137,7 +137,7 @@ typedef struct {
  * Cache only the variants used in this session. In particular switching
  * back on D3D12 should not compile all the lighting shaders a second time. */
 typedef struct {
-    SDL_GPUGraphicsPipeline *draw_pipe[2][5], *s6_pipe[2][5];
+    SDL_GPUGraphicsPipeline *draw_pipe[2][5], *s6_pipe[2][5], *traced_world;
     SDL_GPUGraphicsPipeline *image_pipe, *blit_pipe;
 } PipelineSet;
 
@@ -646,6 +646,11 @@ static void init_lighting_pipelines(void) {
     for (int z = 0; z <= (H.depth != NULL); z++)
         for (int m = -1; m < 4; m++)
             H.variants[H.samples].s6_pipe[z][m + 1] = make_stage6_pipeline(s6vs, s6fs, blend_state(m), z != 0, m == -1);
+    if (H.depth) {
+        SDL_GPUShader *fs = make_shader_ex(&k_lighting_traced_frag, SDL_GPU_SHADERSTAGE_FRAGMENT, 5, 1, 1);
+        H.variants[H.samples].traced_world = make_stage6_pipeline(s6vs, fs, blend_state(-1), true, true);
+        SDL_ReleaseGPUShader(H.dev, fs);
+    }
     SDL_ReleaseGPUShader(H.dev, s6vs);
     SDL_ReleaseGPUShader(H.dev, s6fs);
 }
@@ -1735,22 +1740,19 @@ static void front_opaque(void) {
             continue;
         }
         const HwVertex *v=H.verts+d->first;
-        float lo=1e30f, hi=0, x0=1e30f, x1=-1e30f, y0=1e30f, y1=-1e30f;
+        float lo=1e30f, hi=0;
         for (unsigned j=0;j<d->count;j++) {
             // Below the near clamp, clip depth is no longer 1/w.
             if (!(v[j].w>0.017f)) { lo=0; break; }
             if (v[j].w<lo) lo=v[j].w;
             if (v[j].w>hi) hi=v[j].w;
-            if (v[j].x<x0) x0=v[j].x;
-            if (v[j].x>x1) x1=v[j].x;
-            if (v[j].y<y0) y0=v[j].y;
-            if (v[j].y>y1) y1=v[j].y;
         }
         if (!lo) { first=i+1; continue; }
         unsigned j=i;
-        // Only promote batches with a large footprint. Keep CPU copy
-        // cost bounded even for a view full of overlapping meshes.
-        if ((x1-x0)*(y1-y0)>1600.0f && distance<16384) {
+        // A single actor spans many small batches. Leaving those in
+        // place also pins every intersecting armour piece behind the
+        // room. Bound the total shift distance on fragmented meshes.
+        if (distance<131072) {
             while (j>first && hi*1.001f<nearest[j-1]) j--;
             if (j<i) {
                 DrawCmd copy=*d;
@@ -1880,6 +1882,7 @@ static void flush_draws(void) {
     SDL_SetGPUViewport(rp, &vp);
     int cur_blend = -2;
     int cur_s6 = -1;
+    bool bound_traced_world = false;
     SDL_GPUTexture *current = NULL, *material = NULL;
     bool cur_depth = false;
     uint32_t cur_pass = 99;
@@ -1934,6 +1937,11 @@ static void flush_draws(void) {
         int want_s6 = (use_s6_any && ((d->layer == LAYER_WORLD_3D) || d->layer == LAYER_VIEWMODEL_3D))
             ? ((d->layer == LAYER_WORLD_3D) ? 1 : 2) : 0;
         SDL_GPUTexture *texture = d->cached ? d->cached : H.vram_read;
+        bool traced_world = want_s6 == 1 && ray_direct && d->depth && d->blend == -1;
+        if (traced_world != bound_traced_world) {
+            bound_traced_world = traced_world;
+            cur_blend = -2;
+        }
         if ((want_s6 != 0) != (cur_s6 != 0) || texture != current || material != d->material || cur_blend == -2) {
             if (want_s6) {
                 SDL_GPUTextureSamplerBinding bindings[6] = {
@@ -1944,7 +1952,8 @@ static void flush_draws(void) {
                     {H.surface_map ? H.surface_map : H.vram_read, H.nearest},
                     {d->material ? d->material : H.vram_read, H.image_sampler}
                 };
-                SDL_BindGPUFragmentSamplers(rp, 0, bindings, 6);
+                if (bound_traced_world) bindings[4] = bindings[5];
+                SDL_BindGPUFragmentSamplers(rp, 0, bindings, bound_traced_world ? 5 : 6);
                 SDL_BindGPUFragmentStorageBuffers(rp, 0, &H.light_ssbo, 1);
             } else {
                 SDL_GPUTextureSamplerBinding bindings[2] = {
@@ -1978,6 +1987,7 @@ static void flush_draws(void) {
             SDL_GPUGraphicsPipeline *pipe = want_s6
                 ? H.variants[H.samples].s6_pipe[cur_depth][d->blend + 1]
                 : H.variants[H.samples].draw_pipe[cur_depth][d->blend + 1];
+            if (bound_traced_world) pipe = H.variants[H.samples].traced_world;
             SDL_BindGPUGraphicsPipeline(rp, pipe);
             if (d->blend == 0) {
                 SDL_FColor k = {0.5f, 0.5f, 0.5f, 0.5f};
@@ -4214,6 +4224,7 @@ void render_shutdown(void) {
     if (H.shadow_pipe) SDL_ReleaseGPUGraphicsPipeline(H.dev, H.shadow_pipe);
     for (unsigned i=0; i<SDL_arraysize(H.variants); ++i) {
         PipelineSet *set = &H.variants[i];
+        if (set->traced_world) SDL_ReleaseGPUGraphicsPipeline(H.dev,set->traced_world);
         for (int z=0; z<2; ++z)
             for (int m=0; m<5; ++m) {
                 if (set->draw_pipe[z][m]) SDL_ReleaseGPUGraphicsPipeline(H.dev,set->draw_pipe[z][m]);

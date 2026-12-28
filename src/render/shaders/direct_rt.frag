@@ -50,16 +50,22 @@ void main() {
     seed.y+=float((px.x&1)*2+(px.y&1))*0.25;
     vec2 xi=fract(seed+phase*vec2(0.125,0.375));
     vec2 uv=disk(xi);
-    // During camera motion trade one of the old beam samples for a
-    // fresh sample on the far side of the emitter. This uses the same
-    // 8-bit FIFO and does not change the stationary integration cycle.
-    bool pairBeam=u.path.z>0.0 && u.grid.w==0.0;
-    float ao=1.0;
+    // Two complementary samples replace older bits during motion.
+    // The projected history and the stationary eight-frame cycle keep
+    // the same format. Both lobes use the very same emitter disk.
+    bool paired=u.path.z>0.0 && u.grid.w==0.0;
+    int samples=paired ? 2 : 1;
+    vec2 other=disk(vec2(1.0-xi.x,xi.y+0.5));
+    uint ao=0u;
     uint torch=0u;
     if (u.reuse.y>0.0) {
         vec3 a=normalize(cross(N,abs(N.z)<0.95 ? vec3(0,0,1) : vec3(0,1,0)));
-        vec3 ray=N*sqrt(1.0-xi.x)+a*uv.x+cross(N,a)*uv.y;
-        if(occluded(start,ray,64.0)) ao=0.46;
+        vec3 b=cross(N,a);
+        for(int k=0;k<samples;k++) {
+            vec2 t=k==0 ? uv : other;
+            vec3 ray=N*sqrt(k==0 ? 1.0-xi.x : xi.x)+a*t.x+b*t.y;
+            if(occluded(start,ray,64.0)) ao|=1u<<k;
+        }
     }
     uvec3 mask=uvec3(0);
     for (int i=0;i<int(u.reuse.x);i++) {
@@ -75,25 +81,18 @@ void main() {
         // A missing bit means visible. Test the extra glossy annulus
         // too, or a wall beyond the diffuse radius becomes transparent.
         if(d2<1.0 || d2>=(beam ? 1.0 : u.grid.z)*l.pos.w*l.pos.w || dot(delta,N)<0.0) continue;
-        if(beam) {
-            if(dot(-delta,l.axis.xyz)<l.axis.w*sqrt(d2)) continue;
-            vec3 tx=4.5*normalize(m[0]), ty=4.5*normalize(m[1]);
-            vec3 v=delta+tx*uv.x+ty*uv.y;
-            float d=length(v);
-            if(occluded(start,v/d,d-0.55)) torch|=1u;
-            if(pairBeam) {
-                vec2 opposite=disk(vec2(1.0-xi.x,xi.y+0.5));
-                v=delta+tx*opposite.x+ty*opposite.y;
-                d=length(v);
-                if(occluded(start,v/d,d-0.55)) torch|=2u;
+        if(beam && dot(-delta,l.axis.xyz)<l.axis.w*sqrt(d2)) continue;
+        for(int k=0;k<(beam ? samples : 1);k++) {
+            vec3 v=delta;
+            if(beam) {
+                vec2 t=k==0 ? uv : other;
+                v+=4.5*(normalize(m[0])*t.x+normalize(m[1])*t.y);
             }
-            continue;
-        }
-        float d=length(delta);
-        if(occluded(start,delta/d,d-0.55)) {
-            // FXC cannot dynamically address a vector component on
-            // the left side in a variable-length visibility loop.
-            if (i<22) mask.x|=1u<<i;
+            float d=length(v);
+            if(!occluded(start,v/d,d-0.55)) continue;
+            if (beam) torch|=1u<<k;
+            // Keep constant channel indices for FXC.
+            else if (i<22) mask.x|=1u<<i;
             else if (i<44) mask.y|=1u<<(i-22);
             else mask.z|=1u<<(i-44);
         }
@@ -101,8 +100,8 @@ void main() {
     // Two exact FIFO masks in half-float channels. Once the full
     // cycle has been seen a stationary surface gives the same answer
     // every frame. Still trace both tests, so doors and actors can move.
-    uvec2 bits=uvec2(torch,ao<1.0 ? 1u : 0u);
-    uvec2 added=uvec2(pairBeam ? 2u : 1u,1u);
+    uvec2 bits=uvec2(torch,ao);
+    uvec2 added=uvec2(uint(samples));
     uvec2 counts=added;
     // Each half stores an exact integer up to 2047. Keep three bits
     // above each byte for the receiver normal in world space.

@@ -4,7 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import subprocess
 
-from PIL import Image, ImageChops
+from PIL import Image, ImageChops, ImageStat
 from check_campaign_hud import fixture
 from check_light_walk import capture
 
@@ -69,6 +69,28 @@ def menu(args):
     print("traced maps", sorted(maps), "opaque strips intact")
 
 
+def tunnel(args):
+    # A phase comparison alone misses changes common to every ray seed.
+    # Measure the central strip on the same display ticks on each run.
+    centers = (1207, 1535, 1612)
+    shots = [tick + d for tick in centers for d in (-1, 0, 1)]
+    dest = play(args, "tunnel", shots, ["--skip-intro", "--hd-textures",
+                                       "--path-tracing", "--path-shadows"])
+    modes = {tuple(map(int, row[2:4])) for row in records(dest, "shadow") if row[1] == "30"}
+    assert modes == {(1, 1)}, modes
+    means = {}
+    for tick in shots:
+        with Image.open(dest / f"{tick}.png") as im:
+            strip = im.crop((0, im.height * 10 // 36, im.width, im.height * 27 // 36))
+            means[tick] = ImageStat.Stat(strip.convert("L")).mean[0]
+    for tick in centers:
+        a, b, c = (means[tick + d] for d in (-1, 0, 1))
+        print("tunnel", tick, round(a, 2), round(b, 2), round(c, 2))
+        # A pulsing tube at the first corner. Both later shots face a
+        # static wall, where only slight perspective changes are expected.
+        assert min(a, b, c) > 8 and abs(b - (a + c) / 2) < (2.5 if tick == 1207 else 1.5), tick
+
+
 def matrix(args):
     for name, pt, direct, options in [
             ("path", 1, 1, ["--path-tracing"]),
@@ -90,8 +112,8 @@ def main():
     for key in ("exe", "cue", "states", "out"):
         parser.add_argument(key, type=Path)
     parser.add_argument("--driver", default="vulkan")
-    parser.add_argument("--cases", nargs="+", default=["menu", "matrix", "menu_enter", "menu_click"],
-                        choices=["menu", "matrix", "menu_enter", "menu_click"])
+    parser.add_argument("--cases", nargs="+", default=["menu", "tunnel", "matrix", "menu_enter", "menu_click"],
+                        choices=["menu", "tunnel", "matrix", "menu_enter", "menu_click"])
     parser.add_argument("--jobs", type=int, default=1)
     args = parser.parse_args()
     args.scale = 3
@@ -102,6 +124,8 @@ def main():
     def run(case):
         if case == "menu":
             menu(args)
+        elif case == "tunnel":
+            tunnel(args)
         elif case == "matrix":
             matrix(args)
         else:

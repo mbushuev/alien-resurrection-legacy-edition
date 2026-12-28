@@ -18,8 +18,14 @@ layout(set = 2, binding = 0) uniform sampler2D vram;
 layout(set = 2, binding = 1) uniform sampler2D decoded;
 layout(set = 2, binding = 2) uniform sampler2D shadow_map;
 layout(set = 2, binding = 3) uniform sampler2D room_map;
+#ifdef TRACED_WORLD
+layout(set = 2, binding = 4) uniform sampler2D material_map;
+#define LIGHT_BINDING 5
+#else
 layout(set = 2, binding = 4) uniform sampler2D surface_map;
 layout(set = 2, binding = 5) uniform sampler2D material_map;
+#define LIGHT_BINDING 6
+#endif
 
 struct GpuLight {
     vec3 pos;
@@ -34,7 +40,7 @@ struct GpuLight {
     uint shadow_slot;
 };
 
-layout(std430, set = 2, binding = 6) readonly buffer LightBuffer {
+layout(std430, set = 2, binding = LIGHT_BINDING) readonly buffer LightBuffer {
     GpuLight lights[64];
     uvec2 cells[];
 } lb;
@@ -73,6 +79,13 @@ const uint F_REFLECTIONS = 128u;
 const uint F_ENABLE_BOUNCE = 32u;
 const uint F_DITHER_PS1      = 16u;
 
+// Only traced world batches have the direct visibility textures bound.
+// Constant flags keep the atlas filters out of the hot fragment loop.
+#ifdef TRACED_WORLD
+#define LIGHT_FLAGS (F_ENABLE_LIGHTING | F_ENABLE_FOG | F_CONTRAST | 256u | (u.flags & (F_ENABLE_SPECULAR | F_REFLECTIONS)))
+#else
+#define LIGHT_FLAGS u.flags
+#endif
 const float PI = 3.14159265;
 
 // The guest writes one light set per BSP leaf. Test only once per
@@ -164,7 +177,7 @@ float sample_flashlight_shadow(vec4 sc, vec3 Ng, vec3 ray, vec3 axis, bool trim)
     vec2 st = uv / u.shadow_texel_size - 0.5;
     vec4 gap = blockers(beam_depths(st), st, vec2(0), z, slope);
     float center = filtered_visibility(gap, st);
-    bool soft = (u.flags & F_CONTRAST) != 0u && !trim;
+    bool soft = (LIGHT_FLAGS & F_CONTRAST) != 0u && !trim;
     if (soft) {
         // Estimate light size on BOTH sides of a silhouette. Bilinear
         // weighting keeps the radius continuous across shadow texels.
@@ -194,7 +207,7 @@ float sample_flashlight_shadow(vec4 sc, vec3 Ng, vec3 ray, vec3 axis, bool trim)
     // contact edges tight, widen only behind a genuinely closer blocker.
     float separation = dot(max(gap, vec4(0.0)), vec4(0.25)) / q;
     float penumbra = smoothstep(0.0, 0.28, separation);
-    float radius = (u.flags & F_CONTRAST) != 0u ? 0.26 + 0.88 * penumbra
+    float radius = (LIGHT_FLAGS & F_CONTRAST) != 0u ? 0.26 + 0.88 * penumbra
                                                : 0.38 + 1.85 * penumbra;
     vec2 dx = radius * vec2(0.924, 0.383);
     vec2 dy = vec2(-dx.y, dx.x);
@@ -216,7 +229,7 @@ float beam_air(vec4 end, float path) {
         float falloff = 1.0 - smoothstep(0.01,0.42,dot(p.xy,p.xy));
         if (falloff <= 0.0 || p.z <= 0.0 || p.z >= 1.0) continue;
         vec2 uv = vec2(0.5) + p.xy * vec2(0.5,-0.5);
-        if ((u.flags & F_ENABLE_SHADOWS) != 0u) {
+        if ((LIGHT_FLAGS & F_ENABLE_SHADOWS) != 0u) {
             float depth = textureLod(shadow_map,uv,0.0).r;
             falloff *= 1.0 - smoothstep(0.0,0.035,(depth-p.z)/(p.z+u.shadow_near_ratio));
         }
@@ -225,6 +238,7 @@ float beam_air(vec4 end, float path) {
     return sum * 0.2 * (1.0-exp2(-6.0*path));
 }
 
+#ifndef TRACED_WORLD
 // Sample a small reflective shadow map around the receiver. Reconstruct
 // both positions in lamp space from reverse Z, with the receiver depth
 // as unit length. The donor normal is octahedrally packed into 2x8 bits.
@@ -266,8 +280,10 @@ vec3 local_bounce(vec4 sc, vec3 normal, vec3 ray, vec3 axis) {
                                  vec2(-0.024,-0.009),vec2(0.009,-0.024));
     for (int i = 0; i < 4; ++i)
         sum += indirect_sample(uv, taps[i], q, ray / sc.w, normal, right, down);
-    return sum * ((u.flags & F_CONTRAST) != 0u ? 0.22 : 0.125);
+    return sum * ((LIGHT_FLAGS & F_CONTRAST) != 0u ? 0.22 : 0.125);
 }
+
+#endif
 
 // Six 90 degree views in +X,-X,+Y,-Y,+Z,-Z order. The vertical
 // faces use +X for "up", matching stage6_build_spot_matrix.
@@ -344,7 +360,7 @@ float room_visibility(vec3 ray, vec3 N, float radius, uint slot) {
     mat3 basis = transpose(mat3(u.cube_axis[0].xyz, u.cube_axis[1].xyz, u.cube_axis[2].xyz));
     ray = basis * ray;
     // Inverse transpose of the scaled rotation in the room pass.
-    if ((u.flags & F_CONTRAST) != 0u) N.y /= max(0.25, u.metric_y*u.metric_y);
+    if ((LIGHT_FLAGS & F_CONTRAST) != 0u) N.y /= max(0.25, u.metric_y*u.metric_y);
     N = normalize(basis * N);
     vec3 a = abs(ray);
     int k = a.x >= a.y && a.x >= a.z ? 0 : (a.y >= a.z ? 1 : 2);
@@ -368,7 +384,7 @@ float room_visibility(vec3 ray, vec3 N, float radius, uint slot) {
     vec4 depths = textureGather(room_map, (origin + floor(tc) + 1.0) / atlas);
     vec4 gap = blockers(depths, st, tc - st, receiver, slope);
     float visibility = filtered_visibility(gap, tc);
-    if ((u.flags & F_CONTRAST) == 0u) return visibility;
+    if ((LIGHT_FLAGS & F_CONTRAST) == 0u) return visibility;
     // Keep room-light filtering in the same cubemap face.
     for (int i=0; i<4; ++i) {
         vec2 off = vec2((i&1)!=0 ? 0.73 : -0.73, (i&2)!=0 ? 0.73 : -0.73);
@@ -453,7 +469,7 @@ void main() {
     bool semi     = (pflags & 4u) != 0u;
     bool setmask  = (pflags & 8u) != 0u;
 
-    bool contrast = (u.flags & F_CONTRAST) != 0u;
+    bool contrast = (LIGHT_FLAGS & F_CONTRAST) != 0u;
     bool trim = (pflags & 1024u) != 0u;
     bool marking = trim || (pflags & 2048u) != 0u;
     bool mapped = contrast && (pflags & 512u) != 0u;
@@ -499,7 +515,7 @@ void main() {
     vec3 baked = !textured ? v_col.rgb : (raw ? vec3(1.0) : v_col.rgb * (255.0 / 128.0));
     vec3 rgb = albedo * baked;
 
-    if (!raw && v_view_pos.w > 0.5 && (u.flags & F_ENABLE_LIGHTING) != 0u) {
+    if (!raw && v_view_pos.w > 0.5 && (LIGHT_FLAGS & F_ENABLE_LIGHTING) != 0u) {
         vec3 pos = v_view_pos.xyz;
         float cam_dist = length(pos);
         vec3 V = -pos / max(cam_dist, 1e-5);
@@ -521,7 +537,7 @@ void main() {
         float neutral = 1.0 - smoothstep(0.035, 0.22, chroma);
         float middle = smoothstep(0.06, 0.30, luma) * (1.0 - smoothstep(0.65, 0.93, luma));
         float finish = textured ? neutral * middle : 0.0;
-        bool weapon = (u.flags & F_ENABLE_FOG) == 0u;
+        bool weapon = (LIGHT_FLAGS & F_ENABLE_FOG) == 0u;
         float roughness = mix(0.78, weapon ? 0.53 : 0.56, finish);
         vec3 F0 = vec3(mix(0.029, 0.042, finish));
 
@@ -581,7 +597,7 @@ void main() {
             lit_diff *= mix(vec3(0.96,0.99,1.025), vec3(1), max(exposed,1.0-neutral));
             lit_diff += baked * cavity * (0.43 * support * (1.0 - smoothstep(0.75, 1.6, power)));
         }
-        bool traced=(u.flags&256u)!=0u;
+        bool traced=(LIGHT_FLAGS&256u)!=0u;
         vec2 screen=gl_FragCoord.xy/max(u.scale,1.0);
         screen=vec2(mod(screen.x,384.0),screen.y)/vec2(384,240);
         vec2 soft=vec2(1);
@@ -616,7 +632,7 @@ void main() {
             // Evaluate room attenuation and angles in uniform world units.
             vec3 incident = beam ? to_light : to_light * metric;
             float d2 = dot(incident, incident);
-            bool area_light = contrast && (u.flags & F_REFLECTIONS) != 0u &&
+            bool area_light = contrast && (LIGHT_FLAGS & F_REFLECTIONS) != 0u &&
                               !beam && !weapon && textured && !semi && !marking;
             if (d2 >= (area_light ? 4.0 : 1.0)*L.radius*L.radius || d2 < 1e-6) continue;
             if (beam && contrast && !weapon && !marking) {
@@ -670,12 +686,14 @@ void main() {
                 }
                 tint *= mix(vec3(0.965, 0.985, 1.0), vec3(1.075, 1.015, 0.98), core);
                 if (weapon) atten *= 0.26;
-                float visibility = traced ? soft.x : ((u.flags & F_ENABLE_SHADOWS) != 0u)
+                float visibility = traced ? soft.x : ((LIGHT_FLAGS & F_ENABLE_SHADOWS) != 0u)
                     ? sample_flashlight_shadow(v_shadow_coord, Ng, -to_light, L.dir, trim) : 1.0;
-                if (!marking && (u.flags & F_ENABLE_BOUNCE) != 0u && atten > 0.005 && v_shadow_coord.w > 0.01) {
+#ifndef TRACED_WORLD
+                if (!marking && (LIGHT_FLAGS & F_ENABLE_BOUNCE) != 0u && atten > 0.005 && v_shadow_coord.w > 0.01) {
                     vec3 indirect = local_bounce(v_shadow_coord, Ng, -to_light, L.dir);
                     lit_diff += tint * indirect * (L.intensity * atten);
                 }
+#endif
                 // Deepen only the partially covered part of the footprint.
                 // Keep fully lit texels and ambient light outside it intact.
                 if (contrast) visibility*=mix(0.64,1.0,visibility);
@@ -759,7 +777,7 @@ void main() {
                 float gain = LAB_REFLECTION * (1.58+0.53*core) * lobe * coat * horizon * L.intensity * reach;
                 emitters += tint * gain;
             }
-            if ((u.flags & F_ENABLE_SPECULAR) != 0u && atten > 0.0) {
+            if ((LIGHT_FLAGS & F_ENABLE_SPECULAR) != 0u && atten > 0.0) {
                 vec3 response = eval_ggx_specular(material_n, eye_dir,
                                                   beam ? normalize(ldir*metric) : ldir, roughness, F0);
                 if (contrast) response *= LAB_SPECULAR*1.50;
@@ -801,18 +819,18 @@ void main() {
         rgb += emitters * ((1.0 - mapped_peak) * cavity / (1.0 + 2.8 * energy));
     }
 
-    if (v_view_pos.w > 0.5 && (u.flags & F_ENABLE_FOG) != 0u && u.fog_end > u.fog_start) {
+    if (v_view_pos.w > 0.5 && (LIGHT_FLAGS & F_ENABLE_FOG) != 0u && u.fog_end > u.fog_start) {
         float cam_dist = length(v_view_pos.xyz);
         float fog_f = clamp((cam_dist - u.fog_start) / (u.fog_end - u.fog_start), 0.0, 0.78);
         rgb = mix(rgb, u.fog_rgb, fog_f * fog_f);
     }
 
-    if ((u.flags & F_DITHER_PS1) != 0u) {
+    if ((LIGHT_FLAGS & F_DITHER_PS1) != 0u) {
         const int psx[16] = int[16](-4,0,-3,1, 2,-2,3,-1, -3,1,-4,0, 3,-1,2,-2);
         ivec2 p = ivec2(gl_FragCoord.xy / max(u.scale, 1.0)) & 3;
         float d = float(psx[p.x + p.y * 4]);
         rgb = floor(clamp(rgb * 255.0 + d, 0.0, 255.0) / 8.0) / 31.0;
-    } else if (contrast && !raw && !semi && !marking && (u.flags & F_ENABLE_FOG) != 0u) {
+    } else if (contrast && !raw && !semi && !marking && (LIGHT_FLAGS & F_ENABLE_FOG) != 0u) {
         // Preserve sub-code gradients before the 8-bit scene target.
         // A page flip moves the same fragment by 384 native pixels.
         // Anchor the dither to the local raster, not the VRAM address.

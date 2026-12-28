@@ -24,7 +24,7 @@ typedef struct CameraState {
     float view[3][4], weapon_view[3][4];
     float step[3], pivot[2]; /* render-only correction in view space */
     bool view_valid, weapon_valid, drawing_weapon;
-    bool await_world, reset_filter;
+    bool await_world, reset_filter, flyby;
 } CameraState;
 extern CameraState g_camera;
 void camera_observe(const uint32_t ctrl[32], bool weapon);

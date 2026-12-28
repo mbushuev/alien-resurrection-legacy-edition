@@ -25,7 +25,8 @@ static struct {
     double target[3][3], expected[3][3], lock;
 } gun;
 static struct {
-    bool valid;
+    bool valid, flyby_world;
+    int32_t origin[3];
     uint32_t ctrl[8];
     double residual[3];
 } eye;
@@ -172,19 +173,24 @@ static void correct_weapon(const uint32_t *ctrl, int vx, int vy, int vz, double 
  * Require the full matrix and the actual Q12 camera origin to agree.
  * Distinct object transforms and non-game views pass through unchanged. */
 static void observe_eye(const uint32_t *ctrl) {
-    eye.valid = false;
+    eye.valid = eye.flyby_world = false;
     memcpy(eye.ctrl, ctrl, sizeof eye.ctrl);
     if (!g_pgxp_cpu || g_region != REGION_USA) return;
     uint32_t camera = mem_r32(0xa49fc) & 0x1fffffffu;
     if (camera < 0x10000 || camera > 0x1fffc0) return;
     for (int i = 0; i < 3; i++) {
-        double t = i == 2 ? 256.0 : 0;
-        for (int j = 0; j < 3; j++)
-            t -= coefficient(ctrl, i, j) * (int32_t)mem_r32(camera+48+4*j) / 4096.0;
+        double t = i == 2 && !g_camera.flyby ? 256.0 : 0;
+        for (int j = 0; j < 3; j++) {
+            int32_t pos = g_camera.flyby ? eye.origin[j] : (int32_t)mem_r32(camera+48+4*j);
+            t -= coefficient(ctrl, i, j) * pos / 4096.0;
+        }
         eye.residual[i] = t - (int32_t)ctrl[5+i];
         if (fabs(eye.residual[i]) > 1.5) return;
     }
-    eye.valid = true;
+    // Flyby vertices use the unmodified matrix, including its integer
+    // translation. Update the renderer's inverse without shifting them.
+    eye.flyby_world = g_camera.flyby;
+    eye.valid = !g_camera.flyby;
 }
 
 static void capture_basis(const uint32_t ctrl[32], bool weapon) {
@@ -207,6 +213,20 @@ void camera_observe(const uint32_t ctrl[32], bool weapon) {
     capture_basis(ctrl, weapon);
     if (!weapon) {
         gun.phase = 0;
+        // The title camera has no player pivot. Its spline advances
+        // between the visibility tests and the bulk of the MAP draws.
+        // Validate those draws against the eye sampled at setup.
+        g_camera.flyby = false;
+        if (g_pgxp_cpu && g_region == REGION_USA) {
+            unsigned level = mem_r8(0xa4612);
+            uint32_t camera = mem_r32(0xa49fc) & 0x1fffffffu;
+            if (level >= 30 && level <= 33 && mem_r16(0xa4610) == 2 &&
+                mem_r32(0xa4630) == UINT32_MAX && camera >= 0x10000 && camera <= 0x1fffc0) {
+                g_camera.flyby = true;
+                for (int j = 0; j < 3; j++)
+                    eye.origin[j] = (int32_t)mem_r32(camera+48+4*j);
+            }
+        }
         observe_eye(ctrl);
         g_camera.view_valid = true;
         g_camera.weapon_valid = false;
@@ -420,7 +440,7 @@ static void rtp(CPU *c, int v, int sf, int lm, int last) {
                  * loaded until the next room draw, especially during turns. */
                 if (memcmp(eye.ctrl, C, sizeof eye.ctrl)) {
                     observe_eye(C);
-                    if (eye.valid && g_camera.await_world)
+                    if ((eye.valid && g_camera.await_world) || eye.flyby_world)
                         capture_basis(C, false);
                 }
                 if (eye.valid) {

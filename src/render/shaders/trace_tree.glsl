@@ -45,11 +45,14 @@ vec3 cast_tree(vec3 origin, vec3 dir, inout float range, out vec3 hit_normal, ou
             float t=dot(q,f)/det;
             if (t<=0.35 || t>=range) continue;
             vec3 w=vec3(1.0-x-y,x,y);
-            vec4 st=tree.faces[k].uv01;
-            vec2 uv=st.xy*w.x+st.zw*x+tree.faces[k].uv2.xy*y;
-            ivec2 ij=ivec2(clamp(uv*16.0,0.0,15.99));
-            int bit=ij.y*16+ij.x;
-            if ((tree.faces[k].cut[bit>>7][(bit>>5)&3]&(1u<<(bit&31)))==0u) continue;
+            // The very same coverage flag used by binary rays.
+            if (fract(b.hi.w)==0.0) {
+                vec4 st=tree.faces[k].uv01;
+                vec2 uv=st.xy*w.x+st.zw*x+tree.faces[k].uv2.xy*y;
+                ivec2 ij=ivec2(clamp(uv*16.0,0.0,15.99));
+                int bit=ij.y*16+ij.x;
+                if ((tree.faces[k].cut[bit>>7][(bit>>5)&3]&(1u<<(bit&31)))==0u) continue;
+            }
 #if defined(SECTION_PATH) && !defined(tree)
             // Paired test: let the glossy ray reach the background.
             // Do not change any shadow or secondary diffuse query.

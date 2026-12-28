@@ -56,7 +56,7 @@ void main() {
         float valid=(1.0-smoothstep(0.002,0.012,err))*(1.0-smoothstep(2.0,7.0,dot(delta,delta)));
         if(d<=2 && valid<0.7) edge=1.0;
         vec4 tap=decode(v);
-        vec2 w=valid*exp2(-float(d)*vec2(0.52,0.28));
+        vec2 w=valid*exp2(-float(d)*vec2(0.51,0.19));
         w.x*=1.0-0.85*smoothstep(0.48,0.94,abs(c.x-tap.x))*smoothstep(1.0,8.0,c.z);
         w.x*=1.0-0.74*contact*smoothstep(0.06,0.46,abs(c.x-tap.x));
         if (d<=2 && valid>0.7) {
@@ -119,9 +119,14 @@ void main() {
             }
             // Clip to the new plane before reusing a moving penumbra.
             vec2 diff=abs(last.xy-result);
-            vec2 keep=vec2(0.88*u.path.w,0.92)*
-                (1.0-smoothstep(vec2(0.13,0.10),vec2(0.34,0.25),diff));
-            result=mix(result,clamp(last.xy,lo,hi),confidence*keep);
+            vec2 keep=vec2(0.91*u.path.w,0.96)*
+                (1.0-smoothstep(vec2(0.14,0.13),vec2(0.34,0.29),diff));
+            // Single-bit neighbours understate the variance on bright
+            // surfaces. Allow sub-sample AO differences to converge,
+            // but never broaden the interval of the moving beam.
+            float margin=0.54/12.0;
+            vec2 eps=vec2(0.0,margin);
+            result=mix(result,clamp(last.xy,lo-eps,hi+eps),confidence*keep);
         }
     }
     o_col=vec4(result,edge*code,c.w);

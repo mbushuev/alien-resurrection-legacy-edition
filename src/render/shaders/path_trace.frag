@@ -71,25 +71,29 @@ vec3 transport(vec3 org, vec3 dir, vec2 xi, bool glossy, out bool actor) {
     actor=false;
     vec3 energy=vec3(0), throughput=vec3(1);
     for (int bounce=0;bounce<3;bounce++) {
-        bool from_map=true;
-        float t=abs(u.path.w);
-        vec3 n, pigment;
-        uint kind;
-        vec3 incoming=section_hit(org,dir,t,n,pigment,kind,0u);
-        // Composite the live actor, door and prop tree for this page.
-        // Leave nearly coincident section geometry on the stable index.
-        if (u.options.x>0.0 && t>0.35) {
-            float limit=t;
-            vec3 ln, lc;
+        float far_t=abs(u.path.w);
+        float live_t=far_t;
+        vec3 n=vec3(0), pigment=vec3(0);
+        uint kind=0u;
+        vec3 incoming=vec3(0);
+        // A live mesh can bound a much longer section query. Admit
+        // exactly one extra float step so ties still go to the MAP.
+        if (u.options.x>0.0) {
             uint omit=(glossy && bounce==0) ? (uint(u.reuse.y)&96u) : 0u;
-            vec3 local=local_hit(org,dir,limit,ln,lc,kind,omit);
-            if (limit<t) {
-                from_map=false;
-                t=limit;
-                n=ln;
-                pigment=lc;
-                incoming=local;
-            }
+            incoming=local_hit(org,dir,live_t,n,pigment,kind,omit);
+        }
+        float t=live_t;
+        float limit=min(far_t,uintBitsToFloat(floatBitsToUint(t)+1u));
+        vec3 sn, sc;
+        uint sk;
+        vec3 room=section_hit(org,dir,limit,sn,sc,sk,0u);
+        bool from_map=limit<=live_t;
+        if(from_map) {
+            t=limit;
+            n=sn;
+            pigment=sc;
+            kind=sk;
+            incoming=room;
         }
         // Moving doors change the reflected silhouette as well.
         if (glossy && bounce==0 && !from_map) actor=kind==1u || (kind==2u && u.grid.z>0.0);
