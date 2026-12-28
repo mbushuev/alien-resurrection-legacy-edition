@@ -24,6 +24,15 @@ layout(set = 3, binding = 0, std140) uniform Lights {
     Panel lamps[24];
 } u;
 
+// The raster pass indexes the atlas with integer division. A rounded
+// reciprocal of the column count can put the first light of a row in
+// the previous row, picking an unrelated occluder as panels reorder.
+vec2 tile_origin(int id) {
+    uint columns=uint(u.columns);
+    uint row=uint(id)/columns;
+    return vec2(uint(id)-row*columns,row)*u.tile_size;
+}
+
 // Inverse depth is affine across a planar receiver. Compare four
 // neighbours against that plane to avoid floating and stair-stepped
 // shadows on the deck. Never gather across a tile boundary.
@@ -45,7 +54,7 @@ float visibility(int id, vec3 xyz, vec3 N, float size) {
     if (u.shadow_near <= 0.0 || xyz.z <= u.shadow_near) return 1.0;
     vec2 proj = xyz.xy / (xyz.z*u.tan_half);
     vec2 atlas = vec2(textureSize(panel_depth,0));
-    vec2 origin = vec2(mod(float(id),u.columns),floor(float(id)/u.columns))*u.tile_size;
+    vec2 origin = tile_origin(id);
     vec2 st = (proj*0.5+0.5)*u.tile_size-0.5;
     float q = u.shadow_near / xyz.z;
     vec2 slope = N.xy * (2.0*u.tan_half*u.shadow_near /
@@ -112,7 +121,7 @@ float scattering(Panel light, int id, vec3 view, float path, vec3 eye) {
         vec2 p = vec2(dot(delta,T),dot(delta,B))/(u.tan_half*h);
         float rim = max(abs(p.x),abs(p.y));
         if (rim>=1.0) return 0.0;
-        vec2 origin = vec2(mod(float(id),u.columns),floor(float(id)/u.columns))*u.tile_size;
+        vec2 origin = tile_origin(id);
         vec2 st = (p*0.5+0.5)*u.tile_size-0.5;
         float lit = footprint(origin,st,vec2(0),u.shadow_near/h,vec2(0),vec2(textureSize(panel_depth,0)));
         visible = lit*(1.0-smoothstep(0.80,1.0,rim));

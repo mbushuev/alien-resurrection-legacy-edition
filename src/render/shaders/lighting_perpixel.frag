@@ -332,22 +332,23 @@ struct VisibilityGroup {
     float sum;
 };
 VisibilityGroup gather_group(vec2 uv, float depth, vec2 dz, uint rejectMask, uint group) {
+    // Gather order is (01,11,10,00). Keep the 00,10,01,11 order of
+    // traced_soft's silhouette bits. All four taps use clamp-to-edge.
     vec2 grid=vec2(textureSize(room_map,0));
-    vec2 st=uv*grid-0.5;
-    ivec2 base=ivec2(floor(st));
-    vec2 f=fract(st);
+    vec2 f=fract(uv*grid-0.5);
+    vec4 depths=textureGather(room_map,uv,3).wzxy;
+    vec4 packed;
+    if (group==0u) packed=textureGather(room_map,uv,0).wzxy;
+    else if (group==1u) packed=textureGather(room_map,uv,1).wzxy;
+    else packed=textureGather(room_map,uv,2).wzxy;
+    vec4 plane=vec4(1.0+dot(dz,f))-vec4(0.0,dz.x,dz.y,dz.x+dz.y);
+    vec4 err=abs(depths*plane-depth)/max(depth,1.0);
+    vec4 kernel=vec4(1.0-f.x,f.x,1.0-f.x,f.x)*vec4(1.0-f.y,1.0-f.y,f.y,f.y);
     VisibilityGroup g;
-    g.sum=0.0;
-    for(int k=0;k<4;k++) {
-        ivec2 tap=ivec2(k&1,k>>1);
-        vec4 v=texelFetch(room_map,clamp(base+tap,ivec2(0),ivec2(grid)-1),0);
-        vec2 d=mix(1.0-f,f,vec2(tap));
-        float err=abs(v.w*(1.0-dot(dz,vec2(tap)-f))-depth)/max(depth,1.0);
-        float w=((rejectMask>>k)&1u)!=0u ? 0.0 : d.x*d.y*(1.0-smoothstep(0.004,0.026,err));
-        g.masks[k]=uint(v[group]);
-        g.weights[k]=w;
-        g.sum+=w;
-    }
+    g.weights=kernel*(1.0-smoothstep(vec4(0.004),vec4(0.026),err));
+    g.weights=mix(g.weights,vec4(0),notEqual(uvec4(rejectMask)&uvec4(1,2,4,8),uvec4(0)));
+    g.sum=dot(g.weights,vec4(1));
+    g.masks=uvec4(packed);
     return g;
 }
 
@@ -615,7 +616,15 @@ void main() {
         bool have_cell = false;
 
         uint nlights = min(u.light_count, 64u);
-        for (uint i = 0u; i < nlights; ++i) {
+        bool listed=(v_info.x & (1u<<31)) != 0u;
+        uint remaining=listed ? v_info.z : 0u;
+        for (uint index=0u; index<nlights; ++index) {
+            uint i=index;
+            if (listed) {
+                if (remaining==0u) break;
+                i=uint(findLSB(remaining));
+                remaining&=remaining-1u;
+            }
             GpuLight L = lb.lights[i];
             if ((L.flags & LIGHT_ACTIVE) == 0u)
                 continue;
@@ -648,9 +657,9 @@ void main() {
             vec3 ldir = incident * inversesqrt(d2);
             float face_cos = clamp(dot(projected ? Ng : surface_n, ldir), 0.0, 1.0);
             if (face_cos <= 0.0) continue;
-            if (!beam && L.mask != 0u && u.cell_count != 0u) {
+            if (!listed && !beam && L.mask != 0u && u.cell_count != 0u) {
                 if (!have_cell) {
-                    cell_lights = (v_info.x & (1u<<31)) != 0u ? v_info.z : room_light_set(v_world_pos);
+                    cell_lights = room_light_set(v_world_pos);
                     have_cell = true;
                 }
                 if ((cell_lights & L.mask) == 0u) continue;

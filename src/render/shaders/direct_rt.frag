@@ -58,7 +58,21 @@ void main() {
     int samples=paired ? 2 : 1;
     // Opposite azimuths stratify the cosine hemisphere. Vary the
     // radius pair across the eight-frame cycle independently of the lens.
-    vec2 other=disk(vec2(1.0-xi.x,xi.y+0.5));
+    // Two opposing hemisphere directions repeat modulo half a turn.
+    // Spread both radius and azimuth over the same-plane filter disk on
+    // turns. A small scramble breaks up repeats along long straight edges.
+    // Retain the block scramble during forward expansion and at rest.
+    vec2 hemi=xi;
+    vec3 oldForward=u.old_view[2].xyz;
+    float travel=abs(dot(u.old_view[2],vec4(pivot(),1)));
+    float swing=length(cross(oldForward,m[2]))*u.cam.z;
+    if (paired && swing>0.75 && travel<8.0) {
+        vec2 lattice=vec2(dot(vec2(px),vec2(0.39838,0.27296)),
+                          dot(vec2(px),vec2(0.20665,0.01096)));
+        hemi=fract(lattice+phase*vec2(0.125,0.375)+0.04*fract(seed));
+    }
+    vec2 first=paired ? disk(hemi) : uv;
+    vec2 other=disk(vec2(1.0-hemi.x,hemi.y+0.5));
     uint ao=0u;
     uint torch=0u;
     // A rung or a vent may have very few neighbours on its own plane.
@@ -80,9 +94,9 @@ void main() {
         vec3 a=normalize(cross(N,abs(N.z)<0.95 ? vec3(0,0,1) : vec3(0,1,0)));
         vec3 b=cross(N,a);
         for(int k=0;k<ambientCount;k++) {
-            float r=k<2 ? xi.x : fract(xi.x+0.5);
-            vec2 t=(k&1)==0 ? uv : other;
-            if(k>=2) t=disk(vec2(k==2 ? r : 1.0-r,xi.y+(k==2 ? 0.25 : 0.75)));
+            float r=k<2 ? hemi.x : fract(hemi.x+0.5);
+            vec2 t=(k&1)==0 ? first : other;
+            if(k>=2) t=disk(vec2(k==2 ? r : 1.0-r,hemi.y+(k==2 ? 0.25 : 0.75)));
             vec3 ray=N*sqrt((k&1)==0 ? 1.0-r : r)+a*t.x+b*t.y;
             if(blocker(start,ray,64.0)>0.0) ao|=1u<<k;
         }
@@ -177,9 +191,9 @@ void main() {
             // carrying a noisy first estimate across the whole wall.
             vec3 a=normalize(cross(N,abs(N.z)<0.95 ? vec3(0,0,1) : vec3(0,1,0)));
             vec3 b=cross(N,a);
-            float r=fract(xi.x+0.5);
+            float r=fract(hemi.x+0.5);
             for (int j=0;j<2;j++) {
-                vec2 t=disk(vec2(r,xi.y+0.25+float(j)*0.5));
+                vec2 t=disk(vec2(r,hemi.y+0.25+float(j)*0.5));
                 if (blocker(start,N*sqrt(1.0-r)+a*t.x+b*t.y,64.0)>0.0) bits.y|=4u<<j;
                 r=1.0-r;
             }

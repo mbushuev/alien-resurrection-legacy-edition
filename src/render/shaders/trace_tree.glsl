@@ -42,14 +42,13 @@ vec3 cast_tree(vec3 origin, vec3 dir, inout float range, out vec3 hit_normal, ou
             vec3 p=cross(dir,f);
             float det=dot(p,e);
             if (abs(det)<1e-6) continue;
+            // Test the three barycentric conditions together. Independent
+            // rays in one wavefront rarely reject the same edge first.
             vec3 off=origin-GEO(k).a.xyz;
-            float x=dot(off,p)/det;
-            if (x<0.0 || x>1.0) continue;
             vec3 q=cross(off,e);
-            float y=dot(q,dir)/det;
-            if (y<0.0 || x+y>1.0) continue;
-            float t=dot(q,f)/det;
-            if (t<=0.35 || t>=range) continue;
+            vec3 uvt=vec3(dot(off,p),dot(q,dir),dot(q,f))/det;
+            float x=uvt.x, y=uvt.y, t=uvt.z;
+            if (min(x,y)<0.0 || x+y>1.0 || t<=0.35 || t>=range) continue;
             vec3 w=vec3(1.0-x-y,x,y);
             // The very same coverage flag used by binary rays.
             if (fract(b.hi.w)==0.0) {

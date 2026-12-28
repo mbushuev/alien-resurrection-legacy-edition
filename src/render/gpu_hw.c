@@ -35,6 +35,7 @@
 #include "hd_text.h"
 #include "stage6_gpu.h"
 #include "light_cell.h"
+#include "panel_priority.h"
 #include "texcache.h"
 #include "ray_scene.h"
 #include "section_scene.h"
@@ -80,12 +81,7 @@ typedef struct {
 
 enum { PANEL_COLS = 6, PANEL_ROWS = 4, PANEL_TILE = 256,
        PANEL_COUNT = PANEL_COLS*PANEL_ROWS, PANEL_CACHE = 96 };
-typedef struct {
-    float center[3], size;
-    float rgb[3], weight;
-    float tangent[3], half_width;
-    float bitangent[3], half_height;
-} PanelLight;
+
 
 typedef struct {
     PanelLight light;
@@ -93,6 +89,7 @@ typedef struct {
     unsigned confirmations;
     float score;
     bool resident;
+    unsigned level;
 } PanelRecord;
 
 typedef struct {
@@ -1164,6 +1161,7 @@ static void collect_panels(int page) {
         memset(H.panels,0,sizeof H.panels);
         H.panel_epoch=s->epoch;
     }
+    bool advance=H.panel_frame!=g_gpu_flip_counter;
     H.panel_frame=g_gpu_flip_counter;
     prepare_section(s);
     if (H.section) for (unsigned i=0;i<H.static_count;i++) {
@@ -1183,9 +1181,12 @@ static void collect_panels(int page) {
             if (seed && seed->texels) track_panel(v,seed,-1);
         }
     }
-    // Rank in world distance, independent of which way the player
-    // faces. Hysteresis keeps near ties from trading slots on a turn.
+    // Score in world space before sharing priority. Only lights that
+    // can actually reach the current room participate.
     int count=0, selected[PANEL_COUNT];
+    int eligible[PANEL_CACHE], total=0;
+    float bonus[PANEL_CACHE]={0};
+    bool wanted[PANEL_CACHE]={0};
     const float scale=s->world_to_gte_scale;
     for (int i=0; i<PANEL_CACHE; ++i) {
         PanelRecord *r=H.panels+i;
@@ -1209,9 +1210,29 @@ static void collect_panels(int page) {
         float age=fminf(1, (float)(g_gpu_flip_counter-r->first_seen+1)/9);
         p->weight=fade*fade*(3-2*fade)*age*age*(3-2*age);
         float power=fmaxf(p->rgb[0],fmaxf(p->rgb[1],p->rgb[2]));
-        r->score=p->weight*power*p->size*p->size/(dist2+128*128)*(r->resident ? 1.25f : 1);
-        r->resident=false;
-        if (r->score<0.00001f || !stage6_light_reachable(p->center)) continue;
+        r->score=p->weight*power*p->size*p->size/(dist2+128*128);
+        if (r->score<0.00001f || !stage6_light_reachable(p->center)) {
+            r->level=0;
+            r->resident=false;
+            continue;
+        }
+        eligible[total++]=i;
+    }
+    // Never combine colour, position or visibility across faces. The
+    // unmodified per-panel score also keeps small, isolated lamps viable.
+    if (total>PANEL_COUNT) {
+        for (int j=0;j<total;++j) for (int k=0;k<j;++k) {
+            int a=eligible[j], b=eligible[k];
+            const PanelRecord *x=H.panels+a, *y=H.panels+b;
+            float w=panel_support(&x->light,&y->light);
+            bonus[a]+=w*y->score;
+            bonus[b]+=w*x->score;
+        }
+    }
+    for (int j=0;j<total;++j) {
+        int i=eligible[j];
+        PanelRecord *r=H.panels+i;
+        r->score=(r->score+bonus[i])*(r->resident ? 1.06f : 1);
         int n=count;
         while (n && H.panels[selected[n-1]].score<r->score) --n;
         if (n==PANEL_COUNT) continue;
@@ -1219,7 +1240,24 @@ static void collect_panels(int page) {
         for (int j=count-1; j>n; --j) selected[j]=selected[j-1];
         selected[n]=i;
     }
-    for (int i=0;i<count;++i) H.panels[selected[i]].resident=true;
+    for (int i=0;i<count;++i) wanted[selected[i]]=true;
+    int occupied=0;
+    for (int j=0;j<total;++j) {
+        int i=eligible[j];
+        PanelRecord *r=H.panels+i;
+        if (!r->resident) continue;
+        r->level=panel_step(r->level,true,wanted[i],advance);
+        r->resident=r->level!=0;
+        occupied+=r->resident;
+    }
+    for (int j=0;j<count && occupied<PANEL_COUNT;++j) {
+        PanelRecord *r=H.panels+selected[j];
+        if (r->resident) continue;
+        r->resident=true;
+        // A newly discovered fixture already has its own age ramp.
+        r->level=r->first_seen==g_gpu_flip_counter ? PANEL_FADE_STEPS : 1;
+        ++occupied;
+    }
 
     // Stable ordering also keeps shadow tiles aligned across split draws.
     count=0;
@@ -1229,6 +1267,8 @@ static void collect_panels(int page) {
         H.receivers[page].world_lamp[count]=r->light;
         PanelLight *l=&out->lights[count++];
         *l=r->light;
+        float t=(float)r->level/PANEL_FADE_STEPS;
+        l->weight*=t*t*(3-2*t);
         panel_to_view(l,s,&r->light);
         if (g_trace_lighting)
             LOGI("panel", "%u %.0f %.0f %.0f %.0f %.2f %.2f %.2f %.2f %u %u %.1f %.1f",
@@ -1842,7 +1882,7 @@ static SDL_Rect resolve_bounds(void) {
 // receiver probes. A shared BSP leaf therefore gives the exact light mask
 // for the entire triangle. Straddling triangles retain the fragment walk.
 static void cache_light_cells(const Stage6FrameState *s) {
-    if (!s->cell_count || s->light_count<2) return;
+    if (!s->cell_count || s->light_count<2 || s->light_count>32) return;
     for (unsigned i=0;i<H.ndraws;i++) {
         const DrawCmd *d=H.draws+i;
         if (!d->cached || d->layer!=LAYER_WORLD_3D || d->image || d->pass) continue;
@@ -1859,10 +1899,19 @@ static void cache_light_cells(const Stage6FrameState *s) {
             }
             uint32_t mask;
             if (light_cell_mask(s->cells,s->cell_count,a,&mask)) {
+                // Convert the guest room mask to indices of this frame's
+                // actual GPU lights, preserving the original order. Skip
+                // masked lights before fetching their per-pixel data.
+                uint32_t active=0;
+                for (unsigned l=0;l<s->light_count;++l) {
+                    const Stage6GpuLight *light=s->lights+l;
+                    if ((light->flags&STAGE6_LIGHT_CAST_SHADOW) || !light->mask || (light->mask&mask))
+                        active|=1u<<l;
+                }
                 // Cached materials do not use the PS1 texture window.
                 for (int j=0;j<3;j++) {
                     H.verts[k+j].info[0]|=1u<<31;
-                    H.verts[k+j].info[2]=mask;
+                    H.verts[k+j].info[2]=active;
                 }
             }
         }
