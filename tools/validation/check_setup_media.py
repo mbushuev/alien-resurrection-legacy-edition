@@ -1,4 +1,4 @@
-"""Verify the bundled Windows media, installed assets and optional six-language Vulkan run."""
+"""Verify the Windows payload or installed Linux assets and a six-language Vulkan run."""
 import argparse
 import hashlib
 import json
@@ -15,6 +15,12 @@ from media_pack import MEDIA, reviewed_media
 
 def check(package, game):
     expected = reviewed_media(game)
+    if package is None:
+        for name, payload in expected.items():
+            if (game/name).read_bytes() != payload:
+                raise ValueError(f"Different installed data: {name}")
+        print(f"Verified {len(expected)} installed assets")
+        return
     with ZipFile(package) as archive:
         manifest = json.loads(archive.read("build.json"))
         if set(manifest["media"]) != set(MEDIA):
@@ -39,12 +45,14 @@ def smoke(game, state, out):
         dest = out / lang
         dest.mkdir()
         shutil.copyfile(state, dest / "test.state")
-        cmd = [game / "AlienResurrectionReborn.exe", "--headless", "--save-dir", ".",
+        cmd = [game / ("AlienResurrectionReborn.exe" if sys.platform == "win32" else "AlienResurrectionReborn"), "--headless", "--save-dir", ".",
                "--profile", "reborn", "--renderer", "hw", "--gpu-driver", "vulkan",
                "--skip-intro", "--loc", lang, "--load-state", "800:test.state",
                "--frames", str(frame + 84), "--trace-hud-layout",
                "--press", f"{frame + 48}:weapon_wheel:32",
                "--shot", f"{frame + 36}:hud.png", "--shot", f"{frame + 72}:wheel.png"]
+        if sys.platform == "linux":
+            cmd.extend(["--scale", "2", "--audio-mode", "2", "--path-tracing"])
         with (dest / "run.log").open("xb") as log:
             subprocess.run(cmd, cwd=dest, stdout=log, stderr=subprocess.STDOUT, check=True, timeout=100)
         report = (dest / "run.log").read_text(encoding="utf-8", errors="replace")
@@ -66,7 +74,7 @@ def verify_run(report, dest, game, lang):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("payload", type=Path)
+    parser.add_argument("payload", type=Path, nargs="?", help="Windows payload.zip, omit for Linux")
     parser.add_argument("folder", type=Path)
     parser.add_argument("--state", type=Path, help="Live USA save with an equipped weapon and HUD visible")
     parser.add_argument("--out", type=Path)

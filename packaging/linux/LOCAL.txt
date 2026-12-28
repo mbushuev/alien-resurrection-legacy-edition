@@ -1,0 +1,16 @@
+Alien Resurrection Reborn for Linux x86_64
+
+Start AlienResurrectionReborn directly or add it to Steam as a non-Steam
+game. Use the native Linux executable without forcing Proton. Keep your
+original USA disc CUE and BIN tracks together. Select Reborn in the launcher.
+The installer includes the HD interface and six languages. Optional external
+movie files require your own FFmpeg. See REBORN_MEDIA.md.
+
+Close Reborn before running a new setup on this same directory. To undo
+the latest update choose Restore previous version in setup. If setup is
+interrupted, rerun it in the same folder. Keep .reborn for upgrades.
+Your profile lives under XDG_DATA_HOME or ~/.local/share/AlienResurrectionReborn.
+
+Keep this installation private. The game executable and local build cache
+contain translated code from your disc. Distribute only the installer after
+reviewing third-party licenses and permission for the included materials.

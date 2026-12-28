@@ -42,6 +42,34 @@ class UpdateTests(unittest.TestCase):
         tx.rollback(self.root, self.allowed)
         self.verify_original()
 
+    @unittest.skipUnless(os.name == "posix", "ELF permissions")
+    def test_executable_mode_restored(self):
+        self.exe.chmod(0o750)
+        self.files[tx.EXE].chmod(0o755)
+        self.upgrade()
+        self.assertEqual(self.exe.stat().st_mode & 0o777, 0o755)
+        tx.rollback(self.root, self.allowed)
+        self.assertEqual(self.exe.stat().st_mode & 0o777, 0o750)
+        self.verify_original()
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux update lock")
+    def test_concurrent_installer(self):
+        with tx.lock(self.root):
+            with self.assertRaises(BlockingIOError), tx.lock(self.root):
+                self.fail("acquired lock twice")
+
+    @unittest.skipUnless(sys.platform == "linux", "running ELF")
+    def test_busy_game(self):
+        import shutil
+        import subprocess
+        shutil.copy("/bin/sleep", self.exe)
+        with subprocess.Popen([self.exe, "10"]) as proc:
+            try:
+                with self.assertRaisesRegex(ValueError, "Close Reborn"), tx.lock(self.root):
+                    self.fail("allowed update of a running game")
+            finally:
+                proc.terminate()
+
     def test_multi_update(self):
         self.upgrade()
         self.files[tx.EXE].write_bytes(b"newer")

@@ -8,7 +8,7 @@ import shutil
 import stat
 import uuid
 
-EXE = "AlienResurrectionReborn.exe"
+EXE = "AlienResurrectionReborn.exe" if os.name == "nt" else "AlienResurrectionReborn"
 STATE = ".reborn/install.json"
 PENDING = ".reborn/pending.json"
 
@@ -49,6 +49,10 @@ def publish(dest, src=None, data=None):
             if src:
                 with src.open("rb") as inp:
                     shutil.copyfileobj(inp, f, 1024*1024)
+                # Atomic replacements must retain executable bits, including
+                # when copying an existing game to or from a rollback point.
+                if os.name == "posix":
+                    os.fchmod(f.fileno(), stat.S_IMODE(src.stat().st_mode) & 0o777)
             else:
                 f.write(json.dumps(data, indent=2).encode("utf-8"))
             f.flush()
@@ -60,7 +64,6 @@ def publish(dest, src=None, data=None):
 
 @contextlib.contextmanager
 def lock(root):
-    import msvcrt
     if not root.is_absolute() or root == root.parent:
         raise ValueError("Choose a dedicated Reborn folder")
     safe_path(Path(root.anchor), str(root.relative_to(root.anchor)))
@@ -73,7 +76,23 @@ def lock(root):
     folder.mkdir(exist_ok=True)
     with safe_path(root, ".reborn/lock").open("a+b") as f:
         f.seek(0)
-        msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            # Linux permits renaming a running ELF. A writable open catches
+            # ETXTBSY before recovery, rollback or installation.
+            if entry.is_file():
+                try:
+                    with entry.open("r+b"):
+                        pass
+                except OSError as exc:
+                    import errno
+                    if exc.errno == errno.ETXTBSY:
+                        raise ValueError("Close Reborn before updating or restoring") from exc
+                    raise
         yield
 
 

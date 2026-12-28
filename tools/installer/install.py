@@ -45,7 +45,7 @@ def read_disc(path):
         try:
             cue = data.decode("utf-8-sig")
         except UnicodeDecodeError:
-            cue = data.decode("mbcs")
+            cue = data.decode("mbcs" if os.name == "nt" else "latin-1")
         match = re.search(r'(?im)^\s*FILE\s+(?:"([^"]+)"|(\S+))\s+BINARY\s+TRACK\s+0?1\s+MODE2/2352\b', cue)
         if not match:
             raise ValueError("Expected CUE with Track 01 MODE2/2352")

@@ -55,14 +55,14 @@ endif()
 #   interpreted  no game code in the binary: the executables are read from the
 #                player's disc at run time and interpreted. Used for releases,
 #                which can be built without a disc image.
-#   installer    Windows object-only kit for local static linking.
+#   installer    Windows or Linux object-only kit for local static linking.
 #   auto         recompiled if src/gen exists, otherwise interpreted.
 set(GAME_CODE auto CACHE STRING "Game code: auto, recompiled, interpreted or installer")
 set_property(CACHE GAME_CODE PROPERTY STRINGS auto recompiled interpreted installer)
 # Explicit object-only build. Never inspect a developer's generated sources
 # for an installer, even if a private build lives in the same checkout.
-if(GAME_CODE STREQUAL "installer" AND NOT (WIN32 AND MINGW))
-  message(FATAL_ERROR "The local-link installer requires Windows MinGW")
+if(GAME_CODE STREQUAL "installer" AND NOT ((WIN32 AND MINGW) OR CMAKE_SYSTEM_NAME STREQUAL "Linux"))
+  message(FATAL_ERROR "The local-link installer requires Windows MinGW or Linux")
 endif()
 if(NOT GAME_CODE MATCHES "^(auto|interpreted|recompiled|installer)$")
   message(FATAL_ERROR "Unknown GAME_CODE")
