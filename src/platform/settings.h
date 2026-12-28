@@ -164,7 +164,16 @@ typedef struct InputState {
     bool map;
     bool held[ACT_COUNT];
     bool accept, back, any_pad, deck_input;
+    bool right_touch;
+    float touch_x, touch_y;
 } InputState;
+
+typedef struct DeckTouch {
+    bool tracking, wheel;
+    float x, y;
+} DeckTouch;
+void input_deck_motion(DeckTouch *state, const InputState *in, bool enabled,
+                       bool wheel, float *dx, float *dy);
 typedef struct WheelFocus {
     bool centre, fire, use, confirm, stick, light, reload, quick;
     float x, y;

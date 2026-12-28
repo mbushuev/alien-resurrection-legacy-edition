@@ -309,9 +309,11 @@ static uint16_t scripted_buttons(bool *sprint, bool *map,
  * turn) per count at sensitivity 1 */
 #define MOUSE_LOOK_UNITS 0.2f
 static bool g_mouse_captured, g_mouse_resume;
+static DeckTouch g_deck_touch;
 static uint32_t g_mouse_buttons;
 
 static void release_mouse(bool resume) {
+    g_deck_touch.tracking = false;
     g_mouse_resume = resume && (g_mouse_captured || g_mouse_resume);
     if (g_mouse_captured) SDL_SetWindowRelativeMouseMode(g_win, false);
     g_mouse_captured = false;
@@ -539,8 +541,15 @@ static void poll_input(void) {
         map_held = map;
         if (g_mouse_captured && g_cfg.mouse_look)
             mdx += g_mouse_dx, mdy += g_mouse_dy;
-        wheel_dx = g_mouse_dx;
-        wheel_dy = g_mouse_dy;
+        /* Native pad motion is independent of desktop mouse capture.
+         * deck_input has already discarded Steam's duplicate mouse events. */
+        float touch_dx, touch_dy;
+        input_deck_motion(&g_deck_touch, &in, live && g_mouse_look && !g_input_hold &&
+                          !g_overlay_want && SDL_GetKeyboardFocus() == g_win &&
+                          !(SDL_GetModState() & SDL_KMOD_ALT), wheel_open, &touch_dx, &touch_dy);
+        if (!wheel_open) mdx += touch_dx, mdy += touch_dy;
+        wheel_dx = g_mouse_dx + touch_dx;
+        wheel_dy = g_mouse_dy + touch_dy;
         g_mouse_dx = g_mouse_dy = 0;
         if (g_modern_controls && !g_input_hold) {
             sprint |= kb[SDL_SCANCODE_LSHIFT] || kb[SDL_SCANCODE_RSHIFT];
@@ -1363,6 +1372,7 @@ static void run_overlay(void) {
                 if (g_pad && SDL_GetGamepadID(g_pad) == e.gdevice.which) {
                     SDL_CloseGamepad(g_pad);
                     g_pad = NULL;
+                    g_deck_touch.tracking = false;
                 }
                 break;
             default:
@@ -1747,6 +1757,7 @@ void platform_vblank(void) {
             if (g_pad && SDL_GetGamepadID(g_pad) == e.gdevice.which) {
                 SDL_CloseGamepad(g_pad);
                 g_pad = NULL;
+                g_deck_touch.tracking = false;
             }
             break;
         case SDL_EVENT_MOUSE_WHEEL: {
@@ -1758,6 +1769,12 @@ void platform_vblank(void) {
             }
             break;
         }
+        case SDL_EVENT_GAMEPAD_TOUCHPAD_DOWN:
+        case SDL_EVENT_GAMEPAD_TOUCHPAD_UP:
+            /* A lift and re-touch can both occur between two polls. */
+            if (g_pad && e.gtouchpad.which == SDL_GetGamepadID(g_pad) && e.gtouchpad.touchpad == 1)
+                g_deck_touch.tracking = false;
+            break;
         case SDL_EVENT_MOUSE_MOTION:
             if (g_mouse_captured) {
                 g_mouse_dx += e.motion.xrel;

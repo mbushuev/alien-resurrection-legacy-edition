@@ -28,6 +28,7 @@ also sends mouse clicks or keyboard shortcuts can cause duplicate actions.
 | --- | --- |
 | Left stick / click | Move / sprint until centred |
 | Right stick / click | Look / quick turn |
+| Right trackpad | Swipe to look, or to pick a sector with LB or RB held |
 | RT / LT | Fire / toggle flashlight |
 | A / B | Interact / crouch |
 | X / Y | Reload / next weapon |
@@ -35,6 +36,11 @@ also sends mouse clicks or keyboard shortcuts can cause duplicate actions.
 | D-pad up / down | Use selected item / previous weapon |
 | D-pad left / right | Previous / next inventory item |
 | Menu / View | Pause / Reborn overlay |
+
+With Mouse look enabled, the native Steam Deck Controller reports the right
+trackpad directly in live gameplay. No window click is necessary. Adjust
+mouse sensitivity for swipe speed. Lift your finger to reposition it. A
+Steam Input layout exposing only an Xbox controller may hide both pads.
 
 Move the right stick to pick a sector. The left stick remains available
 for movement. Release LB to equip a weapon. Release RB to select an item

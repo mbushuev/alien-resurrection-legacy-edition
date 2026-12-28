@@ -830,6 +830,24 @@ void input_wheel_focus(WheelFocus *focus, InputState *in, bool open) {
     if (focus->quick) in->held[ACT_USE_ITEM] = false;
 }
 
+/* SDL's Deck HID driver reports a normalized, top-left origin on the
+ * right surface (pad 1). A new contact seeds the position. Don't turn
+ * a reposition, window switch or wheel handoff into a camera jump. */
+void input_deck_motion(DeckTouch *state, const InputState *in, bool enabled,
+                       bool wheel, float *dx, float *dy) {
+    *dx = *dy = 0;
+    if (!enabled || !in->right_touch) {
+        state->tracking = false;
+        return;
+    }
+    if (state->tracking && state->wheel == wheel) {
+        /* About 108 degrees across the pad at default mouse sensitivity. */
+        *dx = (in->touch_x - state->x) * 1024.0f;
+        *dy = (in->touch_y - state->y) * 1024.0f;
+    }
+    *state = (DeckTouch){true, wheel, in->touch_x, in->touch_y};
+}
+
 void input_read(const Settings *s, SDL_Gamepad *pad, uint32_t mouse_buttons, bool live, InputState *out) {
     const bool *kb = SDL_GetKeyboardState(NULL);
     if (!kb[SDL_SCANCODE_RETURN] && !kb[SDL_SCANCODE_KP_ENTER]) fullscreen_enter = false;
@@ -841,7 +859,12 @@ void input_read(const Settings *s, SDL_Gamepad *pad, uint32_t mouse_buttons, boo
      * shortcuts and clicks. Give the native controller the same sample.
      * Leave unrelated controllers, mouse-only and keyboard-only input alone. */
     if (modern && pad && SDL_GetGamepadVendor(pad) == 0x28de && SDL_GetGamepadProduct(pad) == 0x1205) {
-        out->deck_input = out->any_pad;
+        if (live && s->mouse_look && SDL_GetNumGamepadTouchpads(pad) >= 2) {
+            bool down_now = false;
+            out->right_touch = SDL_GetGamepadTouchpadFinger(pad, 1, 0, &down_now,
+                                   &out->touch_x, &out->touch_y, NULL) && down_now;
+        }
+        out->deck_input = out->any_pad || out->right_touch;
         for (int i = SDL_GAMEPAD_AXIS_LEFTX; i <= SDL_GAMEPAD_AXIS_RIGHTY; ++i)
             if (abs(SDL_GetGamepadAxis(pad, (SDL_GamepadAxis)i)) > 6000) out->deck_input = true;
     }

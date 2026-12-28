@@ -35,14 +35,26 @@ int main(int argc, char **argv) {
     SDL_PumpEvents();
     int n = 0;
     SDL_JoystickID *ids = SDL_GetGamepads(&n);
-    for (int i = 0; i < n; ++i)
-        printf("Detected %s\n", SDL_GetGamepadNameForID(ids[i]));
+    for (int i = 0; i < n; ++i) {
+        SDL_Gamepad *physical = SDL_OpenGamepad(ids[i]);
+        if (physical) {
+            printf("Detected %s %04x:%04x surfaces=%d right fingers=%d\n",
+                   SDL_GetGamepadName(physical), SDL_GetGamepadVendor(physical),
+                   SDL_GetGamepadProduct(physical), SDL_GetNumGamepadTouchpads(physical),
+                   SDL_GetNumGamepadTouchpads(physical) >= 2 ?
+                   SDL_GetNumGamepadTouchpadFingers(physical, 1) : 0);
+            SDL_CloseGamepad(physical);
+        }
+    }
     SDL_free(ids);
     SDL_VirtualJoystickDesc d;
     SDL_INIT_INTERFACE(&d);
     d.type = SDL_JOYSTICK_TYPE_GAMEPAD;
     d.vendor_id = 0x28de;
     d.product_id = 0x1205;
+    SDL_VirtualJoystickTouchpadDesc surfaces[2] = {{.nfingers = 1}, {.nfingers = 1}};
+    d.ntouchpads = 2;
+    d.touchpads = surfaces;
     d.naxes = SDL_GAMEPAD_AXIS_COUNT;
     d.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
     SDL_JoystickID id = SDL_AttachVirtualJoystick(&d);
@@ -114,6 +126,58 @@ int main(int argc, char **argv) {
         poll_pad(true);
         assert(!focus.centre);
     }
+    DeckTouch track = {0};
+    float x, y;
+    assert(SDL_GetNumGamepadTouchpads(pad) == 2);
+    assert(SDL_SetJoystickVirtualTouchpad(js, 0, 0, true, .5f, .5f, 1));
+    poll_pad(true);
+    assert(!in.right_touch);
+    assert(SDL_SetJoystickVirtualTouchpad(js, 1, 0, true, .25f, .75f, 1));
+    poll_pad(true);
+    assert(in.right_touch && in.deck_input);
+    input_deck_motion(&track, &in, true, false, &x, &y);
+    assert(x == 0 && y == 0);
+    set(PAD_TRIGGER_R, true);
+    assert(SDL_SetJoystickVirtualAxis(js, SDL_GAMEPAD_AXIS_LEFTY, -24000));
+    assert(SDL_SetJoystickVirtualTouchpad(js, 1, 0, true, .50f, .5f, 1));
+    SDL_UpdateGamepads();
+    input_read(&cfg, pad, SDL_BUTTON_RMASK, true, &in);
+    input_deck_motion(&track, &in, true, false, &x, &y);
+    assert(in.ly < 128 && in.buttons == PAD_R1 && x == 256 && y == -256);
+    set(PAD_TRIGGER_R, false);
+    input_deck_motion(&track, &in, false, false, &x, &y);
+    assert(x == 0 && y == 0 && !track.tracking);
+    input_deck_motion(&track, &in, true, false, &x, &y);
+    assert(x == 0 && y == 0);
+    for (int i = 0; i < 2; ++i) {
+        set(i ? SDL_GAMEPAD_BUTTON_LEFT_SHOULDER : SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, true);
+        poll_pad(true);
+        assert(in.held[ACT_WEAPON_WHEEL] || in.held[ACT_ITEM_WHEEL]);
+        input_deck_motion(&track, &in, true, true, &x, &y);
+        assert(x == 0 && y == 0);
+        assert(SDL_SetJoystickVirtualTouchpad(js, 1, 0, true, i ? .50f : .75f, .5f, 1));
+        poll_pad(true);
+        input_deck_motion(&track, &in, true, true, &x, &y);
+        assert(x == (i ? -256 : 256) && y == 0 && track.wheel && in.ly < 128);
+        set(i ? SDL_GAMEPAD_BUTTON_LEFT_SHOULDER : SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, false);
+        poll_pad(true);
+        input_deck_motion(&track, &in, true, false, &x, &y);
+        assert(x == 0 && y == 0);
+    }
+    assert(SDL_SetJoystickVirtualTouchpad(js, 1, 0, false, .50f, .5f, 0));
+    poll_pad(true);
+    input_deck_motion(&track, &in, true, false, &x, &y);
+    assert(!in.right_touch && !track.tracking);
+    assert(SDL_SetJoystickVirtualTouchpad(js, 1, 0, true, .90f, .1f, 1));
+    poll_pad(true);
+    input_deck_motion(&track, &in, true, false, &x, &y);
+    assert(x == 0 && y == 0);
+    poll_pad(false);
+    assert(!in.right_touch);
+    cfg.mouse_look = false;
+    poll_pad(true);
+    assert(!in.right_touch);
+    puts("PASS Deck touch + walk + fire, handoffs, lift, disabled input");
     settings_preset(&cfg, PRESET_VANILLA);
     set(SDL_GAMEPAD_BUTTON_SOUTH, true);
     poll_pad(false);
