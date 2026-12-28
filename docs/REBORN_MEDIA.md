@@ -43,3 +43,29 @@ python tools/extract_movies.py "Alien Resurrection (USA) (Track 1).bin" my-local
 ```
 
 This copies the raw sectors specified by each ISO extent, including XA subheaders, and writes a manifest. Keep media, extracted game content and decoder binaries out of source control.
+
+### Prepare local 4x replacements
+
+Use your own US STR extracts with FFmpeg (tested with 8.1.2, libx264,
+zscale, hqdn3d, deblock and CAS). Pick an unused output path.
+
+```sh
+python tools/prepare_fmv.py my-local-str my-local-hd --ffmpeg /path/to/ffmpeg --compare
+```
+
+This also accepts the directory `fmv_raw/raw_str`. The output contains
+`movies`, a timing and PCM report in `checks.json` and, with `--compare`,
+a silent video comparing a Lanczos crop on the left with the encoded 4x
+crop on the right. The tool preserves the aspect ratio, applies gentle
+deblocking and denoising to cinematic footage, resizes with Spline36
+and sharpens luma. It skips temporal processing on title cards and the
+Autodoc. It uses the NTSC field clock and includes presentation holds,
+without synthesizing intermediate motion. Long silent XA padding in 2.STR
+must not dictate the rate. The game displays a loading picture while still
+in RGB24, so external playback of that clip ends just after the sound.
+
+Use the output's movies directory next to the executable as described above.
+Preserve existing replacements separately, including MP4 files which take
+precedence. On Steam Deck with system FFmpeg available, the Steam launch
+options can be set to `REBORN_FFMPEG=/usr/bin/ffmpeg %command%`.
+This is an optional local workflow. Keep the results out of distributions.

@@ -83,12 +83,19 @@ fade, including after loading a save. Its mechanical switch has separate
 on and off sounds. A rejected toggle stays silent. The control sound
 is synthesized locally, with no external sample or music.
 
-With either tracing mode, a visibility ray tests the flashlight disk and
-each contributing point or line light in the live list (up to 64 lights
-including the flashlight). Short rays darken junctions. Painted panels
-keep their own shadow atlas. Without tracing the renderer uses a 2048²
-lamp shadow map and up to four local shadow cubes. Alpha-blended
-particles, HUD sprites and the weapon do not cast world shadows.
+In the launcher or F2, **Modern lighting** has a **Dynamic shadows**
+switch. Existing profiles default to on. With tracing off or Ray Tracing
+selected, it uses a 2048-square flashlight map and up to four local
+shadow cubes. Switch it off to keep the beam and room lighting without
+the added dynamic shadows. Door connectivity and baked shading remain.
+
+**Traced shadows** appears under **Tracing method**. It requires both
+Dynamic shadows and Path Tracing. Disable it for Shadow Maps while
+retaining traced indirect light and the selected reflections. The game
+keeps your preference when a parent setting changes. Maps also cover
+the interval while section geometry is loading. Traced visibility uses
+the flashlight and room lights. Painted panels have a separate atlas.
+Alpha-blended particles, HUD sprites and the weapon do not cast world shadows.
 
 **High-contrast lighting** adds contact shading, diffuse fill and a wider
 falloff for native lights. The flashlight beam scatters along the line of
@@ -99,28 +106,28 @@ travel, both tracing modes use the current door panels. Shadow filtering
 follows the receiving surface across slopes and separates faces at corners.
 Original lighting baked into the level textures and vertices remains.
 
-The launcher and F2 expose four switches under high-contrast lighting.
-The first three default to on in Modern. For lower GPU load, turn off
-path tracing first, then local ray tracing. The settings file keeps them under `[legacy]`.
+The launcher and F2 share these controls under High-contrast lighting.
+The settings file stores them under `[legacy]` along with `dynamic_shadows`
+and `path_shadows`.
 
-- **Reflections** (`reflections`) controls the reflected images of light
-  sources and the room. Direct diffuse light, small material highlights,
-  indirect light and shadows have separate controls or remain active.
+- **Light source reflections** (`reflections`) controls reflected lights.
+- **Environment reflections** (`traced_reflections`) controls reflected
+  geometry. It requires either tracing method.
 - **Color grading and contrast** (`color_grading`) controls the final
   tone curve, shadow tint, grain and vignette. Switching it off preserves
   the new lighting model and leaves the HUD alone.
-- **Ray tracing and global illumination** (`ray_tracing`) traces textured
+- **Ray Tracing** (`ray_tracing`) traces textured
   triangles on the GPU for glossy reflections and diffuse light transfer.
   It uses a local cache of game geometry and requires PGXP and decoded
   textures. This hybrid renderer works without a dedicated RT API.
   Unseen areas, transparent surfaces and fine details can be missing.
-  With tracing off, light fixtures still reflect and cast shadows.
-- **Path tracing** (`path_tracing`, off by default) replaces the local
+  Light reflections and mapped shadows can both work with tracing off.
+- **Path Tracing** (`path_tracing`, off by default) replaces the local
   ray pass while enabled. On the US disc, it reads the textured geometry
   of every room in the current MAP at load time. A reflection can show a
   wall behind the player before the camera has turned. It requires the
   hardware renderer, PGXP, texture cache, modern and high-contrast lighting.
-  Use **Reflections** independently to keep diffuse bounce lighting alone.
+  Turn both reflection switches off to keep diffuse bounce lighting alone.
   The setting in F2 is shared with the launcher.
   The primary view uses rasterization. Secondary rays can hit the MAP
   or a separate live mesh of enemies, sliding doors and solid objects
@@ -158,6 +165,8 @@ them off from a configuration file, set `lens_flares = false` under
 - `--[no-]ray-tracing` switches room rays and diffuse probes.
 - `--[no-]path-tracing` switches section-wide transport. Enabling this
   takes priority over `ray_tracing` and preserves its saved value.
+- `--[no-]dynamic-shadows` controls the added flashlight and room shadows.
+- `--[no-]path-shadows` controls direct traced visibility within Path Tracing.
 - `--no-flashlight-shadows` keeps the new beam but skips its shadow pass.
 - `--force-flashlight` tests rendering at full brightness and bypasses the
   battery and switch for the beam. Leave it off during normal play.
