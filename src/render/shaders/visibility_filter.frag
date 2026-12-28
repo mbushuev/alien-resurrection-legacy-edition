@@ -46,6 +46,9 @@ void main() {
     vec2 lo=c.xy, hi=c.xy;
     // A settled, fully lit or dark disk has a hard contact edge.
     // Transitional visibility is a penumbra and retains full support.
+    bool moving=u.path.x>0.0 && u.path.z>0.0 && u.grid.w==0.0;
+    vec2 disk=vec2(c.x,1.0);
+    float agreement=0.0;
     float contact=smoothstep(3.0,8.0,c.z)*abs(2.0*c.x-1.0);
     for(int y=-2;y<=2;y++) for(int x=-2;x<=2;x++) {
         int d=x*x+y*y;
@@ -57,6 +60,10 @@ void main() {
         if(d<=2 && valid<0.7) edge=1.0;
         vec4 tap=decode(v);
         vec2 w=valid*exp2(-float(d)*vec2(0.51,0.19));
+        // An isolated binary sample does not establish a contact edge.
+        // Count agreement on this plane before trusting a hard centre.
+        disk+=vec2(tap.x,1.0)*w.y;
+        agreement+=w.x*(1.0-smoothstep(0.06,0.36,abs(c.x-tap.x)));
         w.x*=1.0-0.85*smoothstep(0.48,0.94,abs(c.x-tap.x))*smoothstep(1.0,8.0,c.z);
         w.x*=1.0-0.74*contact*smoothstep(0.06,0.46,abs(c.x-tap.x));
         if (d<=2 && valid>0.7) {
@@ -73,7 +80,9 @@ void main() {
     // The binary FIFO is exact at rest. In motion a nearest-texel
     // history jumps between different disk patterns. Stabilise only
     // matching surfaces, using the previous spatially integrated result.
-    if (u.path.x>0.0 && u.path.z>0.0 && u.grid.w==0.0) {
+    if (moving) {
+        float hard=smoothstep(1.0,3.8,agreement)*smoothstep(0.35,0.93,abs(2.0*c.x-1.0));
+        result.x=mix(disk.x/disk.y,result.x,hard);
         vec4 v=vec4(eye*c.w,1);
         vec4 world=vec4(dot(u.world[0],v),dot(u.world[1],v),dot(u.world[2],v),1);
         vec3 q=vec3(dot(u.old_view[0],world),dot(u.old_view[1],world),dot(u.old_view[2],world));
@@ -119,12 +128,21 @@ void main() {
             }
             // Clip to the new plane before reusing a moving penumbra.
             vec2 diff=abs(last.xy-result);
-            vec2 keep=vec2(0.91*u.path.w,0.96)*
-                (1.0-smoothstep(vec2(0.14,0.13),vec2(0.34,0.29),diff));
+            // A fast sweep brings in newly exposed texels at the edge.
+            // Avoid carrying their first noisy estimate across the image.
+            float pan=smoothstep(0.011,0.021,length(st-v_uv));
+            // Forward walking has large optical flow even on an already
+            // converged surface. Use the camera's forward displacement
+            // to distinguish that expansion from a lateral sweep.
+            float travel=abs(dot(u.old_view[2],vec4(u.world[0].w,u.world[1].w,u.world[2].w,1)));
+            float advance=smoothstep(8.0,48.0,travel);
+            float history=mix(mix(0.985,0.82,pan),0.97,advance);
+            vec2 keep=vec2(0.94*u.path.w,history)*
+                (1.0-smoothstep(vec2(0.19,0.18),vec2(0.40,0.36),diff));
             // Single-bit neighbours understate the variance on bright
             // surfaces. Allow sub-sample AO differences to converge,
             // but never broaden the interval of the moving beam.
-            float margin=0.54/12.0;
+            float margin=0.54/7.0;
             vec2 eps=vec2(0.0,margin);
             result=mix(result,clamp(last.xy,lo-eps,hi+eps),confidence*keep);
         }

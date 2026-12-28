@@ -2722,6 +2722,17 @@ static void blit_upload(int x, int y, int w, int h, bool setmask, bool from_copy
     SDL_EndGPUCopyPass(cp);
 
     SDL_GPUColorTargetInfo ct = vram_target();
+    /* A plain VRAM copy samples the already resolved source in H.tmp.
+     * Every covered MSAA sample receives the same texel. Keep writing
+     * those samples for subsequent blends, but update the single-sample
+     * atlas from the same snapshot instead of resolving all 1024x512
+     * scaled pixels again (even for a two-pixel copy). A forced mask
+     * changes alpha in the shader and still needs the ordinary resolve. */
+    bool copy_resolved = H.msaa && from_copy && !setmask;
+    if (copy_resolved) {
+        ct.resolve_texture = NULL;
+        ct.store_op = SDL_GPU_STOREOP_STORE;
+    }
     SDL_GPURenderPass *rp = SDL_BeginGPURenderPass(H.cmd, &ct, 1, NULL);
     SDL_BindGPUGraphicsPipeline(rp, H.variants[H.samples].blit_pipe);
     SDL_GPUBufferBinding vb = {H.vbuf, at};
@@ -2741,6 +2752,11 @@ static void blit_upload(int x, int y, int w, int h, bool setmask, bool from_copy
     cp = SDL_BeginGPUCopyPass(H.cmd);
     SDL_GPUTextureLocation s = {.texture = H.vram, .x = (Uint32)(x * H.S), .y = (Uint32)(y * H.S)};
     SDL_GPUTextureLocation d = {.texture = H.vram_read, .x = (Uint32)(x * H.S), .y = (Uint32)(y * H.S)};
+    if (copy_resolved) {
+        SDL_GPUTextureLocation snapshot = {.texture = H.tmp};
+        SDL_CopyGPUTextureToTexture(cp, &snapshot, &s, (Uint32)(w * H.S), (Uint32)(h * H.S), 1, false);
+        s = snapshot;
+    }
     SDL_CopyGPUTextureToTexture(cp, &s, &d, (Uint32)(w * H.S), (Uint32)(h * H.S), 1, false);
     SDL_EndGPUCopyPass(cp);
 }

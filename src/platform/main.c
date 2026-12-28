@@ -1676,6 +1676,18 @@ void platform_vblank(void) {
         if (opt.trace_perf) trace_perf(before);
         return;
     }
+    /* The guest consumes the next input sample only after this vblank.
+     * Submit the finished view and wait for its deadline first, so that
+     * mouse motion arriving during the wait reaches that same update.
+     * Poll the whole queue once to keep buttons, wheels and focus changes
+     * ordered. Leave title, pause and movie handling on their usual path. */
+    bool late_input = g_legacy_60 && g_legacy_active && g_modern_controls &&
+                      (g_mouse_look || g_scripted_mouse) && !movie_inset() &&
+                      stage4_is_gameplay_live();
+    if (late_input) {
+        update_game_overlays();
+        timed_present();
+    }
     script_tick();
     SDL_Event e;
     while (SDL_PollEvent(&e)) {
@@ -1770,8 +1782,10 @@ void platform_vblank(void) {
         run_overlay();
         poll_input();
     }
-    update_game_overlays();
-    timed_present();
+    if (!late_input) {
+        update_game_overlays();
+        timed_present();
+    }
 }
 
 static void vblank_event(int64_t now, int64_t late) {
