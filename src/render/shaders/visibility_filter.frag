@@ -81,12 +81,46 @@ void main() {
         if(q.z>1.0 && all(greaterThanEqual(st,vec2(0))) && all(lessThan(st,vec2(1)))) {
             vec4 last=textureLod(previous,st,0);
             float confidence=1.0-smoothstep(0.002,0.013,abs(last.w-q.z)/q.z);
-            // Clip history to same-plane neighbours. A moving blocker
-            // can clear the entire footprint before the FIFO has filled.
-            if(last.z>0.0) confidence=0.0;
+            // One silhouette texel used to throw away the entire bilinear
+            // footprint. Reconstruct the receiver in the old camera and
+            // keep only the old taps on this side of the discontinuity.
+            if(last.z>0.0) {
+                mat3 m=transpose(mat3(u.world[0].xyz,u.world[1].xyz,u.world[2].xyz));
+                vec3 normal=m*(n/vec3(dot(m[0],m[0]),dot(m[1],m[1]),dot(m[2],m[2])));
+                vec3 old;
+                for(int j=0;j<3;j++) {
+                    vec3 row=u.old_view[j].xyz;
+                    old[j]=dot(row,normal)/max(1e-8,dot(row,row));
+                }
+                old=normalize(old);
+                vec2 scale=vec2(size);
+                vec2 at=st*scale-0.5;
+                vec2 f=fract(at);
+                vec2 grad=old.xy*vec2(384,240)*q.z/(u.old_cam.zw*scale*min(-0.002,dot(q,old)));
+                vec2 accum=vec2(0);
+                float support=0.0;
+                for(int i=0;i<4;i++) {
+                    ivec2 ij=ivec2(i&1,i>>1);
+                    ivec2 pos=clamp(ivec2(floor(at))+ij,ivec2(0),size-1);
+                    vec4 tap=texelFetch(previous,pos,0);
+                    vec2 kernel=mix(1.0-f,f,vec2(ij));
+                    float err=abs(tap.w*(1.0+dot(grad,vec2(pos)-at))-q.z)/q.z;
+                    float w=kernel.x*kernel.y*(1.0-smoothstep(0.002,0.013,err));
+                    if(tap.z>0.0) {
+                        uint word=uint(tap.z)-1u;
+                        vec3 face=vec3(word&7u,(word>>3u)&7u,word>>6u)-3.0;
+                        w*=smoothstep(0.82,0.96,dot(old,normalize(face)));
+                    }
+                    accum+=tap.xy*w;
+                    support+=w;
+                }
+                last.xy=accum/max(0.0001,support);
+                confidence=smoothstep(0.10,0.74,support);
+            }
+            // Clip to the new plane before reusing a moving penumbra.
             vec2 diff=abs(last.xy-result);
-            vec2 keep=vec2(0.80*u.path.w,0.86)*
-                (1.0-smoothstep(vec2(0.10,0.07),vec2(0.30,0.19),diff));
+            vec2 keep=vec2(0.88*u.path.w,0.92)*
+                (1.0-smoothstep(vec2(0.13,0.10),vec2(0.34,0.25),diff));
             result=mix(result,clamp(last.xy,lo,hi),confidence*keep);
         }
     }

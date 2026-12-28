@@ -797,6 +797,9 @@ static void trace_perf(uint64_t before) {
              stats.uploads, stats.evictions, stats.cache_kb,
              g_region == REGION_USA ? mem_r8(0xa488a) : 0, g_cycle_scale, stats.deferred);
     }
+    if (!opt.headless)
+        LOGI("present", "%ld %u %u %u %u %u %u %u", g_frame, stats.prepare_us, stats.light_us,
+             stats.scene_us, stats.acquire_us, stats.display_us, stats.submit_us, stats.fence_us);
     if (opt.headless) g_frame_end_ns = after;
 }
 
@@ -2573,7 +2576,7 @@ int main(int argc, char **argv) {
     if (want_gpu) {
         RenderConfig rc = {.video = g_cfg.video, .scale = opt.render_scale, .software = opt.software,
                            .headless = opt.headless, .smooth = opt.smooth,
-                           .vsync = !opt.no_vsync, .vsync_paced = g_vsync_paced};
+                           .vsync = !opt.no_vsync, .vsync_paced = g_vsync_paced, .trace_perf = opt.trace_perf};
         static char driver[16]; /* the API this run uses (the overlay compares) */
         snprintf(driver, sizeof driver, "%s", g_cfg.gpu_driver);
         g_render_driver = driver;

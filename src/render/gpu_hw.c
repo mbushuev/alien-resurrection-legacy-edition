@@ -149,6 +149,7 @@ static struct {
     SDL_GPUDevice *dev;
     SDL_Window *win;
     RenderConfig cfg;
+    RenderPerf timing;
     int S;
     unsigned layers[LAYER_FMV + 1];
     unsigned passes, draw_count;
@@ -180,7 +181,8 @@ static struct {
     uint32_t probe_epoch, probe_phase;
     uint64_t probe_frame;
     SDL_GPUGraphicsPipeline *trace_pipe, *probe_pipe, *room_pipe;
-    SDL_GPUBuffer *section;
+    SDL_GPUBuffer *section, *section_storage; /* section is NULL until a valid upload */
+    uint32_t section_capacity;
     SDL_GPUGraphicsPipeline *path_pipe, *section_pipe, *resolve_pipe;
     SDL_GPUTexture *history[2], *soft[2], *direct, *path_samples;
     SDL_GPUGraphicsPipeline *direct_pipe, *visibility_pipe;
@@ -519,9 +521,14 @@ static SDL_GPUTexture *make_texture(int w, int h, SDL_GPUTextureUsageFlags usage
 
 RenderPerf render_perf(void) {
     CacheStats current = texcache_stats();
-    RenderPerf stats = {H.passes, H.draw_count, current.uploads - H.previous.uploads,
-                        current.evictions - H.previous.evictions, current.bytes / 1024,
-                        current.deferred - H.previous.deferred};
+    RenderPerf stats = H.timing;
+    stats.passes = H.passes;
+    stats.draws = H.draw_count;
+    stats.uploads = current.uploads - H.previous.uploads;
+    stats.evictions = current.evictions - H.previous.evictions;
+    stats.cache_kb = current.bytes / 1024;
+    stats.deferred = current.deferred - H.previous.deferred;
+    H.timing = (RenderPerf){0};
     H.previous = current;
     H.passes = H.draw_count = 0;
     return stats;
@@ -1038,7 +1045,8 @@ static void prepare_section(const Stage6FrameState *s) {
     if (H.map==map && H.section_id==id && H.atlas==atlas && H.section_epoch==s->epoch &&
         (H.section || !want || g_gpu_flip_counter<H.retry_frame)) return;
     if (H.section) {
-        SDL_ReleaseGPUBuffer(H.dev,H.section);
+        // Invalidate the view immediately, including while a MAP is
+        // unavailable. Storage can be reused on this same GPU queue.
         H.section=NULL;
         memset(H.panels,0,sizeof H.panels);
     }
@@ -1065,8 +1073,26 @@ static void prepare_section(const Stage6FrameState *s) {
     if (data) {
         memcpy(data,tree,st->bytes);
         SDL_UnmapGPUTransferBuffer(H.dev,tb);
-        SDL_GPUBufferCreateInfo bi={.usage=SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ,.size=info.size};
-        H.section=SDL_CreateGPUBuffer(H.dev,&bi);
+        // Releasing the small title MAP left a hole on the Vulkan page
+        // shared with long-lived render targets. SDL then relocated that
+        // entire page in a gameplay present. Reserve the bounded section
+        // capacity once. Upload and traverse only the actual MAP bytes.
+        if (info.size>H.section_capacity) {
+            uint32_t limit=(uint32_t)(offsetof(SectionTree,face)+SECTION_LIMIT*sizeof(RayFace));
+            SDL_GPUBufferCreateInfo bi={.usage=SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ,
+                                        .size=SDL_max(info.size,limit)};
+            SDL_GPUBuffer *store=SDL_CreateGPUBuffer(H.dev,&bi);
+            if (!store && bi.size!=info.size) {
+                bi.size=info.size;
+                store=SDL_CreateGPUBuffer(H.dev,&bi);
+            }
+            if (store) {
+                if (H.section_storage) SDL_ReleaseGPUBuffer(H.dev,H.section_storage);
+                H.section_storage=store;
+                H.section_capacity=bi.size;
+            }
+        }
+        if (info.size<=H.section_capacity) H.section=H.section_storage;
         if (H.section) {
             SDL_GPUCopyPass *cp=SDL_BeginGPUCopyPass(H.cmd);
             SDL_GPUTransferBufferLocation src={tb,0};
@@ -3355,6 +3381,26 @@ static SDL_GPUTexture *trace_room(int page, const float *params) {
     return H.radiance;
 }
 
+static void ensure_optics(void) {
+    SDL_GPUTextureFormat fmt = H.receiver_pipe ? SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT
+                                               : SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+    if (!H.glow_pipe) {
+        H.glow_pipe = make_display_pipeline(fmt, &k_glow_frag);
+        for (int i = 0; i < 4; ++i)
+            H.glow[i] = light_target(384 >> i, 216 >> i, fmt);
+        H.optics_pipe = make_display_pipeline(fmt, &k_optics_frag);
+        H.optics = light_target(768, 432, fmt);
+    }
+    if (g_lens_flares && !H.streaks)
+        H.streaks = light_target(192, 216, fmt);
+    if (H.receiver_pipe && g_contrast_lighting && !H.reflection_pipe) {
+        H.reflection = light_target(768, 432, fmt);
+        H.filtered = light_target(768, 432, fmt);
+        H.reflection_pipe = make_display_pipeline(fmt, &k_reflection_frag);
+        H.filter_pipe = make_display_pipeline(fmt, &k_reflection_filter_frag);
+    }
+}
+
 // Keep low-intensity gradients between the light passes. Quantizing the
 // halo repeatedly leaves distinct intensity steps on dark metal.
 static SDL_GPUTexture *light_target(uint32_t w, uint32_t h, SDL_GPUTextureFormat format) {
@@ -3379,15 +3425,13 @@ static bool prepare_glow(const DisplayInfo *d, SDL_GPUTexture **coverage,
         H.section_id!=mem_r16(0x800a4612u) ||
         H.receivers[page].section_generation!=H.section_generation)) return false;
     *coverage = surface && H.receivers[page].masked ? H.receivers[page].coverage : NULL;
-    SDL_GPUTextureFormat light_format = H.receiver_pipe ? SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT
-                                                       : SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
-    if (!H.glow_pipe)
-        H.glow_pipe = make_display_pipeline(light_format, &k_glow_frag);
+    ensure_optics();
+    // These are transient passes on one queue. Keep each target on its
+    // own allocation, including the first display after a state upload.
+    // The following pass immediately samples the current result.
     for (int i = 0; i < 4; ++i) {
-        if (!H.glow[i])
-            H.glow[i] = light_target(384 >> i, 216 >> i, light_format);
-        SDL_GPUColorTargetInfo ct = {.texture = H.glow[i], .cycle = true,
-            .load_op = SDL_GPU_LOADOP_DONT_CARE, .store_op = SDL_GPU_STOREOP_STORE};
+        SDL_GPUColorTargetInfo ct = {.texture = H.glow[i], .cycle = false,
+            .load_op = SDL_GPU_LOADOP_CLEAR, .store_op = SDL_GPU_STOREOP_STORE};
         SDL_GPURenderPass *rp = SDL_BeginGPURenderPass(H.cmd, &ct, 1, NULL);
         SDL_BindGPUGraphicsPipeline(rp, H.glow_pipe);
         SDL_GPUTextureSamplerBinding ts[] = {
@@ -3403,10 +3447,8 @@ static bool prepare_glow(const DisplayInfo *d, SDL_GPUTexture **coverage,
         SDL_EndGPURenderPass(rp);
     }
     if (g_lens_flares) {
-        if (!H.streaks)
-            H.streaks = light_target(192, 216, light_format);
-        SDL_GPUColorTargetInfo ct = {.texture = H.streaks, .cycle = true,
-            .load_op = SDL_GPU_LOADOP_DONT_CARE, .store_op = SDL_GPU_STOREOP_STORE};
+        SDL_GPUColorTargetInfo ct = {.texture = H.streaks, .cycle = false,
+            .load_op = SDL_GPU_LOADOP_CLEAR, .store_op = SDL_GPU_STOREOP_STORE};
         SDL_GPURenderPass *rp = SDL_BeginGPURenderPass(H.cmd, &ct, 1, NULL);
         SDL_BindGPUGraphicsPipeline(rp, H.glow_pipe);
         SDL_GPUTextureSamplerBinding ts[] = {
@@ -3417,12 +3459,8 @@ static bool prepare_glow(const DisplayInfo *d, SDL_GPUTexture **coverage,
         SDL_DrawGPUPrimitives(rp, 3, 1, 0, 0);
         SDL_EndGPURenderPass(rp);
     }
-    if (!H.optics_pipe) {
-        H.optics_pipe = make_display_pipeline(light_format, &k_optics_frag);
-        H.optics = light_target(768, 432, light_format);
-    }
-    SDL_GPUColorTargetInfo ct = {.texture = H.optics, .cycle = true,
-        .load_op = SDL_GPU_LOADOP_DONT_CARE, .store_op = SDL_GPU_STOREOP_STORE};
+    SDL_GPUColorTargetInfo ct = {.texture = H.optics, .cycle = false,
+        .load_op = SDL_GPU_LOADOP_CLEAR, .store_op = SDL_GPU_STOREOP_STORE};
     SDL_GPURenderPass *rp = SDL_BeginGPURenderPass(H.cmd, &ct, 1, NULL);
     SDL_BindGPUGraphicsPipeline(rp, H.optics_pipe);
     SDL_GPUTextureSamplerBinding ts[] = {
@@ -3445,18 +3483,6 @@ static bool prepare_glow(const DisplayInfo *d, SDL_GPUTexture **coverage,
     SDL_GPUTexture *traced = surface ? trace_room(page,params) : NULL;
     if (surface && g_contrast_lighting && !g_disable_room_relight &&
         (H.receivers[page].panels.count > 0 || traced)) {
-        if (!H.reflection_pipe) {
-            SDL_GPUTextureCreateInfo ci = {
-                .type = SDL_GPU_TEXTURETYPE_2D, .format = SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT,
-                .usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER,
-                .width = 768, .height = 432, .layer_count_or_depth = 1, .num_levels = 1};
-            H.reflection = SDL_CreateGPUTexture(H.dev, &ci);
-            if (!H.reflection) fatal("reflection buffer: %s", SDL_GetError());
-            H.filtered = SDL_CreateGPUTexture(H.dev,&ci);
-            if (!H.filtered) fatal("reflection resolve: %s", SDL_GetError());
-            H.reflection_pipe = make_display_pipeline(ci.format, &k_reflection_frag);
-            H.filter_pipe = make_display_pipeline(ci.format, &k_reflection_filter_frag);
-        }
         ct.texture = H.reflection;
         rp = SDL_BeginGPURenderPass(H.cmd, &ct, 1, NULL);
         SDL_BindGPUGraphicsPipeline(rp, H.reflection_pipe);
@@ -3609,12 +3635,18 @@ static void present_prepare(void) {
  * frames faster than the GPU draws them; each queued frame keeps its
  * cycled transfer buffers alive, and memory use grows without bound. */
 static void submit_frame(void) {
+    Uint64 begin = H.cfg.trace_perf ? SDL_GetTicksNS() : 0;
     SDL_GPUFence *f = SDL_SubmitGPUCommandBufferAndAcquireFence(H.cmd);
     H.cmd = NULL;
+    Uint64 queued = H.cfg.trace_perf ? SDL_GetTicksNS() : 0;
     SDL_GPUFence **slot = &H.inflight[H.inflight_pos];
     if (*slot) {
         SDL_WaitForGPUFences(H.dev, true, slot, 1);
         SDL_ReleaseGPUFence(H.dev, *slot);
+    }
+    if (H.cfg.trace_perf) {
+        H.timing.submit_us = (unsigned)((queued - begin) / 1000);
+        H.timing.fence_us = (unsigned)((SDL_GetTicksNS() - queued) / 1000);
     }
     *slot = f;
     H.inflight_pos = (H.inflight_pos + 1) % 2;
@@ -3640,11 +3672,20 @@ void render_benchmark(void) {
     submit_frame();
 }
 
+static void present_split(Uint64 *at, unsigned *us) {
+    if (!H.cfg.trace_perf) return;
+    Uint64 now = SDL_GetTicksNS();
+    *us = (unsigned)((now - *at) / 1000);
+    *at = now;
+}
+
 void render_present(void) {
     if (!H.dev)
         return;
+    Uint64 at = H.cfg.trace_perf ? SDL_GetTicksNS() : 0;
     present_prepare();
     if (H.win && !H.cfg.headless) {
+        present_split(&at, &H.timing.prepare_us);
         SceneLight light={0};
         const SceneLight *ready=NULL;
         // The scene, traced visibility and depth work are independent
@@ -3665,21 +3706,25 @@ void render_present(void) {
                 light.glow=prepare_glow(&d,&light.coverage,&light.reflection);
                 ready=&light;
             }
+            present_split(&at, &H.timing.light_us);
             if (!SDL_SubmitGPUCommandBuffer(H.cmd))
                 fatal("submit traced scene: %s",SDL_GetError());
             H.cmd=NULL;
             ensure_cmd();
         }
+        present_split(&at, &H.timing.scene_us);
         SDL_GPUTexture *sw = NULL;
         Uint32 w = 0, h = 0;
         if (!SDL_WaitAndAcquireGPUSwapchainTexture(H.cmd, H.win, &sw, &w, &h)) {
             LOGW("render", "swapchain: %s", SDL_GetError());
         }
+        present_split(&at, &H.timing.acquire_us);
         if (sw) {
             display_pass(sw, H.disp_pipe, (int)w, (int)h, ready);
             if (H.overlay)
                 H.overlay(H.cmd, sw, (int)w, (int)h);
         }
+        present_split(&at, &H.timing.display_us);
     } else if (H.capture_wanted || (H.cfg.headless && g_trace_hud_layout)) {
         DisplayInfo d;
         gpu_display_info(&d);
@@ -4065,6 +4110,8 @@ bool render_init(SDL_Window *win, const RenderConfig *cfg) {
     init_draw_pipelines();
     if (!cfg->software && g_modern_lighting)
         init_lighting();
+    if (!cfg->software && g_modern_lighting && (g_contrast_lighting || g_lens_flares))
+        ensure_optics();
     H.disp_off_pipe = make_display_pipeline(SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, &k_disp_frag);
     if (win && !cfg->headless)
         H.disp_pipe = make_display_pipeline(SDL_GetGPUSwapchainTextureFormat(H.dev, win), &k_disp_frag);
@@ -4144,7 +4191,7 @@ void render_shutdown(void) {
     if (H.probes) SDL_ReleaseGPUTexture(H.dev,H.probes);
     if (H.probe_history) SDL_ReleaseGPUTexture(H.dev,H.probe_history);
     if (H.radiance) SDL_ReleaseGPUTexture(H.dev,H.radiance);
-    if (H.section) SDL_ReleaseGPUBuffer(H.dev,H.section);
+    if (H.section_storage) SDL_ReleaseGPUBuffer(H.dev,H.section_storage);
     for (int i=0;i<2;i++) if (H.history[i]) SDL_ReleaseGPUTexture(H.dev,H.history[i]);
     if (H.section_pipe) SDL_ReleaseGPUGraphicsPipeline(H.dev,H.section_pipe);
     if (H.direct_pipe) SDL_ReleaseGPUGraphicsPipeline(H.dev,H.direct_pipe);

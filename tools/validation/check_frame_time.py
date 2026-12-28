@@ -39,14 +39,31 @@ def launch(args, options):
 
 def rows(lines, tag, first, stop):
     result = []
+    prefix = f"[I {tag:5}] "
     for line in lines:
-        if line.startswith(f"[I {tag:5}] "):
-            row = tuple(map(int, line[10:].split()))
+        if line.startswith(prefix):
+            row = tuple(map(int, line[len(prefix):].split()))
             if first <= row[0] < stop:
                 result.append(row)
     if [r[0] for r in result] != list(range(first, stop)):
         raise ValueError(f"{tag} needs a continuous frame range")
     return result
+
+
+def window_timings(lines, dest, first=2200, stop=3140):
+    """CPU-side intervals in microseconds. Older comparison builds lack present."""
+    if not any(line.startswith("[I present] ") for line in lines):
+        return
+    stages = rows(lines, "present", first, stop)
+    perf = rows(lines, "perf", first, stop)
+    clock = rows(lines, "pace", first - 1, stop)
+    with (dest / "present.csv").open("x", newline="") as stream:
+        writer = csv.writer(stream, lineterminator="\n")
+        writer.writerow("tick interval_us host_us total_present_us prepare_us lighting_us "
+                        "scene_submit_us acquire_us display_us submit_us fence_us".split())
+        for i, stage in enumerate(stages):
+            elapsed = clock[i + 1][1] - clock[i][1]
+            writer.writerow([stage[0], elapsed, *perf[i][1:3], *stage[1:]])
 
 
 def percentile(values, p):
@@ -246,7 +263,10 @@ def main():
             opts += ["--load-state", f"800:{args.state}"]
         if args.save_lead:
             opts += ["--save-state", "2170:lead.state"]
-        result = report(launch(args, opts))
+        lines = launch(args, opts)
+        result = report(lines)
+        if args.window:
+            window_timings(lines, args.out)
     with (args.out / "summary.csv").open("x", newline="") as out:
         writer = csv.DictWriter(out, fieldnames=result, lineterminator="\n")
         writer.writeheader()

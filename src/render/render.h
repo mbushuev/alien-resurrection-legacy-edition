@@ -37,6 +37,7 @@ typedef struct RenderConfig {
     bool headless;      /* no window: render offscreen (screenshots) */
     bool smooth;        /* linear filtering when scaling to the window */
     bool vsync;         /* present with vsync (no tearing) */
+    bool trace_perf;    /* break down CPU work and presentation waits */
     bool vsync_paced;   /* one frame in flight: vsync paces emulation */
 } RenderConfig;
 
@@ -49,6 +50,7 @@ void render_present(void);
 void render_benchmark(void);
 typedef struct RenderPerf {
     unsigned passes, draws, uploads, evictions, cache_kb, deferred;
+    unsigned prepare_us, light_us, scene_us, acquire_us, display_us, submit_us, fence_us;
 } RenderPerf;
 RenderPerf render_perf(void);
 /* Read back the last presented display image as RGB24 (caller frees). */

@@ -34,7 +34,10 @@ void main() {
     vec3 x=pivot()+world_vec(eye*z);
     mat3 m=transpose(mat3(u.world[0].xyz,u.world[1].xyz,u.world[2].xyz));
     vec3 N=normalize(m*(n/vec3(dot(m[0],m[0]),dot(m[1],m[1]),dot(m[2],m[2]))));
-    vec3 start=x+0.38*N;
+    // The guest camera scales positions by about eight. Apply the
+    // subpixel tolerance in world units, with a cap for distant rails.
+    float range=length(m[2])*z;
+    vec3 start=x+clamp(range*0.0024,0.38,1.10)*N;
     // Static local RT has no frame jitter. PT integrates a balanced
     // cycle of lens samples. A light stored as one bit uses the
     // closest point of the tube, never a new random position.
@@ -45,9 +48,14 @@ void main() {
     ivec2 px=ivec2(gl_FragCoord.xy);
     vec2 seed=ray_samples(px,0.0);
     seed.y+=float((px.x&1)*2+(px.y&1))*0.25;
-    vec2 xi=fract(seed+phase*vec2(0.375,0.125));
+    vec2 xi=fract(seed+phase*vec2(0.125,0.375));
     vec2 uv=disk(xi);
-    float ao=1.0, torch=1.0;
+    // During camera motion trade one of the old beam samples for a
+    // fresh sample on the far side of the emitter. This uses the same
+    // 8-bit FIFO and does not change the stationary integration cycle.
+    bool pairBeam=u.path.z>0.0 && u.grid.w==0.0;
+    float ao=1.0;
+    uint torch=0u;
     if (u.reuse.y>0.0) {
         vec3 a=normalize(cross(N,abs(N.z)<0.95 ? vec3(0,0,1) : vec3(0,1,0)));
         vec3 ray=N*sqrt(1.0-xi.x)+a*uv.x+cross(N,a)*uv.y;
@@ -69,14 +77,23 @@ void main() {
         if(d2<1.0 || d2>=(beam ? 1.0 : u.grid.z)*l.pos.w*l.pos.w || dot(delta,N)<0.0) continue;
         if(beam) {
             if(dot(-delta,l.axis.xyz)<l.axis.w*sqrt(d2)) continue;
-            delta+=4.5*(normalize(m[0])*uv.x+normalize(m[1])*uv.y);
+            vec3 tx=4.5*normalize(m[0]), ty=4.5*normalize(m[1]);
+            vec3 v=delta+tx*uv.x+ty*uv.y;
+            float d=length(v);
+            if(occluded(start,v/d,d-0.55)) torch|=1u;
+            if(pairBeam) {
+                vec2 opposite=disk(vec2(1.0-xi.x,xi.y+0.5));
+                v=delta+tx*opposite.x+ty*opposite.y;
+                d=length(v);
+                if(occluded(start,v/d,d-0.55)) torch|=2u;
+            }
+            continue;
         }
         float d=length(delta);
         if(occluded(start,delta/d,d-0.55)) {
-            if (beam) torch=0.0;
             // FXC cannot dynamically address a vector component on
             // the left side in a variable-length visibility loop.
-            else if (i<22) mask.x|=1u<<i;
+            if (i<22) mask.x|=1u<<i;
             else if (i<44) mask.y|=1u<<(i-22);
             else mask.z|=1u<<(i-44);
         }
@@ -84,8 +101,9 @@ void main() {
     // Two exact FIFO masks in half-float channels. Once the full
     // cycle has been seen a stationary surface gives the same answer
     // every frame. Still trace both tests, so doors and actors can move.
-    uvec2 bits=uvec2(torch<1.0 ? 1u : 0u,ao<1.0 ? 1u : 0u);
-    uvec2 counts=uvec2(1);
+    uvec2 bits=uvec2(torch,ao<1.0 ? 1u : 0u);
+    uvec2 added=uvec2(pairBeam ? 2u : 1u,1u);
+    uvec2 counts=added;
     // Each half stores an exact integer up to 2047. Keep three bits
     // above each byte for the receiver normal in world space.
     vec3 surfaceCode=round(3.0*N)+3.0;
@@ -110,8 +128,8 @@ void main() {
             uint previous=uint(last.z)&255u;
             uvec2 age=uvec2(previous&15u,previous>>4u);
             vec2 keep=match*vec2(u.path.w,1.0)*mix(vec2(7.0),vec2(1.0,4.0),turn);
-            counts+=min(age,uvec2(round(keep)));
-            bits|=(uvec2(last.xy)<<1u)&((uvec2(1u)<<counts)-1u);
+            counts+=min(min(age,uvec2(round(keep))),uvec2(8u)-added);
+            bits|=(uvec2(last.xy)<<added)&((uvec2(1u)<<counts)-1u);
         }
     }
     o_soft=vec4(vec3(vec2(bits),float(counts.x+counts.y*16u))+256.0*surfaceCode,z);
