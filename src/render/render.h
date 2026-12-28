@@ -44,6 +44,7 @@ typedef struct RenderConfig {
 bool render_init(SDL_Window *win, const RenderConfig *cfg);
 void render_shutdown(void);
 bool render_live_video(const VideoOptions *v, bool vsync);
+void render_sync_frame_queue(bool divided_refresh);
 bool render_reconfigure(int scale, const VideoOptions *video);
 /* Draw the current display area to the window (or offscreen target). */
 void render_present(void);

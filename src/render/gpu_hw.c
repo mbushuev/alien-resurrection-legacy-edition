@@ -150,6 +150,7 @@ static struct {
     SDL_Window *win;
     RenderConfig cfg;
     RenderPerf timing;
+    bool extra_frame;
     int S;
     unsigned layers[LAYER_FMV + 1];
     unsigned passes, draw_count;
@@ -3980,6 +3981,24 @@ fail:
     return false;
 }
 
+// At an integral multiple of 60 Hz the host timer already spaces the
+// submissions. Let SDL acquire a third image during a traced close-up.
+// The two explicit fences in submit_frame still bound queued GPU work.
+// SDL drains the device on a limit change, so never switch per scene.
+void render_sync_frame_queue(bool divided_refresh) {
+    if (!H.dev || !H.win || H.cfg.headless || H.cfg.software) return;
+    bool extra = divided_refresh && H.cfg.vsync && g_path_shadows && g_legacy_60 &&
+                 !strcmp(SDL_GetGPUDeviceDriver(H.dev), "vulkan");
+    if (extra == H.extra_frame) return;
+    unsigned count = extra ? 3 : 2;
+    if (SDL_SetGPUAllowedFramesInFlight(H.dev, count)) {
+        H.extra_frame = extra;
+        LOGI("render", "Vulkan presentation queue limit %u", count);
+    } else {
+        LOGW("render", "Cannot change presentation queue limit: %s", SDL_GetError());
+    }
+}
+
 static bool set_present_mode(bool vsync) {
     if (!H.win || H.cfg.headless) return true;
     SDL_GPUPresentMode pm = SDL_GPU_PRESENTMODE_VSYNC;
@@ -4083,12 +4102,6 @@ bool render_init(SDL_Window *win, const RenderConfig *cfg) {
             return false;
         }
         if (!set_present_mode(cfg->vsync)) return false;
-        /* Two frames in flight: the swapchain wait then blocks once per
-         * display refresh (pacing emulation under vsync) while leaving a
-         * full refresh interval for the next frame. With one frame in
-         * flight the wait returns only after presentation and frames slip
-         * to every other refresh. */
-        SDL_SetGPUAllowedFramesInFlight(H.dev, 2);
     }
     int W = 1024 * H.S, Ht = 512 * H.S;
     if (!replace_targets(H.S, cfg->video.msaa)) return false;

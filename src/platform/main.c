@@ -858,6 +858,7 @@ static void set_display_rate(float hz) {
 static void update_pacing(bool vsync) {
     const SDL_DisplayMode *dm = g_win && vsync ? SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(g_win)) : NULL;
     set_display_rate(dm ? dm->refresh_rate : 0.0f);
+    render_sync_frame_queue(g_divided_frame_ns != 0);
 }
 
 static void commit_video(void) {
@@ -1044,6 +1045,7 @@ static void apply_live(void) {
         legacy_configure(c->legacy_60, c->legacy_balance, cycle_scale_for(c->cpu_pct));
         LOGI("overlay", "emulated CPU speed %d%%", c->cpu_pct);
     }
+    render_sync_frame_queue(g_divided_frame_ns != 0);
     if (c->mouse_look != a->mouse_look || c->mouse_sens != a->mouse_sens) {
         opt.mouse_sens = c->mouse_sens;
         LOGI("overlay", "mouse look %s, sensitivity %.1f", c->mouse_look ? "on" : "off",
@@ -2581,6 +2583,7 @@ int main(int argc, char **argv) {
         snprintf(driver, sizeof driver, "%s", g_cfg.gpu_driver);
         g_render_driver = driver;
         g_gpu_ok = render_init(g_win, &rc);
+        if (g_gpu_ok) render_sync_frame_queue(g_divided_frame_ns != 0);
         if (!g_gpu_ok && !opt.headless) {
             fprintf(stderr, "GPU initialisation failed\n");
             platform_show_gpu_error(g_win);
