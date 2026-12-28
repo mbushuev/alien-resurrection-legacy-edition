@@ -1882,7 +1882,7 @@ static SDL_Rect resolve_bounds(void) {
 // receiver probes. A shared BSP leaf therefore gives the exact light mask
 // for the entire triangle. Straddling triangles retain the fragment walk.
 static void cache_light_cells(const Stage6FrameState *s) {
-    if (!s->cell_count || s->light_count<2 || s->light_count>32) return;
+    if (!s->cell_count || s->light_count<2) return;
     for (unsigned i=0;i<H.ndraws;i++) {
         const DrawCmd *d=H.draws+i;
         if (!d->cached || d->layer!=LAYER_WORLD_3D || d->image || d->pass) continue;
@@ -1899,19 +1899,10 @@ static void cache_light_cells(const Stage6FrameState *s) {
             }
             uint32_t mask;
             if (light_cell_mask(s->cells,s->cell_count,a,&mask)) {
-                // Convert the guest room mask to indices of this frame's
-                // actual GPU lights, preserving the original order. Skip
-                // masked lights before fetching their per-pixel data.
-                uint32_t active=0;
-                for (unsigned l=0;l<s->light_count;++l) {
-                    const Stage6GpuLight *light=s->lights+l;
-                    if ((light->flags&STAGE6_LIGHT_CAST_SHADOW) || !light->mask || (light->mask&mask))
-                        active|=1u<<l;
-                }
                 // Cached materials do not use the PS1 texture window.
                 for (int j=0;j<3;j++) {
                     H.verts[k+j].info[0]|=1u<<31;
-                    H.verts[k+j].info[2]=active;
+                    H.verts[k+j].info[2]=mask;
                 }
             }
         }
