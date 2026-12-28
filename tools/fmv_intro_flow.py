@@ -36,8 +36,8 @@ def pair(adjacent):
     return np.stack((flow(a, b), flow(b, a)))
 
 
-def estimate(exe, path, output):
-    check(path, D)
+def estimate(exe, path, output, *, expected=D):
+    check(path, expected)
     cv2.setNumThreads(1)
     start = time.perf_counter()
     cmd = [exe, "-hide_banner", "-nostdin", "-v", "error", "-xerror", "-threads", "3",

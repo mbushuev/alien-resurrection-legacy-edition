@@ -26,6 +26,9 @@ def compare(args, directory):
         shots, width, height, tag = FOCUS, 640, 448, "DE"
         names = ["D    /    DeBink + Nomos", "E    /    Motion + Focus"]
         stills = [30, 110, 216, 259, 342, 414, 480, 558]
+        if args.fusion:
+            tag = "EF"
+            names = ["E    /    Motion + Focus", "F    /    Source detail + motion"]
     else:
         shots, width, height, tag = SHOTS, 480, 340, "BCD"
         names = ["B    /    SCUNet + EDSR", "C    /    DeBink + EDSR", "D    /    DeBink + Nomos"]
@@ -68,7 +71,10 @@ if __name__ == "__main__":
     parser.add_argument("--ffmpeg", type=Path, default=Path("ffmpeg"))
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--font", type=Path, required=True)
+    parser.add_argument("--fusion", action="store_true", help="Compare E and F instead of D and E")
     options = parser.parse_args()
+    if options.fusion and len(options.files) != 2:
+        parser.error("--fusion requires E and F")
     if len(options.files) not in (2, 3):
         parser.error("Provide D and E or B, C and D")
     with tempfile.TemporaryDirectory(dir=options.output) as folder:

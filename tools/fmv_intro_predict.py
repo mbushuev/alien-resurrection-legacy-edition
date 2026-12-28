@@ -34,8 +34,8 @@ def original(exe, path):
     return np.frombuffer(rgb, np.uint8).reshape(N, H//4, W//4, 3)
 
 
-def baseline(exe, path, batch, *, planar=False):
-    check(path, D)
+def baseline(exe, path, batch, *, planar=False, expected=D):
+    check(path, expected)
     command = [exe, "-hide_banner", "-nostdin", "-v", "error", "-xerror", "-threads", "4",
                "-i", path, "-an", "-vf", f"trim=start_frame=8:end_frame={N+8}",
                "-fps_mode", "passthrough", "-pix_fmt", "yuv420p" if planar else "rgb24",
