@@ -2,7 +2,7 @@
 // are relative to the end of the solid nodes and faces. These surfaces
 // never claim a primary depth or an opaque shadow. Evaluate a billboard
 // in the reflected frame, including when its centre is behind the eye.
-vec3 layers(vec3 origin,vec3 dir,float reach,vec3 rgb,out vec3 emission) {
+vec3 layers(vec3 origin,vec3 dir,float reach,vec3 rgb,out vec3 emission,inout bool moving) {
     emission=vec3(0);
     vec3 inv=1.0/mix(vec3(1e-7),dir,greaterThan(abs(dir),vec3(1e-7)));
     vec3 right=normalize(cross(abs(dir.y)<0.999 ? vec3(0,1,0) : vec3(0,0,1),dir));
@@ -29,6 +29,23 @@ vec3 layers(vec3 origin,vec3 dir,float reach,vec3 rgb,out vec3 emission) {
             vec4 st=GEO(k).uv01;
             vec2 uv;
             vec3 tint=modulation(GEO(k).a.w);
+            if(flags.y==3u) {
+                // Shortest separation of the glossy ray and a finite
+                // luminous segment. Bound by the first real surface.
+                vec3 across=st.xyz-dir*dot(dir,st.xyz);
+                float t=clamp(dot(off,across)/max(1e-6,dot(across,across)),0.0,1.0);
+                vec3 v=t*st.xyz-off;
+                float z=dot(dir,v);
+                if (z<=0.35 || z>=reach) continue;
+                vec3 miss=v-z*dir;
+                float a=max(0.0,1.0-dot(miss,miss)*st.w);
+                if (a<=0.0) continue;
+                vec3 spark=mix(tint,modulation(GEO(k).ab.w),t)*(0.32*a*a);
+                delta+=spark;
+                emission+=spark;
+                if (a>0.15) moving=true;
+                continue;
+            }
             if(sprite) {
                 float t=-dot(off,dir);
                 if(t<=0.35 || t>=reach) continue;
@@ -67,6 +84,10 @@ vec3 layers(vec3 origin,vec3 dir,float reach,vec3 rgb,out vec3 emission) {
             // Keep the colour of additive sparks and flame independently
             // of diffuse radiance compression. Smoke and darkening modes
             // do not emit. The same ray already bounds this by opaque hits.
+            // A discharge may exist for one flip. Reuse the dynamic
+            // history tag only on rays that saw the luminous strip.
+            if (flags.y==2u && max(radiance.x,max(radiance.y,radiance.z))>0.015)
+                moving=true;
             // Thin strips cover a small fraction of a rough reflection
             // footprint. Lift the core before applying the shared shoulder.
             if (effect && (flags.x==1u || flags.x==3u))

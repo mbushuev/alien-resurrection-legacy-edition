@@ -31,7 +31,7 @@ typedef struct {
 } DynamicStats;
 // Optional second index after the solid geometry in the same upload.
 // The visibility pass visits only the solid range.
-typedef struct { unsigned glass, sprites, nodes; } LayerStats;
+typedef struct { unsigned glass, sprites, nodes, sparks; } LayerStats;
 // The first 'strips' faces are live additive triangles already at first_face.
 LayerStats section_layers(RayTree *dst,unsigned first_node,unsigned first_face,unsigned glass,unsigned strips);
 void section_local_doors(const uint8_t *ram,const uint16_t *vram,const float eye[3],unsigned generation);

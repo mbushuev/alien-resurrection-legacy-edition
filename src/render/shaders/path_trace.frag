@@ -112,7 +112,7 @@ vec3 transport(vec3 org, vec3 dir, vec2 xi, bool glossy, out bool actor, out vec
             vec3 x=org+dir*t+n*0.65;
             incoming+=direct_sample(x,n,fract(xi.x*3.0+xi.y*7.0),-dir,pigment,actor && kind==1u);
         }
-        if (thin) incoming=layers(org,dir,t,incoming,emission);
+        if (thin) incoming=layers(org,dir,t,incoming,emission,actor);
         if (missed) { energy+=incoming; break; }
         float fog=1.0/(1.0+t*t*(1.0/11000000.0));
         energy+=throughput*fog*min(incoming,vec3(glossy && bounce==0 ? 1.6 : 0.69));
@@ -194,6 +194,6 @@ void main() {
         radiance+=highlight*emission/(0.38+peak);
     }
     // Only the intermediate texture uses signed depth. The receiver
-    // still lies on the wall even while the reflected actor moves.
+    // still lies on the wall even while the reflected actor or beam moves.
     o_col=vec4(radiance,actor ? -z : z);
 }

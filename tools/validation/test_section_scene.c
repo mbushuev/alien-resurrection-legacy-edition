@@ -273,9 +273,13 @@ int main(int argc, char **argv) {
         LayerStats layer=section_layers(live,nodes,moving.total,s.translucent,0);
         assert(layer.glass==s.translucent && layer.sprites<=256);
         assert(layer.nodes+nodes<=RAY_NODES);
-        assert(layer.glass+layer.sprites+moving.total<=RAY_LIMIT);
+        assert(layer.sparks<=64 && layer.glass+layer.sprites+layer.sparks+moving.total<=RAY_LIMIT);
         unsigned char enabled[32];
         memcpy(enabled,m+0xa9018,32);
+        uint8_t energy[8], line[40];
+        memcpy(energy,m+0xa8688,sizeof energy);
+        memcpy(line,m+0xb6248,sizeof line);
+        memset(m+0xa8688,0,sizeof energy);
         memset(m+0xa9018,0,32);
         LayerStats clear=section_layers(live,nodes,moving.total,s.translucent,0);
         assert(!clear.sprites && layer.glass==clear.glass);
@@ -291,6 +295,23 @@ int main(int argc, char **argv) {
             for (unsigned j=0;j<=fx.glass;j++) matches+=strip[j].mask[1]==2;
             assert(matches==1);
         }
+        if (moving.total+clear.glass<RAY_LIMIT) {
+            uint8_t *q=m+0xb6248;
+            memset(q,0,sizeof line);
+            q[35]=0x52;
+            q[38]=255;
+            q[17]=32; // 2.0 world units on X
+            assert(!section_layers(live,nodes,moving.total,s.translucent,0).sparks);
+            m[0xa8688]=1;
+            assert(section_layers(live,nodes,moving.total,s.translucent,0).sparks==1);
+            q[35]=0x50;
+            assert(!section_layers(live,nodes,moving.total,s.translucent,0).sparks);
+            q[35]=0x52;
+            q[17]=0;
+            assert(!section_layers(live,nodes,moving.total,s.translucent,0).sparks);
+        }
+        memcpy(m+0xa8688,energy,sizeof energy);
+        memcpy(m+0xb6248,line,sizeof line);
         memcpy(m+0xa9018,enabled,32);
         morph_test(m,i);
         printf("%d,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u\n",i-1,s.rooms,s.triangles,s.quads,s.faces,s.nodes,s.materials,lamps,

@@ -633,6 +633,42 @@ static bool sprite_face(RayFace *f,const uint8_t *p) {
     return true;
 }
 
+// NTSC-U 0x12768 allocates 64 gradient lines. The effect at 0x16400
+// stores two Q12 positions and two endpoint colours before the projected
+// line loses its depth. Keep only luminous semi-transparent lines.
+// ab/ac bound the filtered segment, uv01 carries its actual vector.
+static bool spark_face(RayFace *f, const uint8_t *p) {
+    if (p[35]!=0x52) return false;
+    unsigned peak=0;
+    float start[3], span[3], length2=0;
+    for (unsigned j=0;j<3;j++) {
+        if (p[32+j]>peak) peak=p[32+j];
+        if (p[36+j]>peak) peak=p[36+j];
+        int32_t a,b;
+        memcpy(&a,p+4*j,4);
+        memcpy(&b,p+16+4*j,4);
+        start[j]=a/4096.f;
+        span[j]=b/4096.f-start[j];
+        length2+=span[j]*span[j];
+    }
+    if (peak<96 || length2<0.015625f || length2>4096*4096) return false;
+    // Prefilter subpixel lines at the reflection sampling resolution.
+    const float radius=6.0f;
+    memset(f,0,sizeof *f);
+    for (unsigned j=0;j<3;j++) {
+        f->a[j]=start[j];
+        f->ab[j]=fminf(0,span[j])-radius;
+        f->ac[j]=fmaxf(0,span[j])+radius;
+        f->uv[j/2][j%2]=span[j];
+    }
+    f->a[3]=(float)(p[32]|p[33]<<8|p[34]<<16);
+    f->ab[3]=(float)(p[36]|p[37]<<8|p[38]<<16);
+    f->uv[1][1]=1.f/(radius*radius);
+    f->mask[0]=1;
+    f->mask[1]=3;
+    return true;
+}
+
 LayerStats section_layers(RayTree *dst,unsigned first_node,unsigned first_face,unsigned glass,unsigned strips) {
     LayerStats result={0};
     if (!cache.valid || first_face>=RAY_LIMIT || first_node>2*first_face ||
@@ -654,6 +690,13 @@ LayerStats section_layers(RayTree *dst,unsigned first_node,unsigned first_face,u
         }
     }
     result.sprites=count-result.glass-strips;
+    for (unsigned j=0;j<64 && count<room;j++) {
+        if (!(cache.ram[0xa8688+j/8]&(1u<<(j%8)))) continue;
+        if (spark_face(out+count,cache.ram+0xb6248+j*40)) {
+            ++count;
+            ++result.sparks;
+        }
+    }
     result.nodes=ray_scene_index(dst->node+first_node,out,out,count,false);
     return result;
 }

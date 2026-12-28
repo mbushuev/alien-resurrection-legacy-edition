@@ -927,7 +927,6 @@ static bool trace_triangle(RayFace *dst, const HwVertex *v, const PanelSeed *see
     return true;
 }
 
-
 // A beam can be a strip of additive world triangles rather than an
 // entry in the sprite pool. Keep their PGXP endpoints and the actual
 // animated texels. Never duplicate a flat view-aligned billboard, an
@@ -1028,12 +1027,14 @@ static void collect_room(int page) {
         DynamicStats live;
         nodes=dynamic_scene(g_ram,g_vram,H.tree,eye,H.section_generation,&live);
         unsigned room=RAY_LIMIT-live.total;
-        unsigned reserved=H.section_stats.translucent+256u; // all guest particle slots
+        unsigned reserved=H.section_stats.translucent+256u+64u; // guest sprites and lines
         unsigned strips=room>reserved && !g_disable_traced_reflections &&
                         !(g_disable_dynamic_rear & (16u|128u)) ?
             trace_strips(H.tree->face+live.total,room-reserved,page,s) : 0;
         LayerStats layer=section_layers(H.tree,nodes,live.total,H.section_stats.translucent,strips);
-        extra=layer.glass+layer.sprites+strips;
+        extra=layer.glass+layer.sprites+strips+layer.sparks;
+        if (g_trace_lighting && layer.sparks)
+            LOGI("sparks","%u %u",(unsigned)g_gpu_flip_counter,layer.sparks);
         if (g_trace_lighting && strips)
             LOGI("strips","%u %u",(unsigned)g_gpu_flip_counter,strips);
         // The extra tree is excluded from solid shadow and AO tests.
