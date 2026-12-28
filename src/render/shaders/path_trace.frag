@@ -169,15 +169,17 @@ void main() {
     if (u.options.z>0 && weight>0.004 && nv>0.012) {
         // Truncated GGX microfacet sampling. Limit the long tail at one
         // sample per pixel, and preserve grazing energy on polished steel.
-        float rough=mix(0.34,0.12,polish);
+        // Map coat directly to roughness. The extra polish curve
+        // below controls highlight energy independently of spread.
+        float rough=mix(0.33,0.075,smoothstep(0.12,0.95,coat));
         float phi=6.2831853*xi.y;
         vec3 tangent=normalize(cross(N,abs(N.z)<0.95 ? vec3(0,0,1) : vec3(0,1,0)));
-        float spread=rough*rough*sqrt(xi.x/max(0.12,1.0-xi.x));
+        float spread=rough*rough*sqrt(xi.x/max(0.18,1.0-xi.x));
         vec3 h=normalize(N+spread*(cos(phi)*tangent+sin(phi)*cross(N,tangent)));
         vec3 ray=reflect(dir,h);
         if(dot(ray,N)<0.02) ray=reflect(dir,N);
         vec3 li=transport(start,ray,fract(xi+0.5),true,actor);
-        radiance+=weight*smoothstep(0.004,0.008,weight)*li/(mix(0.188,0.092,polish)+li);
+        radiance+=weight*(1.0+0.26*polish)*smoothstep(0.004,0.008,weight)*li/(mix(0.188,0.092,polish)+li);
     }
     // Only the intermediate texture uses signed depth. The receiver
     // still lies on the wall even while the reflected actor moves.

@@ -37,6 +37,9 @@ void main() {
     float edge=0.0;
     vec2 total=vec2(1.0);
     vec2 sum=c.xy;
+    // A settled, fully lit or dark disk has a hard contact edge.
+    // Transitional visibility is a penumbra and retains full support.
+    float contact=smoothstep(3.0,8.0,c.z)*abs(2.0*c.x-1.0);
     for(int y=-2;y<=2;y++) for(int x=-2;x<=2;x++) {
         int d=x*x+y*y;
         if(d==0 || d>5) continue;
@@ -48,6 +51,7 @@ void main() {
         vec4 tap=decode(v);
         vec2 w=valid*exp2(-float(d)*vec2(0.70,0.34));
         w.x*=1.0-0.85*smoothstep(0.48,0.94,abs(c.x-tap.x))*smoothstep(1.0,8.0,c.z);
+        w.x*=1.0-0.74*contact*smoothstep(0.06,0.46,abs(c.x-tap.x));
         total+=w;
         sum+=tap.xy*w;
     }

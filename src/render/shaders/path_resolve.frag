@@ -38,6 +38,8 @@ void main() {
     ivec2 size=textureSize(fresh,0);
     vec2 step_eye=u.rect.zw/(vec2(size)*vec2(2,1)*u.cam.zw);
     vec2 slope=n.xy*step_eye/min(-0.002,dot(n,eye));
+    // Broaden only the initial reconstruction while history is short.
+    float kernel=mix(0.27,0.63,smoothstep(0.90,0.965,u.path.z));
     for(int y=-2;y<=2;y++) {
         int row=pixel.y+y;
         int phase=(row+int(u.path.y))&1;
@@ -49,7 +51,7 @@ void main() {
             vec4 tap=texelFetch(fresh,ivec2(col,row),0);
             vec2 d=vec2(x,y);
             float err=abs(abs(tap.w)*(1.0+dot(slope,d))-z)/z;
-            float w=exp2(-0.63*dot(d,d))*(1.0-smoothstep(0.005,0.038,err));
+            float w=exp2(-kernel*dot(d,d))*(1.0-smoothstep(0.005,0.038,err));
             current+=w*tap.rgb;
             moment+=w*tap.rgb*tap.rgb;
             total+=w;
@@ -76,7 +78,15 @@ void main() {
             vec3 radius=mix(2.5,1.45,turn)*sigma+mix(0.028,0.012,turn);
             vec3 clipped=clamp(last.rgb,current-radius,current+radius);
             float change=smoothstep(0.022,0.10,length(last.rgb-clipped));
+            // Quiet surfaces integrate for longer. A coherent lighting
+            // change must not wait for a long history to decay.
+            float still=smoothstep(12.0,48.0,u.reuse.z);
+            float agreement=1.0-smoothstep(0.005,0.036,length(last.rgb-clipped));
             float blend=min(u.path.z,mix(0.977,0.40,turn));
+            // Once settled, suppress sub-code oscillations within the
+            // estimated envelope. Moving silhouettes override this below.
+            blend=mix(blend,0.9985,still*agreement);
+            if(u.reuse.w>0.0) blend=min(blend,0.84);
             // Depth alone cannot detect an enemy entering or leaving a
             // mirror. Shorten history locally, never for the whole wall.
             float previous=last.w<0.0 ? 1.0 : 0.0;

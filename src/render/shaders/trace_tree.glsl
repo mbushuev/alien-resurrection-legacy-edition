@@ -108,6 +108,9 @@ bool blocked_tree(vec3 origin,vec3 dir,float reach) {
             float scale=abs(det);
             if(scale<1e-6 || min(uvt.x,uvt.y)<0.0 || uvt.x+uvt.y>scale ||
                uvt.z<=0.18*scale || uvt.z>=reach*scale) continue;
+            // The fractional tag is present only if all triangles
+            // in this leaf have full coverage at every cutout texel.
+            if(fract(b.hi.w)>0.0) return true;
             float x=uvt.x/scale, y=uvt.y/scale;
             vec4 st=tree.faces[k].uv01;
             vec2 uv=st.xy*(1.0-x-y)+st.zw*x+tree.faces[k].uv2.xy*y;

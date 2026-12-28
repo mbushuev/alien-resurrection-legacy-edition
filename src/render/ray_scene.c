@@ -130,7 +130,8 @@ static bool in_door(const float p[3]) {
 }
 
 // Depth-first layout. A miss can jump to the end of any subtree in
-// one step. Positive hi.w is the first triangle plus one, negative
+// one step. The integer part of hi.w is the first triangle plus one.
+// An extra half marks complete cutout coverage. Negative
 // lo.w gives the number in a leaf. No recursion on the GPU.
 typedef struct {
     RayNode *node;
@@ -202,9 +203,11 @@ static unsigned split(Builder *dst, unsigned first, unsigned end, unsigned depth
     RayNode *node=dst->node+id;
     for (int j=0;j<3;++j) { node->lo[j]=1e8f; node->hi[j]=-1e8f; }
     if (end-first<=3) {
+        uint32_t opaque=UINT32_MAX;
         for (unsigned i=first;i<end;++i) {
             const RayFace *f=&dst->active[i]->face;
             dst->face[i]=*f;
+            for (int k=0;k<8;k++) opaque&=f->cut[k];
             for (int j=0;j<3;++j) {
                 float a=f->a[j], b=a+f->ab[j], c=a+f->ac[j];
                 node->lo[j]=fminf(node->lo[j],fminf(a,fminf(b,c))-0.015f);
@@ -212,7 +215,9 @@ static unsigned split(Builder *dst, unsigned first, unsigned end, unsigned depth
             }
         }
         node->lo[3]=-(float)(end-first);
-        node->hi[3]=(float)(first+1);
+        // Preserve the integer face offset for shading. Binary
+        // shadow queries can skip UV and mask fetches on solid leaves.
+        node->hi[3]=(float)(first+1)+(opaque==UINT32_MAX ? 0.5f : 0.0f);
         return id;
     }
     float lo[3]={1e8f,1e8f,1e8f}, hi[3]={-1e8f,-1e8f,-1e8f};

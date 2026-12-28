@@ -193,6 +193,8 @@ static struct {
     SectionStats section_stats;
     uint32_t section_epoch, map, section_id, atlas, section_generation, path_count, path_flags;
     uint64_t path_frame, retry_frame;
+    unsigned steady_frames, reactive_frames;
+    bool had_beam;
     float prev_view[3][4], prev_rect[4], prev_cam[4];
     PanelLight static_lamps[512];
     unsigned static_count;
@@ -3150,6 +3152,21 @@ static SDL_GPUTexture *trace_section(int page, const TraceView *v) {
     p.cur.grid[2]=reuse && memcmp(H.prev_travel,H.receivers[page].travel,sizeof H.prev_travel);
     memcpy(H.prev_travel,H.receivers[page].travel,sizeof H.prev_travel);
     p.cur.grid[3]=same;
+    // Opening a portal or toggling the beam also changes indirect
+    // lighting on static faces. Relax convergence for half a sample
+    // cycle without discarding history or changing the ray phase.
+    bool beam=false;
+    for (unsigned i=0;i<lights;i++) beam |= p.source[i].axis[3]>0.0f;
+    if (!reuse) H.reactive_frames=0;
+    else if (p.cur.grid[2] || beam!=H.had_beam) H.reactive_frames=8;
+    else if (H.reactive_frames) H.reactive_frames--;
+    H.had_beam=beam;
+    if (!same || H.reactive_frames) H.steady_frames=0;
+    else if (H.steady_frames<64) H.steady_frames++;
+    p.cur.reuse[2]=(float)H.steady_frames;
+    p.cur.reuse[3]=(float)H.reactive_frames;
+    if (g_trace_lighting)
+        LOGI("settle","%u %u %u",(unsigned)g_gpu_flip_counter,H.path_count,H.steady_frames);
     p.path[0]=(float)H.section_stats.nodes;
     p.path[1]=(float)(H.path_count%64);
     p.path[2]=fminf(0.977f,(float)H.path_count/(1+H.path_count));
@@ -3365,7 +3382,8 @@ static bool prepare_glow(const DisplayInfo *d, SDL_GPUTexture **coverage,
             {panels->count && panels->shadow_near>0 ? H.receivers[page].panel_depth : H.receivers[page].color, H.nearest},
             {traced ? traced : H.receivers[page].color,H.nearest}};
         SDL_BindGPUFragmentSamplers(rp, 0, rays, 4);
-        panels->traced=traced!=NULL;
+        // Section paths have already had a temporal and spatial resolve.
+        panels->traced=traced ? (traced==H.radiance ? 1.0f : 2.0f) : 0.0f;
         panels->specular=!g_disable_reflections && !g_disable_light_specular;
         memcpy(panels->rect, params, sizeof panels->rect);
         memcpy(panels->camera, params+4, sizeof panels->camera);

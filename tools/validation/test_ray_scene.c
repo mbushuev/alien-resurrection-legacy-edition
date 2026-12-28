@@ -83,5 +83,18 @@ int main(void) {
     }
     ray_scene_begin(2,400,eye);
     assert(build(0)==0);
+    // A single uncovered texel in any triangle requires a real UV
+    // test for the leaf. The integer range must never move.
+    RayFace pair[2]={wall,moving};
+    for (int i=0;i<2;++i)
+        for (int j=0;j<8;++j) pair[i].cut[j]=UINT32_MAX;
+    for (int mode=0;mode<2;++mode) {
+        assert(ray_scene_index(tree.node,tree.face,pair,2,mode)==1);
+        assert(tree.node[0].hi[3]==1.5f);
+        pair[1].cut[7]^=1u<<31;
+        assert(ray_scene_index(tree.node,tree.face,pair,2,mode)==1);
+        assert(tree.node[0].hi[3]==1.0f);
+        pair[1].cut[7]^=1u<<31;
+    }
     return 0;
 }

@@ -10,12 +10,14 @@ layout(set = 3, binding = 0, std140) uniform Projection { vec4 rect, cam; } u;
 void main() {
     vec4 c=textureLod(rays,v_uv,0.0);
     o_col=vec4(0);
-    if(c.w<=0.0) return;
+    if(c.w==0.0) return;
+    bool resolved=c.w<0.0;
     vec2 px=1.0/vec2(textureSize(rays,0));
     vec2 page=u.rect.xy+v_uv*u.rect.zw;
     vec2 shift;
     vec3 n=receiver_tap(page,u.cam.zw,shift).xyz;
     if(dot(n,n)<0.0001) return;
+    float polish=smoothstep(0.36,0.86,length(n));
     n=normalize(n);
     vec3 eye=vec3((page-u.cam.xy)/u.cam.zw,1);
     if(dot(n,eye)>0.0) n=-n;
@@ -24,13 +26,17 @@ void main() {
     // the inner ring and require a tight plane fit further out.
     vec3 sum=c.rgb;
     float total=1.0;
-    for(int y=-2;y<=2;y++) for(int x=-2;x<=2;x++) {
+    // Keep detail which survived temporal integration. Glossy edges
+    // require a narrow support, while diffuse fill remains broader.
+    int radius=resolved ? 1 : 2;
+    float kernel=resolved ? mix(0.52,1.12,polish) : 0.41;
+    for(int y=-radius;y<=radius;y++) for(int x=-radius;x<=radius;x++) {
         int d2=x*x+y*y;
         if(d2==0) continue;
         vec2 d=vec2(x,y);
         vec4 tap=textureLod(rays,v_uv+d*px,0.0);
-        float error=abs(tap.w*(1.0+dot(slope,d))-c.w)/c.w;
-        float w=exp2(-0.41*float(d2));
+        float error=abs(tap.w*(1.0+dot(slope,d))-c.w)/abs(c.w);
+        float w=exp2(-kernel*float(d2));
         if(d2<=2) {
             vec3 face=receiver_tap(page+d*px*u.rect.zw,u.cam.zw,shift).xyz;
             float similarity=abs(dot(n,face))*inversesqrt(max(dot(face,face),0.0001));

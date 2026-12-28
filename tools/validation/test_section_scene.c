@@ -33,14 +33,18 @@ static unsigned visit(SectionTree *tree, SectionStats *s, unsigned id, unsigned 
     assert((unsigned)box->hi[3]==*n+1);
     int size=-(int)box->lo[3];
     assert(size>=1 && size<=3);
+    bool solid=true;
     while (size--) {
         assert(*n<s->faces);
         RayFace *f=tree->face+(*n)++;
+        for (int j=0;j<8;++j)
+            if (f->cut[j]!=UINT32_MAX) solid=false;
         for (int i=0;i<3;i++) {
             float a=f->a[i], b=a+f->ab[i], c=a+f->ac[i];
             assert(box->lo[i]<=fminf(a,fminf(b,c)) && box->hi[i]>=fmaxf(a,fmaxf(b,c)));
         }
     }
+    assert(box->hi[3]-floorf(box->hi[3])==(solid ? 0.5f : 0.0f));
     return id+1;
 }
 // Restore, translate, animate and remove objects only in our private

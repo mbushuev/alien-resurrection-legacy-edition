@@ -120,11 +120,27 @@ float scattering(Panel light, int id, vec3 view, float path, vec3 eye) {
 
 // Resolve the lower-resolution radiance with depth-aware weights.
 // Avoid bleeding background radiance onto a foreground object.
-vec3 environment_light(float z, float coat) {
+vec3 environment_light(float z, float coat, vec2 slope) {
     vec2 grid=vec2(textureSize(environment,0));
     vec2 st=v_uv*grid-0.5;
     float total=0.0;
     vec3 sum=vec3(0);
+    if(u.traced>1.5) {
+        // The section history is already denoised at 480x270. A
+        // plane-correct bilinear gather avoids another Gaussian and
+        // does not reject the far half of a sloping deck footprint.
+        vec2 f=fract(st);
+        for(int i=0;i<4;i++) {
+            vec2 tap=vec2(i&1,i>>1);
+            vec2 w=mix(1.0-f,f,tap);
+            vec4 r=textureLod(environment,(floor(st)+tap+0.5)/grid,0);
+            float err=abs(abs(r.w)*(1.0+dot(slope/grid,tap-f))-z)/z;
+            float weight=w.x*w.y*(1.0-smoothstep(0.006,0.032,err));
+            sum+=weight*r.rgb;
+            total+=weight;
+        }
+        return sum/max(0.001,total);
+    }
     for (int j=-1;j<=1;++j)
         for (int i=-1;i<=1;++i) {
             vec2 p=floor(st+0.5)+vec2(i,j);
@@ -157,6 +173,7 @@ void main() {
     if (valid <= 0.0) return;
 
     float z = s.w * (1.0 + clamp(dot(n.xy,offset) / dot(n,eye), -0.05, 0.05));
+    vec2 plane_slope = n.xy*u.rect.zw/(u.cam.zw*min(-0.002,dot(n,eye)));
     vec3 pos = eye*z;
     // Reconstruct depth in the raster basis first. Undo pixel aspect
     // for distances and apply the inverse transpose to the normal.
@@ -231,6 +248,10 @@ void main() {
         // panel. Spread its response across the roughness footprint.
         float strip = 1.0-min(half_size.x,half_size.y)/max(1.0,max(half_size.x,half_size.y));
         float width = extent*0.24 + dist*(mix(0.078,0.034,coat)+0.040*strip);
+        // Concentrate the mirror core on polished steel, preserving
+        // the rough shoulder and the footprint of the actual lamp.
+        float focus = u.traced>1.5 ? smoothstep(0.14,0.91,coat) : 0.0;
+        width *= 1.0-0.39*focus;
         float q = dot(miss,miss)/(width*width);
         float spec = smoothstep(0.0,extent*0.5,projected)/((1.0+q)*(1.0+q));
         float pool = 1.0/((1.0+radial)*(1.0+radial));
@@ -238,6 +259,7 @@ void main() {
         // On end-on views their narrow image alone loses most of the
         // energy to the housing. Keep the skirt local to the footprint.
         float footprint_lobe = (0.36 + (0.42 + 0.15*aligned)*strip*strip)*pool;
+        spec *= 1.0+0.52*focus;
         float lobe = footprint_lobe + 0.88*spec;
         float falloff = 1.0-mix(nv,clamp(abs(dot(incoming,D)),0.0,1.0),aligned);
         float energy = footprint_lobe * (0.16 + 0.84*falloff*falloff) + 0.88*spec*fresnel;
@@ -260,6 +282,7 @@ void main() {
     vec3 pedestal = base + 0.040;
     vec3 fill = sqrt(pedestal*pedestal + 1.10*diffuse*direct) - pedestal;
     sum = valid*(sum + fill) + (0.135 * LAB_SHAFTS)*air/(1.0+0.35*air);
-    if (u.traced>0.0) sum+=valid*environment_light(z,coat);
-    o_col = vec4(sum / (1.0 + 2.2 * max(sum.r,max(sum.g,sum.b))), z);
+    if (u.traced>0.0) sum+=valid*environment_light(z,coat,plane_slope);
+    // Mark temporally resolved section samples for the final filter.
+    o_col = vec4(sum / (1.0 + 2.2 * max(sum.r,max(sum.g,sum.b))), u.traced>1.5 ? -z : z);
 }
