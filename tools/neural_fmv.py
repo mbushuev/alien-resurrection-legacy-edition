@@ -1,6 +1,6 @@
 """Local 4x restoration and motion-compensated 60 Hz output for personal US STRs.
-Uses the specified trusted local Practical-RIFE 4.25 Lite code and RealESRGAN
-weights. No downloads or game installation writes.
+Uses trusted local Practical-RIFE 4.25 Lite code and either single-frame
+or multi-frame 4x restoration. No downloads or game installation writes.
 """
 import argparse
 from fractions import Fraction
@@ -42,11 +42,17 @@ class Neural:
         self.flow.load_state_dict({k: v for k, v in params.items()
                                    if not k.startswith(("teacher.", "caltime."))})
         self.flow.eval().cuda().half()
-        sr = ModelLoader().load_from_state_dict(weights(args.sr))
-        if sr.scale != 4:
-            raise ValueError("Expected 4x RealESRGAN")
-        self.sr = sr.eval().cuda().half()
-        print(torch.__version__, torch.cuda.get_device_name(), sr.architecture.name, flush=True)
+        self.video = self.sr = None
+        if args.video_sr:
+            from fmv_vsr import VideoSR
+            self.video = VideoSR(args.video_sr)
+        if args.sr:
+            sr = ModelLoader().load_from_state_dict(weights(args.sr))
+            if sr.scale != 4:
+                raise ValueError("Expected a 4x model")
+            self.sr = sr.eval().cuda().half()
+        print(torch.__version__, torch.cuda.get_device_name(),
+              "RealBasicVSR" if self.video else "", args.sr, flush=True)
 
     def enhance(self, batch):
         x = torch.from_numpy(batch).cuda().permute(0, 3, 1, 2).half() / 255
@@ -56,6 +62,19 @@ class Neural:
         drift = F.avg_pool2d(y.float(), 8) - F.avg_pool2d(base, 8)
         y = y.float() - F.interpolate(drift, scale_factor=8, mode="bilinear", align_corners=False)
         return torch.lerp(base, y, 0.88).clamp(0, 1)
+
+    def restore_shot(self, batch):
+        y = self.video.restore(batch)
+        if self.sr is None:
+            return y
+        # A low-weight second opinion on small features. Do not mix the
+        # compressed source back into clean shadows, colours and gradients.
+        for i in range(0, len(batch), 4):
+            x = torch.from_numpy(batch[i:i+4]).cuda().permute(0, 3, 1, 2).half() / 255
+            ref = self.sr(x).float().clamp_(0, 1)
+            part = y[i:i+4]
+            part.lerp_(ref, 0.35)
+        return y
 
     def blend(self, left, right, ts):
         # Estimate bidirectional motion at 2x, then sample the original 4x
@@ -73,10 +92,45 @@ class Neural:
         return self.warp(left, flow[:, :2]) * mix + self.warp(right, flow[:, 2:]) * (1 - mix)
 
 
-def cut_or_hold(a, b):
+def transition(a, b):
     # Score the change before SR so fine texture cannot trigger a false cut.
     diff = np.abs(a[::3, ::3].astype(np.int16) - b[::3, ::3])
-    return diff.mean() < 0.3 or diff.mean() > 35 or (diff > 48).mean() > 0.26
+    change = diff.mean()
+    if change > 35 or (diff > 48).mean() > 0.26:
+        return "cut"
+    return "hold" if change < 0.3 else "motion"
+
+
+def video_frames(net, raw, first, last, size):
+    """Stream anchors. Context may cross a batch boundary, never a scene cut."""
+    context = 8
+    end = min(len(raw), last+2)  # include the right anchor for interpolation
+    lo, hi = max(0, first-context), min(len(raw), end+context)
+    cuts = [i for i in range(lo+1, hi) if transition(raw[i-1], raw[i]) == "cut"]
+    for left, right in zip([lo]+cuts, cuts+[hi]):
+        for i in range(max(first, left), min(end, right), size):
+            start = max(left, i-context)
+            stop = min(i+size, end, right)
+            restored = net.restore_shot(raw[start:min(right, stop+context)])
+            for frame in restored[i-start:stop-start]:
+                yield frame
+
+
+def anchor_batches(net, raw, first, last, size):
+    source = video_frames(net, raw, first, last, 8*size) if net.video else None
+    previous = None
+    for i in range(first, last+1, size):
+        stop = min(i+size, last+1)
+        start = i + int(previous is not None)
+        batch = raw[start:stop+1]
+        if len(batch):
+            block = (torch.stack([next(source) for _ in batch]) if source is not None
+                     else net.enhance(batch))
+            images = torch.cat((previous, block)) if previous is not None else block
+        else:
+            images = previous
+        previous = images[-1:]
+        yield i, stop, images
 
 
 def to_bytes(tensor):
@@ -91,20 +145,11 @@ def render(net, raw, rate, lead, start, end, size, stream):
         pos = max(0, min(len(raw)-1, n * rate / 60 - lead))
         by_left.setdefault(int(pos), []).append(float(pos-int(pos)))
     first, last = min(by_left), max(by_left)
-    previous = None
     clock = time.monotonic()
-    for i in range(first, last+1, size):
-        stop = min(i+size, last+1)
-        if previous is None:
-            images = net.enhance(raw[i:stop+1])
-        elif i+1 < len(raw):
-            images = torch.cat((previous, net.enhance(raw[i+1:stop+1])))
-        else:
-            images = previous
-        previous = images[-1:]
+    for i, stop, images in anchor_batches(net, raw, first, last, size):
         values, left, ts = [], [], []
         for j in range(i, stop):
-            cut = j == len(raw)-1 or cut_or_hold(raw[j], raw[j+1])
+            cut = j == len(raw)-1 or transition(raw[j], raw[j+1]) != "motion"
             counts["protected_pairs"] += int(cut)
             for t in by_left[j]:
                 if cut or t < .025 or t > .975:
@@ -187,13 +232,17 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("masters", type=Path)
     parser.add_argument("output", type=Path)
-    for name in ("sr", "practical-rife", "rife"):
+    parser.add_argument("--video-sr", type=Path, help="MMagic 4x RealBasicVSR wogan checkpoint")
+    parser.add_argument("--sr", type=Path, help="4x still model, optional detail reference with --video-sr")
+    for name in ("practical-rife", "rife"):
         parser.add_argument("--"+name, type=Path, required=True)
     parser.add_argument("--ffmpeg", default="ffmpeg")
     parser.add_argument("--batch", type=int, default=4, choices=range(1, 9))
     parser.add_argument("--ids", nargs="+", type=int, choices=CLIPS, default=list(CLIPS))
     parser.add_argument("--preview", type=int, nargs=2, metavar=("START", "END"))
     args = parser.parse_args()
+    if not (args.sr or args.video_sr):
+        parser.error("Provide --sr, --video-sr, or both")
     args.output.mkdir()
     (args.output/"movies").mkdir()
     net = Neural(args)

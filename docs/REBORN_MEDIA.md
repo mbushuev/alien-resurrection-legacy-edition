@@ -72,24 +72,33 @@ This is an optional local workflow. Keep the results out of distributions.
 ## Offline neural 4x and 60 fps
 
 Use the seven original US STR extracts, an empty output path, a CUDA-enabled
-PyTorch environment with NumPy and Spandrel, a trusted RealESRGAN x4plus
-checkpoint and compatible local Practical-RIFE code and 4.25 Lite weights.
+PyTorch environment with NumPy and Spandrel, trusted local restoration
+weights, Practical-RIFE code and 4.25 Lite weights. For compressed footage
+use [RealBasicVSR 300k without GAN](https://github.com/open-mmlab/mmagic/tree/main/configs/real_basicvsr)
+and optionally [Real-ESRGAN General x4v3](https://github.com/xinntao/Real-ESRGAN/releases/tag/v0.2.5.0).
+See [the test record](research/2026-12-28-vsr-trackpad.md) for hashes.
 The RIFE directory must contain IFNet_HDv3.py and flownet.pkl. The code
 directory supplies model/warplayer.py. Only use trusted local Python sources.
 
 ```sh
 python tools/neural_fmv.py raw_str my-neural-movies --ffmpeg /path/to/ffmpeg \
-  --sr /models/RealESRGAN_x4plus.pth --practical-rife /models/Practical-RIFE \
+  --video-sr /models/wogan.pth --sr /models/realesr-general-x4v3.pth \
+  --practical-rife /models/Practical-RIFE \
   --rife /models/rife425_lite/train_log
 ```
 
 For a quick comparison use a separate output with `--ids 2 --preview 2240 2480`.
 Use `--batch 1` for smaller GPUs. Processing runs once on the PC. Copy the
-resulting movies folder beside the game. Allow about 1.1 GB for the finished
-clips. Neither CUDA nor the models are needed for playback. The installer
+resulting movies folder beside the closed game after backing up any prior
+movies folder. This preset produced about 538 MB of clips. Allow 1.1 GB
+if using the earlier x4plus recipe. Neither CUDA nor the models are needed for playback. The installer
 does not distribute these personal movies or the source files.
 
-RealESRGAN reconstructs high frequencies with a low-frequency colour correction.
+The video model cleans each shot and propagates features in both directions.
+At batch 4 each 32-frame window can see eight extra anchors on either side.
+Adding --sr blends in 35% single-frame detail. Omit it for pure video
+restoration. Using --sr alone retains the older single-frame path with
+low-frequency colour correction. It can amplify coloured speckle.
 RIFE estimates bidirectional flow at 2x and applies it to the 4x frames.
 Each 60 Hz output time is derived from the disc field clock. High-change cuts
 and nearly identical frames are held. Motion estimation may warp occlusions
