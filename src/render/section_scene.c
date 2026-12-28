@@ -539,6 +539,7 @@ unsigned dynamic_scene(const uint8_t *ram,const uint16_t *vram,RayTree *dest,
                        const float eye[3],unsigned generation,DynamicStats *stats) {
     *stats=(DynamicStats){0};
     use_materials(ram,vram,generation);
+    RayFace *moving=ray_scene_staging();
     struct Entry { unsigned id; float d; } order[96];
     unsigned entries=0, count=0;
     for (unsigned i=0;i<96;i++) {
@@ -565,8 +566,8 @@ unsigned dynamic_scene(const uint8_t *ram,const uint16_t *vram,RayTree *dest,
         unsigned type=word(o+322);
         Transform root=object_root(o);
         bool morph=false;
-        unsigned n=type==245 ? (count+12<=RAY_LIMIT ? door_faces(dest->face+count,o,root) : 0)
-                             : model_faces(dest->face+count,RAY_LIMIT-count,o,type,root,&morph);
+        unsigned n=type==245 ? (count+12<=RAY_LIMIT ? door_faces(moving+count,o,root) : 0)
+                             : model_faces(moving+count,RAY_LIMIT-count,o,type,root,&morph);
         if (!n) { stats->skipped++; continue; }
         stats->faces[i]=n;
         stats->morphs+=morph;
@@ -579,7 +580,7 @@ unsigned dynamic_scene(const uint8_t *ram,const uint16_t *vram,RayTree *dest,
         count+=n;
     }
     stats->total=count;
-    return ray_scene_index(dest->node,dest->face,dest->face,count,false);
+    return ray_scene_index(dest->node,dest->face,moving,count,false);
 }
 
 // The USA effect pass at 0x1a850 uses the occupancy bitmap and

@@ -24,6 +24,10 @@ void ray_scene_add(const RayFace *face);
 void ray_scene_door(const RayFace *faces,unsigned count);
 size_t ray_scene_build(RayTree *dst, unsigned *nodes, unsigned *retained);
 
+// Single-writer scratch for up to RAY_LIMIT moving faces. Consumed
+// by the next dynamic ray_scene_index call, with a separate output.
+RayFace *ray_scene_staging(void);
+
 // A separate immutable index for all rooms in one loaded MAP.
 enum { SECTION_LIMIT=32768, SECTION_NODES=SECTION_LIMIT*2 };
 typedef struct {

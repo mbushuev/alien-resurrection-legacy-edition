@@ -88,7 +88,10 @@ void main() {
     float shadowTravel=0.0, exposure=0.0;
     // Keep the centroid on the emitter when moving. Independent radii
     // on opposite sides made thin cast shadows wobble between frames.
-    vec2 diameter=uv*inversesqrt(max(1e-8,dot(uv,uv)))*sqrt(0.35+0.30*xi.x);
+    // Keep E[r^2] = 0.5 for a uniform disk. Narrow the radial strata
+    // of the moving pair so a thin bar does not alternate between
+    // both rays missing it and both hitting. At rest use the full disk.
+    vec2 diameter=uv*inversesqrt(max(1e-8,dot(uv,uv)))*sqrt(0.44+0.12*xi.x);
     const float lensRadius=2.15; // world units
     if (u.reuse.y>0.0) {
         vec3 a=normalize(cross(N,abs(N.z)<0.95 ? vec3(0,0,1) : vec3(0,1,0)));

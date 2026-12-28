@@ -146,14 +146,19 @@ typedef struct {
     bool immutable;
 } Builder;
 
+// The input is finite guest geometry (the local cache also rejects
+// non-finite centres). Keep these comparisons inline on MinGW.
+static inline float lower(float a,float b) { return a<b ? a : b; }
+static inline float upper(float a,float b) { return a>b ? a : b; }
+
 static Item *item(Item *r, const RayFace *f) {
     r->face=f;
     r->box.n=1;
     for (int j=0;j<3;j++) {
         float a=f->a[j], b=a+f->ab[j], c=a+f->ac[j];
         r->center[j]=a+(f->ab[j]+f->ac[j])/3;
-        r->box.lo[j]=fminf(a,fminf(b,c));
-        r->box.hi[j]=fmaxf(a,fmaxf(b,c));
+        r->box.lo[j]=lower(a,lower(b,c));
+        r->box.hi[j]=upper(a,upper(b,c));
     }
     return r;
 }
@@ -214,9 +219,9 @@ static unsigned split(Builder *dst, unsigned first, unsigned end, unsigned depth
             dst->face[i]=*f;
             for (int k=0;k<128;k++) opaque&=f->cut[k];
             for (int j=0;j<3;++j) {
-                float a=f->a[j], b=a+f->ab[j], c=a+f->ac[j];
-                node->lo[j]=fminf(node->lo[j],fminf(a,fminf(b,c))-0.015f);
-                node->hi[j]=fmaxf(node->hi[j],fmaxf(a,fmaxf(b,c))+0.015f);
+                const Bin *box=&dst->active[i]->box;
+                node->lo[j]=lower(node->lo[j],box->lo[j]-0.015f);
+                node->hi[j]=upper(node->hi[j],box->hi[j]+0.015f);
             }
         }
         node->lo[3]=-(float)(end-first);
@@ -246,20 +251,24 @@ static unsigned split(Builder *dst, unsigned first, unsigned end, unsigned depth
     unsigned left=split(dst,first,mid,depth+1);
     unsigned right=split(dst,mid,end,depth+1);
     for (int j=0;j<3;++j) {
-        node->lo[j]=fminf(dst->node[left].lo[j],dst->node[right].lo[j]);
-        node->hi[j]=fmaxf(dst->node[left].hi[j],dst->node[right].hi[j]);
+        node->lo[j]=lower(dst->node[left].lo[j],dst->node[right].lo[j]);
+        node->hi[j]=upper(dst->node[left].hi[j],dst->node[right].hi[j]);
     }
     node->lo[3]=(float)dst->used;
     node->hi[3]=0;
     return id;
 }
 
+RayFace *ray_scene_staging(void) {
+    static RayFace moving[RAY_LIMIT];
+    return moving;
+}
+
 unsigned ray_scene_index(RayNode *nodes, RayFace *dst, const RayFace *faces, unsigned count, bool immutable) {
     if (!count || count > SECTION_LIMIT) return 0;
     // Keep hot per-frame work out of the system allocator.
-    static RayFace moving[RAY_LIMIT];
     if (!immutable && count>RAY_LIMIT) return 0;
-    RayFace *source=immutable ? malloc(count*sizeof *source) : moving;
+    RayFace *source=immutable ? malloc(count*sizeof *source) : ray_scene_staging();
     Item *items=immutable ? malloc(count*sizeof *items) : R.items;
     Item **active=immutable ? malloc(count*sizeof *active) : R.active;
     if (immutable && (!source || !items || !active)) {
@@ -269,7 +278,7 @@ unsigned ray_scene_index(RayNode *nodes, RayFace *dst, const RayFace *faces, uns
         return 0;
     }
     // The section builder uses the same array for input and output.
-    memcpy(source,faces,count*sizeof *source);
+    if (source!=faces) memcpy(source,faces,count*sizeof *source);
     for (unsigned i=0;i<count;++i) active[i]=item(items+i,source+i);
     Builder builder={nodes,dst,active,0,immutable};
     split(&builder,0,count,0);

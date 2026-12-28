@@ -96,5 +96,31 @@ int main(void) {
         assert(tree.node[0].hi[3]==1.0f);
         pair[1].cut[127]^=1u<<31;
     }
+    // Dynamic models build directly in staging. Reusing the same storage
+    // for a following in-place sprite index must not corrupt the first tree.
+    RayFace *stage=ray_scene_staging();
+    enum { SAMPLES=37 };
+    for (unsigned i=0;i<SAMPLES;i++) {
+        stage[i]=pair[i&1];
+        stage[i].a[0]=(float)((i*13)%SAMPLES)*4-70;
+        stage[i].ab[1]=-(float)i;
+        stage[i].cut[17]=i;
+        stage[i].texel[63]=i+100;
+    }
+    count=ray_scene_index(tree.node,tree.face,stage,SAMPLES,false);
+    leaves=0;
+    assert(visit(0)==count && leaves==SAMPLES);
+    RayFace *next=tree.face+SAMPLES;
+    next[0]=pair[0];
+    next[1]=pair[1];
+    assert(ray_scene_index(tree.node+count,next,next,2,false)==1);
+    bool seen[SAMPLES]={false};
+    for (unsigned i=0;i<SAMPLES;i++) {
+        const RayFace *f=tree.face+i;
+        unsigned id=f->cut[17];
+        assert(id<SAMPLES && !seen[id]);
+        assert(f->texel[63]==id+100 && f->ab[1]==-(float)id);
+        seen[id]=true;
+    }
     return 0;
 }
