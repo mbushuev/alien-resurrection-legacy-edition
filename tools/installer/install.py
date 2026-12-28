@@ -130,12 +130,13 @@ def compile_game(programs, tools, env):
 def link(tools, env):
     status(86, "Linking Reborn")
     # Absolute import-lib path sorts SDL before the toolchain DLLs,
-    # matching the normal CMake build's import addresses.
+    # matching the normal CMake build's import addresses. Strip in ld:
+    # running strip separately rewrites the COFF timestamp and checksum,
+    # consuming a rollback point on an otherwise identical reinstall.
     objects = sorted(KIT.glob("*.obj"))
-    run([tools / "g++.exe", "-O3", "-DNDEBUG", "-mwindows", "-static", "-Wl,--stack,16777216,--no-insert-timestamp",
+    run([tools / "g++.exe", "-O3", "-DNDEBUG", "-mwindows", "-static", "-s", "-Wl,--stack,16777216,--no-insert-timestamp",
          *(p.relative_to(ROOT) for p in objects), "-o", EXE, "game_code.a",
          "kit/libimgui.a", KIT / "libSDL3.dll.a", *LIBS], env)
-    run([tools / "strip.exe", EXE], env)
     if (ROOT / EXE).stat().st_size < 1024 * 1024:
         raise RuntimeError("Unexpected executable size")
 

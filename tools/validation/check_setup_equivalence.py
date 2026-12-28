@@ -29,6 +29,7 @@ def main():
     parser.add_argument("reference", type=Path)
     parser.add_argument("installed", type=Path)
     parser.add_argument("payload", type=Path)
+    parser.add_argument("--repeat", type=Path, help="another installation of this setup")
     args = parser.parse_args()
     control = sections(args.reference)
     local = sections(args.installed)
@@ -36,6 +37,10 @@ def main():
         if control.get(name) != local.get(name):
             raise ValueError("Mismatch in " + name)
     print("Matching PE sections", len(control), len(local[".text"]), hashlib.sha256(local[".text"]).hexdigest())
+    if args.repeat:
+        if args.repeat.read_bytes() != args.installed.read_bytes():
+            raise ValueError("Identical installs produced different executables")
+        print("Identical executable", hashlib.sha256(args.repeat.read_bytes()).hexdigest())
     with ZipFile(args.payload) as archive:
         names = archive.namelist()
         if archive.testzip() or len(set(names)) != len(names):
