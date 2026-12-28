@@ -55,6 +55,7 @@ def main():
     parser.add_argument("--driver", default="vulkan")
     parser.add_argument("--jobs", type=int, default=2)
     parser.add_argument("--routes", nargs="+", choices=[r[0] for r in routes()])
+    parser.add_argument("--shadows-only", action="store_true", help="Offset direct visibility samples only, keeping GI and reflections identical")
     args = parser.parse_args()
     args.scale = 3
     for key in ("exe", "cue", "states"):
@@ -67,7 +68,8 @@ def main():
             continue
         ticks = range(65, 113) if name == "rails" else range(34, 96)
         tests.append((name, ticks))
-        for letter, phase in (("A", []), ("B", ["--test-pt-phase"])):
+        probe = "--test-shadow-phase" if args.shadows_only else "--test-pt-phase"
+        for letter, phase in (("A", []), ("B", [probe])):
             opts = ["--path-tracing", *TORCH, *moves, *phase]
             specs.append((name + letter, slot, max(ticks) + 4, ticks, opts))
     with ThreadPoolExecutor(max_workers=args.jobs) as pool:

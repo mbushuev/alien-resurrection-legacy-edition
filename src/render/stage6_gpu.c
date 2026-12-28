@@ -26,8 +26,9 @@ bool g_disable_light_bounce = false;
 bool g_disable_light_specular = false;
 unsigned g_disable_dynamic_rear = 0;
 bool g_disable_path_rear = false;
-bool g_test_pt_phase = false;
+bool g_test_pt_phase = false, g_test_shadow_phase = false;
 bool g_disable_reflections = false, g_color_grading = true, g_ray_tracing = false, g_path_tracing = false;
+bool g_path_shadows = false;
 
 typedef struct {
     float pos[3], span[3], color[3];

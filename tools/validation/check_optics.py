@@ -18,8 +18,8 @@ from check_light_walk import AIM, capture
 CASES = {f"s{i}": (i, []) for i in range(6)}
 CASES.update({f"off{i}": (i, ["--no-lens-flares"]) for i in range(5)})
 CASES.update({
-    "soft": (1, ["--no-contrast-lighting"]),
-    "softoff": (1, ["--no-contrast-lighting", "--no-lens-flares"]),
+    "soft": (2, ["--no-contrast-lighting"]),
+    "softoff": (2, ["--no-contrast-lighting", "--no-lens-flares"]),
     "guest": (1, ["--no-modern-lighting"]),
     "guestoff": (1, ["--no-modern-lighting", "--no-lens-flares"]),
     "depth": (0, ["--no-flashlight-shadows"]),
@@ -63,12 +63,25 @@ def measure(root):
             d = compare(f"s{i}", f"off{i}")
             if d.min() < 0:
                 raise ValueError(f"lens flare darkened the scene in {i}")
-            # The beam on a wall and the floor grille used to trigger
-            # 71 and 60 levels of blue. Keep one positive hot-core control.
-            if d.max() > 12 or (d.max(axis=2) > 3).sum() > 2000:
+            # A bright horizontal core should be visible even at normal
+            # exposure. Check its location, colour and footprint separately
+            # from the cold wall, amber grille and broad white-hot flame.
+            blue = d[:, :, 2]
+            if blue.max() > 75 or (blue > 8).sum() > blue.size // 100:
                 raise ValueError(f"excessive lens streak in {i}")
-            if i == 3 and d[:, :, 2].max() < 2:
-                raise ValueError("no response at the clipped white core")
+            if i == 2:
+                for y in (130, 188):
+                    strip = d[y-6:y+7, 620:875]
+                    red, green, peak = strip.max(axis=(0, 1))
+                    if not (peak >= 30 and peak > 1.4 * green > 2 * red and
+                            (strip[:, :, 2].max(axis=0) > 10).sum() >= 65):
+                        raise ValueError(f"missing narrow blue streak at y={y}")
+                if blue[220:].max() > 1:
+                    raise ValueError("door reflection or gun triggered a streak")
+            if (i == 0 and blue.max() > 40) or (i == 1 and blue.max() > 8):
+                raise ValueError("excessive response on ladder or wall")
+            if i == 3 and (blue[:, :180].max() < 10 or blue[:, 310:].max() > 10):
+                raise ValueError("expected a streak at the lamp, not across the fire")
             if i == 4 and d.max() > 1:
                 raise ValueError("blue flare on an amber lamp")
         for tick in PAN:
@@ -76,7 +89,7 @@ def measure(root):
             if d.min() < 0 or d.max() > 1:
                 raise ValueError(f"amber lamp triggered a streak during turn at {tick}")
         d = compare("soft", "softoff")
-        if d.min() < 0 or not 0 < d.max() <= 8:
+        if d.min() < 0 or not 10 <= d[:, :, 2].max() <= 80:
             raise ValueError("invalid flare response without contrast lighting")
         if compare("guest", "guestoff").any():
             raise ValueError("changed original lighting")

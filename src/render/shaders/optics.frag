@@ -117,9 +117,12 @@ float flare() {
         vec2 p = v_uv + vec2(t*0.145,0.0);
         float envelope = (1.0-abs(t)) * (1.0-abs(t));
         vec2 source = textureLod(streaks, p, 0.0).rg;
-        energy += (source.r * 0.18 + source.g * 0.08) * envelope * edge(p);
+        energy += (source.r * 0.27 + source.g * 0.045) * envelope * edge(p);
     }
-    return energy / (1.0 + energy * 2.6);
+    // Lift small bright sources above the display quantisation floor
+    // without letting a large bank of lights wash out the whole row.
+    float focus = smoothstep(0.004,0.060,energy);
+    return 5.1 * energy * focus / (1.0 + energy * 10.5);
 }
 
 void main() {

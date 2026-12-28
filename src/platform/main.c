@@ -62,7 +62,7 @@ static struct {
     int npokes;
     struct {
         long frame; long len; uint16_t button;
-        bool sprint, map, menu_accept, menu_back;
+        bool sprint, map, menu_accept, menu_back, menu_click;
         bool s4_interact, s4_reload, s4_flashlight;
         bool s4_wpn_wheel, s4_itm_wheel, s4_wheel_next, s4_quick_item;
     } presses[256];
@@ -167,6 +167,7 @@ static long g_fps_frame;
 
 static bool g_wheels_enabled;
 static uint16_t menu_latched;
+enum { KEY_NONE, KEY_BACK, KEY_ACCEPT, KEY_CLICK };
 static unsigned menu_held;
 
 void platform_state_loaded(void) {
@@ -375,8 +376,14 @@ static void menu_input(uint16_t *buttons, bool accept, bool back, bool click) {
     gpu_display_info(&di);
     bool calibration = hd_text_calibration();
     bool nested = calibration || hd_text_menu_has_back();
-    bool skip = !nested && (di.rgb24 || movie_inset() || mem_r32(rg(0x800A48C4u)) ||
-                            hd_screen_is_active() || (g_hd_text_enabled && hd_text_is_skip_screen()));
+    /* A missing panel also means a facehugger, death, or a scripted camera.
+     * Only a real movie, demo, or front end may turn fire into Start.
+     * The facehugger inset itself starts AFTER the vulnerable gameplay edge. */
+    unsigned level = mem_r8(rg(0x800A4612u));
+    bool in_level = level >= 1 && level <= 12 && mem_r16(rg(0x800A4610u)) == 2;
+    bool movie = di.rgb24 || movie_inset();
+    bool skip = !nested && (movie || mem_r32(rg(0x800A48C4u)) ||
+                            (!in_level && (hd_screen_is_active() || (g_hd_text_enabled && hd_text_is_skip_screen()))));
     /* The HD prompts show the east button for Back. The disc expects
      * Triangle. Retain the original binding as a second way out. */
     if (nested && (b & PAD_CIRCLE))
@@ -384,7 +391,6 @@ static void menu_input(uint16_t *buttons, bool accept, bool back, bool click) {
     /* Keep a press bound to its first action until release. An empty
      * field after Resume looks like an intro. Cross would toggle crouch
      * as the player returns, so Escape must never synthesize Cross. */
-    enum { KEY_NONE, KEY_BACK, KEY_ACCEPT, KEY_CLICK };
     unsigned key = back ? KEY_BACK : accept ? KEY_ACCEPT : click ? KEY_CLICK : KEY_NONE;
     if (key != menu_held) {
         menu_held = key;
@@ -449,6 +455,7 @@ static void poll_input(void) {
         for (int i = 0; i < opt.npresses; ++i) {
             if (g_frame < opt.presses[i].frame || g_frame >= opt.presses[i].frame + opt.presses[i].len) continue;
             menu_accept |= opt.presses[i].menu_accept;
+            menu_click |= opt.presses[i].menu_click;
             menu_back |= opt.presses[i].menu_back;
             /* Script the default Escape binding as well as the PC
              * shortcut, including the live side of a pause edge. */
@@ -529,7 +536,7 @@ static void poll_input(void) {
                 if (!g_input_hold) {
                     menu_accept |= kb[SDL_SCANCODE_RETURN] || kb[SDL_SCANCODE_KP_ENTER] || kb[SDL_SCANCODE_SPACE];
                     menu_back |= kb[SDL_SCANCODE_ESCAPE] || kb[SDL_SCANCODE_BACKSPACE];
-                    menu_click = (g_mouse_buttons & SDL_BUTTON_LMASK) != 0u;
+                    menu_click |= (g_mouse_buttons & SDL_BUTTON_LMASK) != 0u;
                     if (kb[SDL_SCANCODE_W]) b |= PAD_UP;
                     if (kb[SDL_SCANCODE_S]) b |= PAD_DOWN;
                     if (kb[SDL_SCANCODE_A]) b |= PAD_LEFT;
@@ -539,8 +546,15 @@ static void poll_input(void) {
         }
     }
     if (g_modern_controls) {
-        if (live) menu_latched = menu_held = 0;
-        else menu_input(&b, menu_accept, menu_back, menu_click);
+        if (live) {
+            /* Keep a held Space, Enter or fire button owned by gameplay
+             * through the handoff. Escape still works on either side. */
+            const bool *keys = (opt.headless || opt.window_test) ? NULL : SDL_GetKeyboardState(NULL);
+            menu_accept |= keys && (keys[SDL_SCANCODE_RETURN] || keys[SDL_SCANCODE_KP_ENTER] || keys[SDL_SCANCODE_SPACE]);
+            menu_click |= keys && (g_mouse_buttons & SDL_BUTTON_LMASK);
+            menu_held = menu_accept ? KEY_ACCEPT : menu_click ? KEY_CLICK : KEY_NONE;
+            menu_latched = 0;
+        } else menu_input(&b, menu_accept, menu_back, menu_click);
         int steps = g_s4_wheel_accum;
         g_s4_wheel_accum = 0;
         const bool *kb2 = opt.headless ? NULL : SDL_GetKeyboardState(NULL);
@@ -900,8 +914,10 @@ static void apply_legacy_features(const Settings *c, bool live) {
     g_modern_lighting = want_lighting;
     g_disable_reflections = !c->reflections;
     g_color_grading = want_lighting && c->color_grading;
-    g_path_tracing = want_lighting && c->path_tracing;
-    g_ray_tracing = want_lighting && (c->ray_tracing || c->path_tracing);
+    bool advanced = want_lighting && c->contrast_lighting;
+    g_path_tracing = advanced && c->path_tracing;
+    g_path_shadows = g_path_tracing && c->path_shadows;
+    g_ray_tracing = advanced && (c->ray_tracing || c->path_tracing);
     g_lens_flares = want_lighting && c->lens_flares;
     g_contrast_lighting = want_lighting && c->contrast_lighting;
     if (!want_hd_text && !want_hud)
@@ -946,7 +962,7 @@ static void apply_live(void) {
         c->prompt_style != a->prompt_style || c->modern_controls != a->modern_controls ||
         c->modern_hud != a->modern_hud || c->crosshair != a->crosshair || c->pgxp != a->pgxp || c->modern_lighting != a->modern_lighting ||
         c->reflections != a->reflections || c->color_grading != a->color_grading || c->ray_tracing != a->ray_tracing ||
-        c->path_tracing != a->path_tracing ||
+        c->path_tracing != a->path_tracing || c->path_shadows != a->path_shadows ||
         c->contrast_lighting != a->contrast_lighting || c->lens_flares != a->lens_flares) {
         apply_legacy_features(c, true);
         LOGI("overlay", "Reborn features: hd_text=%d lang=%s prompts=%d controls=%d hud=%d lighting=%d contrast=%d flares=%d",
@@ -2184,6 +2200,12 @@ static void parse_args(int argc, char **argv) {
             g_disable_path_rear = true;
         } else if (!strcmp(a, "--test-pt-phase")) {
             g_test_pt_phase = true;
+        } else if (!strcmp(a, "--test-shadow-phase")) {
+            g_test_shadow_phase = true;
+        } else if (!strcmp(a, "--path-shadows")) {
+            g_cfg.path_shadows = true;
+        } else if (!strcmp(a, "--no-path-shadows")) {
+            g_cfg.path_shadows = false;
         } else if (!strcmp(a, "--path-tracing")) {
             g_cfg.path_tracing = true;
         } else if (!strcmp(a, "--no-path-tracing")) {
@@ -2304,8 +2326,9 @@ static void parse_args(int argc, char **argv) {
                 opt.presses[opt.npresses].s4_quick_item = !strcmp(bn, "quick_item");
                 opt.presses[opt.npresses].menu_accept = !strcmp(bn, "menu_enter");
                 opt.presses[opt.npresses].menu_back = !strcmp(bn, "menu_esc");
+                opt.presses[opt.npresses].menu_click = !strcmp(bn, "menu_click");
                 bool is_host_act = opt.presses[opt.npresses].menu_accept || opt.presses[opt.npresses].menu_back ||
-                                   opt.presses[opt.npresses].s4_quick_item ||
+                                   opt.presses[opt.npresses].menu_click || opt.presses[opt.npresses].s4_quick_item ||
                                    opt.presses[opt.npresses].sprint || opt.presses[opt.npresses].map ||
                                    opt.presses[opt.npresses].s4_interact || opt.presses[opt.npresses].s4_reload ||
                                    opt.presses[opt.npresses].s4_flashlight || opt.presses[opt.npresses].s4_wpn_wheel ||
@@ -2402,6 +2425,7 @@ int main(int argc, char **argv) {
             disc_resolve("AlienResurrectionBinary", cue, sizeof cue))
             snprintf(g_cfg.disc, sizeof g_cfg.disc, "%s", cue);
     }
+    if (g_test_shadow_phase && !opt.headless) fatal("--test-shadow-phase requires --headless");
     if (g_test_pt_phase && !opt.headless) fatal("--test-pt-phase requires --headless");
     if (opt.window_test) {
         if (opt.headless || opt.pace_test || !opt.save_dir || opt.max_frames <= 0 ||

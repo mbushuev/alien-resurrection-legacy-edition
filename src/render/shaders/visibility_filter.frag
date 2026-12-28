@@ -43,6 +43,7 @@ void main() {
     float edge=0.0;
     vec2 total=vec2(1.0);
     vec2 sum=c.xy;
+    vec2 lo=c.xy, hi=c.xy;
     // A settled, fully lit or dark disk has a hard contact edge.
     // Transitional visibility is a penumbra and retains full support.
     float contact=smoothstep(3.0,8.0,c.z)*abs(2.0*c.x-1.0);
@@ -55,9 +56,13 @@ void main() {
         float valid=(1.0-smoothstep(0.002,0.012,err))*(1.0-smoothstep(2.0,7.0,dot(delta,delta)));
         if(d<=2 && valid<0.7) edge=1.0;
         vec4 tap=decode(v);
-        vec2 w=valid*exp2(-float(d)*vec2(0.70,0.34));
+        vec2 w=valid*exp2(-float(d)*vec2(0.52,0.28));
         w.x*=1.0-0.85*smoothstep(0.48,0.94,abs(c.x-tap.x))*smoothstep(1.0,8.0,c.z);
         w.x*=1.0-0.74*contact*smoothstep(0.06,0.46,abs(c.x-tap.x));
+        if (d<=2 && valid>0.7) {
+            lo=min(lo,tap.xy);
+            hi=max(hi,tap.xy);
+        }
         total+=w;
         sum+=tap.xy*w;
     }
@@ -67,8 +72,8 @@ void main() {
     vec2 result=sum/total;
     // The binary FIFO is exact at rest. In motion a nearest-texel
     // history jumps between different disk patterns. Stabilise only
-    // interior pixels, using the previous spatially integrated result.
-    if (u.path.x>0.0 && u.path.z>0.0 && u.grid.w==0.0 && edge==0.0) {
+    // matching surfaces, using the previous spatially integrated result.
+    if (u.path.x>0.0 && u.path.z>0.0 && u.grid.w==0.0) {
         vec4 v=vec4(eye*c.w,1);
         vec4 world=vec4(dot(u.world[0],v),dot(u.world[1],v),dot(u.world[2],v),1);
         vec3 q=vec3(dot(u.old_view[0],world),dot(u.old_view[1],world),dot(u.old_view[2],world));
@@ -76,11 +81,13 @@ void main() {
         if(q.z>1.0 && all(greaterThanEqual(st,vec2(0))) && all(lessThan(st,vec2(1)))) {
             vec4 last=textureLod(previous,st,0);
             float confidence=1.0-smoothstep(0.002,0.013,abs(last.w-q.z)/q.z);
+            // Clip history to same-plane neighbours. A moving blocker
+            // can clear the entire footprint before the FIFO has filled.
             if(last.z>0.0) confidence=0.0;
             vec2 diff=abs(last.xy-result);
-            vec2 keep=vec2(0.68*u.path.w,0.77)*
-                (1.0-smoothstep(vec2(0.07,0.05),vec2(0.23,0.16),diff));
-            result=mix(result,last.xy,confidence*keep);
+            vec2 keep=vec2(0.80*u.path.w,0.86)*
+                (1.0-smoothstep(vec2(0.10,0.07),vec2(0.30,0.19),diff));
+            result=mix(result,clamp(last.xy,lo,hi),confidence*keep);
         }
     }
     o_col=vec4(result,edge*code,c.w);

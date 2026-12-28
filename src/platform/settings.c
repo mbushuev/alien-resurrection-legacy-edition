@@ -165,6 +165,7 @@ void settings_defaults(Settings *s) {
     s->color_grading = true;
     s->ray_tracing = true;
     s->path_tracing = false;
+    s->path_shadows = true;
     s->lens_flares = true;
     settings_default_bindings(s);
 }
@@ -210,6 +211,7 @@ void settings_preset(Settings *s, int preset) {
     s->color_grading = true;
     s->ray_tracing = true;
     s->path_tracing = false;
+    s->path_shadows = true;
     s->lens_flares = true;
     if (!s->loc_lang[0]) snprintf(s->loc_lang, sizeof s->loc_lang, "en");
     memset(&s->video, 0, sizeof s->video);
@@ -505,6 +507,7 @@ bool settings_load(Settings *s, const char *path) {
             else if (!strcmp(k, "color_grading")) s->color_grading = parse_bool(v);
             else if (!strcmp(k, "ray_tracing")) s->ray_tracing = parse_bool(v);
             else if (!strcmp(k, "path_tracing")) s->path_tracing = parse_bool(v);
+            else if (!strcmp(k, "path_shadows")) s->path_shadows = parse_bool(v);
             else if (!strcmp(k, "lens_flares")) s->lens_flares = parse_bool(v);
             else if (!strcmp(k, "contrast_lighting")) s->contrast_lighting = parse_bool(v);
             else if (!strcmp(k, "modern_lighting")) s->modern_lighting = parse_bool(v);
@@ -597,10 +600,10 @@ bool settings_save(const Settings *s, const char *path) {
     int ps = (s->prompt_style >= 0 && s->prompt_style < 4) ? s->prompt_style : 0;
     fprintf(f, "[legacy]\nhd_text = %s\nloc_lang = %s\nprompt_style = %s\n"
                "audio_mode = %d\nmodern_controls = %s\nmodern_hud = %s\ncrosshair = %d\nmodern_lighting = %s\ncontrast_lighting = %s\nlens_flares = %s\n"
-               "reflections = %s\ncolor_grading = %s\nray_tracing = %s\npath_tracing = %s\n\n",
+               "reflections = %s\ncolor_grading = %s\nray_tracing = %s\npath_tracing = %s\npath_shadows = %s\n\n",
             tf[s->hd_text], s->loc_lang[0] ? s->loc_lang : "en", prompt_names[ps],
             s->audio_mode, tf[s->modern_controls], tf[s->modern_hud], s->crosshair, tf[s->modern_lighting], tf[s->contrast_lighting], tf[s->lens_flares],
-            tf[s->reflections], tf[s->color_grading], tf[s->ray_tracing], tf[s->path_tracing]);
+            tf[s->reflections], tf[s->color_grading], tf[s->ray_tracing], tf[s->path_tracing], tf[s->path_shadows]);
     fprintf(f, "[gameplay]\nquick_save = %s\nlegacy_60 = %s\nlegacy_balance = %s\n\n",
             tf[s->quick_save], tf[s->legacy_60], tf[s->legacy_balance]);
     fprintf(f, "# Noncanonical upstream modifiers can affect stability and balance.\n"

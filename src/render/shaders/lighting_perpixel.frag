@@ -590,7 +590,8 @@ void main() {
         vec2 dz=vec2(dpdx.z,dpdy.z)*(u.scale/(1.5*max(1.0,pos.z)));
         if (traced) {
             soft=traced_soft(screen,pos,Ng,dz,rejectMask);
-            lit_diff*=soft.y;
+            // A modest contact lift in occlusion, with no global exposure change.
+            lit_diff*=soft.y*mix(0.81,1.0,soft.y);
         }
         VisibilityGroup group;
         uint group_index=3u;
@@ -618,8 +619,15 @@ void main() {
             bool area_light = contrast && (u.flags & F_REFLECTIONS) != 0u &&
                               !beam && !weapon && textured && !semi && !marking;
             if (d2 >= (area_light ? 4.0 : 1.0)*L.radius*L.radius || d2 < 1e-6) continue;
-            if (beam && contrast && !weapon && !marking)
-                air += L.color * (0.070 * LAB_SHAFTS * L.intensity * beam_air(v_shadow_coord, cam_dist / L.radius));
+            if (beam && contrast && !weapon && !marking) {
+                // In map mode beam_air tests the light depth along the shaft.
+                // With PT the bound texture is visibility, not light depth.
+                // Limit the far part of the haze at an occluded endpoint,
+                // retaining the illuminated air between the eye and blocker.
+                float transmittance = traced ? mix(0.35,1.0,soft.x) : 1.0;
+                air += L.color * (0.070 * LAB_SHAFTS * L.intensity * transmittance *
+                                 beam_air(v_shadow_coord, cam_dist / L.radius));
+            }
             if (!beam && L.mask != 0u && u.cell_count != 0u) {
                 if (!have_cell) {
                     cell_lights = room_light_set(v_world_pos);
@@ -668,6 +676,9 @@ void main() {
                     vec3 indirect = local_bounce(v_shadow_coord, Ng, -to_light, L.dir);
                     lit_diff += tint * indirect * (L.intensity * atten);
                 }
+                // Deepen only the partially covered part of the footprint.
+                // Keep fully lit texels and ambient light outside it intact.
+                if (contrast) visibility*=mix(0.64,1.0,visibility);
                 atten *= visibility;
                 lit_diff += tint * (L.intensity * atten * ndotl * cavity * cavity) * (vec3(1.0) - F0);
             } else {
@@ -696,7 +707,7 @@ void main() {
                     // The guest already mixed the diffuse light into the
                     // vertices. Remove only a bounded estimate in the
                     // source's colour channels. Never darken the torch.
-                    float removal = contrast ? 0.97 : 0.50;
+                    float removal = contrast ? 1.14 : 0.50;
                     blocked_room += tint * (removal * L.intensity * atten * ndotl * (1.0 - vis));
                     visibility_room = vis;
                     atten *= vis;
@@ -761,7 +772,7 @@ void main() {
         // applying a second gamma curve to the game's diffuse image. A toe
         // limits the lift on almost black textures. A smooth cap on the
         // aggregate response protects seams lit by several overlapping lamps.
-        lit_diff -= min(blocked_room, contrast ? 0.77 * room_base : 0.45 * baked);
+        lit_diff -= min(blocked_room, contrast ? 0.85 * room_base : 0.45 * baked);
         if (contrast) lit_spec *= cavity * cavity;
         // Derive emission before adding the flashlight and highlights.
         // Only a bright, already luminous texel can qualify.

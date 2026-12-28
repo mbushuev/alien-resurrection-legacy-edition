@@ -47,7 +47,7 @@ void main() {
                 // Continue the world through the viewmodel. Never blur a
                 // black cutout or turn the gun itself into a light source.
                 float covered = 0.0, prelit = 1.0;
-                if (u.page.z > 0.0) {
+                if (u.page.z != 0.0) {
                     vec2 q = (u.page.xy + (p-u.rect.xy) * abs(u.page.zw) / u.rect.zw) / vec2(384.0,240.0);
                     if (u.page.w>0.0) covered = textureLod(surface, q, 0.0).r;
                     vec4 world = textureLod(world_color, q, 0.0);
@@ -57,12 +57,15 @@ void main() {
                         c = mix(c, world.rgb, covered * min(1.0,2.0*world.a));
                     }
                 }
+                // Keep the title's upper and lower strips out of the
+                // optical pyramid, including the luminous logo.
+                if (u.page.z<0.0) c*=smoothstep(0.27,0.30,min(v_uv.y,1.0-v_uv.y));
                 float peak = max(c.r, max(c.g,c.b));
                 // The blue coating catches hot luminous cores, not all
                 // saturated paint. Preserve this signal through the pyramid.
                 float energy = dot(c, vec3(0.32, 0.56, 0.12));
                 float neutral = 1.0 - smoothstep(0.13, 0.32, max(c.r, c.g) - c.b);
-                float core = smoothstep(0.68, 0.90, energy) * smoothstep(0.74, 0.94, peak) * neutral * prelit * (1.0 - covered);
+                float core = smoothstep(0.67, 0.88, energy) * smoothstep(0.73, 0.92, peak) * neutral * prelit * (1.0 - covered);
                 sum += vec4(c * smoothstep(0.20, 0.77, peak), core);
             }
         sum /= 9.0;

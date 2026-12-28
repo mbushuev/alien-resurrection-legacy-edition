@@ -21,6 +21,8 @@ def launch(args, options):
         cmd.extend(["--modern-controls", "--loc", "ru", "--modern-lighting"])
     if getattr(args, "path_tracing", False):
         cmd.append("--path-tracing")
+        if getattr(args, "shadow_maps", False):
+            cmd.append("--no-path-shadows")
     if getattr(args, "torch", False):
         cmd.append("--force-flashlight")
     if getattr(args, "full_depth", False):
@@ -196,6 +198,7 @@ def main():
     parser.add_argument("route", choices=("arrow", "sweep", "blood", "pan", "1.1", "7.8", "7.9", "8.4"))
     parser.add_argument("--state", type=Path, help="19799 for ladder, 41536 for blood or 2170 from a matching section")
     parser.add_argument("--path-tracing", action="store_true")
+    parser.add_argument("--shadow-maps", action="store_true", help="Use Shadow Maps for direct lighting with --path-tracing")
     parser.add_argument("--full-depth", action="store_true", help="Enable full PGXP depth alongside world depth")
     parser.add_argument("--modern", action="store_true", help="Enable modern controls, HUD, Russian text and lighting")
     parser.add_argument("--torch", action="store_true", help="Force full light with shadows for repeatable rendering load")

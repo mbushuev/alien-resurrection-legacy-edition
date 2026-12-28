@@ -39,7 +39,13 @@ void main() {
     // cycle of lens samples. A light stored as one bit uses the
     // closest point of the tube, never a new random position.
     float phase=u.path.x>0.0 ? mod(u.path.y,8.0) : 0.0;
-    vec2 xi=fract(ray_samples(ivec2(gl_FragCoord.xy),0.0)+phase*vec2(0.375,0.125));
+    // The radial strata already vary within a 2x2 quad, but the
+    // bit-reversed angles used to land in one quadrant. Give adjacent
+    // receivers opposing directions even on the first frame after a cut.
+    ivec2 px=ivec2(gl_FragCoord.xy);
+    vec2 seed=ray_samples(px,0.0);
+    seed.y+=float((px.x&1)*2+(px.y&1))*0.25;
+    vec2 xi=fract(seed+phase*vec2(0.375,0.125));
     vec2 uv=disk(xi);
     float ao=1.0, torch=1.0;
     if (u.reuse.y>0.0) {

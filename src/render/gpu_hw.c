@@ -1260,8 +1260,10 @@ static SDL_GPUTexture *light_target(uint32_t w, uint32_t h, SDL_GPUTextureFormat
 static bool direct_rays(int page) {
     TraceView *view=&H.receivers[page].view;
     bool section=g_path_tracing && H.section;
-    if (!g_ray_tracing || !g_contrast_lighting || g_disable_room_relight ||
-        (!section && view->options[0]<=0) || !H.receivers[page].valid) return false;
+    // Local RT and a section that is still loading both use shadow maps.
+    // The paths for indirect lighting and reflections remain independent.
+    if (!g_path_shadows || !section || !g_contrast_lighting || g_disable_room_relight ||
+        !H.receivers[page].valid) return false;
     const SDL_GPUTextureFormat fmt=SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT;
     if (!H.direct_pipe) {
         H.direct_pipe=make_display_pipeline(fmt,&k_direct_rt_frag);
@@ -1288,7 +1290,7 @@ static bool direct_rays(int page) {
     memcpy(p.old_view,H.direct_view,sizeof p.old_view);
     memcpy(p.old_cam,H.direct_cam,sizeof p.old_cam);
     p.path[0]=section ? (float)H.section_stats.nodes : 0;
-    p.path[1]=(float)((H.direct_count+(g_test_pt_phase ? 4u : 0u))%64);
+    p.path[1]=(float)((H.direct_count+((g_test_pt_phase || g_test_shadow_phase) ? 4u : 0u))%64);
     p.path[2]=reuse;
     p.path[3]=flags==H.direct_flags;
     p.cur.grid[3]=reuse && !memcmp(H.direct_view,H.receivers[page].path_view,sizeof H.direct_view) &&
@@ -1325,9 +1327,25 @@ static bool direct_rays(int page) {
     return true;
 }
 
+// The menu fly-throughs are real MAPs but have no player HUD. Never
+// change input or HUD eligibility to get the camera into the renderer.
+static bool title_background(void) {
+    if (!g_path_tracing || g_region!=REGION_USA) return false;
+    unsigned level=mem_r8(0x800A4612u);
+    // The guest writes the destination ID before retiring the demo MAP.
+    return level>=30 && level<=33 && mem_r16(0x800A4610u)==2 &&
+           mem_r32(0x800A4630u)==UINT32_MAX && !movie_inset();
+}
+
+static bool lighting_scene(void) {
+    if (g_region==REGION_USA && mem_r16(0x800A4610u)!=2) return false;
+    return stage4_is_gameplay_live() || title_background() ||
+           (g_path_tracing && g_legacy_demo && mem_r32(0x800A48C4u) && !movie_inset());
+}
+
 static void receiver_pass(uint32_t at, bool clear, bool coverage) {
     if ((!g_contrast_lighting && !g_lens_flares) || !g_camera.view_valid ||
-        !stage4_is_gameplay_live() || !H.receiver_pipe || !g_camera.h) return;
+        !lighting_scene() || !H.receiver_pipe || !g_camera.h) return;
 
     for (int page = 0; page < 2; ++page) {
         if (coverage && (!H.receivers[page].valid || H.receivers[page].frame != g_gpu_flip_counter))
@@ -1405,6 +1423,13 @@ static void receiver_pass(uint32_t at, bool clear, bool coverage) {
     }
 }
 
+// A section path already samples the flashlight at its first hit.
+// Do not add a second, raster-only bounce when switching direct shadows.
+static bool raster_bounce(void) {
+    return H.flux_pipe && !g_disable_light_bounce &&
+           !(g_path_tracing && H.section && H.direct_page>=0);
+}
+
 static void shadow_pass(const Stage6FrameState *s6, uint32_t at, bool room, bool clear) {
     SDL_GPUDepthStencilTargetInfo sdt = {
         .texture = room ? H.room_depth : H.shadow_depth, .clear_depth = 0.0f,
@@ -1412,7 +1437,7 @@ static void shadow_pass(const Stage6FrameState *s6, uint32_t at, bool room, bool
         .store_op = SDL_GPU_STOREOP_STORE,
         .stencil_load_op = SDL_GPU_LOADOP_DONT_CARE,
         .stencil_store_op = SDL_GPU_STOREOP_DONT_CARE};
-    bool bounce = !room && H.flux_pipe && !g_disable_light_bounce;
+    bool bounce = !room && raster_bounce();
     SDL_GPUColorTargetInfo ct = {
         .texture = H.surface_map,
         .load_op = clear ? SDL_GPU_LOADOP_CLEAR : SDL_GPU_LOADOP_LOAD,
@@ -1789,14 +1814,21 @@ static void flush_draws(void) {
         H.direct_page=-1;
         receiver_pass(at, clear, false);
         ray_direct=H.direct_page>=0 && direct_rays(H.direct_page);
-        if (H.direct_page>=0) H.receivers[H.direct_page].traced=ray_direct;
+        if (H.direct_page>=0) {
+            H.receivers[H.direct_page].traced=ray_direct;
+            if (!ray_direct) H.direct_count=0;
+            if (g_trace_lighting)
+                LOGI("shadow","%u %u %d %d %d",(unsigned)g_gpu_flip_counter,
+                     (unsigned)mem_r8(0x800a4612u),g_path_tracing && H.section,
+                     ray_direct, s6->has_shadow_caster);
+        }
         if (!ray_direct && s6->has_shadow_caster) shadow_pass(s6, at, false, clear);
         if (!ray_direct && s6->room_count) shadow_pass(s6, at, true, clear);
     }
     // A viewmodel can arrive in a separate flush. Never let it replace
     // world geometry used for contact or screen-space ray tests.
     if (has_weapon && H.coverage_pipe) receiver_pass(at, false, true);
-    if (ray_direct && g_path_tracing && H.section && H.ndraws>40) front_opaque();
+    if (has_world_3d && H.direct_page>=0 && g_path_tracing && H.section && H.ndraws>40) front_opaque();
 
     SDL_GPUColorTargetInfo ct = vram_target();
     SDL_GPUDepthStencilTargetInfo dt = {
@@ -1961,7 +1993,7 @@ static void flush_draws(void) {
                     if (ray_direct) sfu.flags |= 256u;
                     else if (s6->has_shadow_caster) {
                         sfu.flags |= STAGE6_F_ENABLE_SHADOWS;
-                        if (H.flux_pipe && !g_disable_light_bounce) sfu.flags |= STAGE6_F_ENABLE_BOUNCE;
+                        if (raster_bounce()) sfu.flags |= STAGE6_F_ENABLE_BOUNCE;
                     }
                 }
                 sfu.pass = d->pass;
@@ -3338,11 +3370,14 @@ static SDL_GPUTexture *light_target(uint32_t w, uint32_t h, SDL_GPUTextureFormat
 static bool prepare_glow(const DisplayInfo *d, SDL_GPUTexture **coverage,
                          SDL_GPUTexture **reflection) {
     if (!g_modern_lighting || (!g_contrast_lighting && !g_lens_flares) || !d->enabled || d->rgb24 || movie_inset() ||
-        hd_screen_is_active() || !stage4_is_gameplay_live())
+        hd_screen_is_active() || !lighting_scene())
         return false;
     int page = d->x / 384;
     bool surface = page >= 0 && page < 2 && d->x % 384 + d->w <= 384 && d->y + d->h <= 240 &&
         H.receivers[page].valid && g_gpu_flip_counter - H.receivers[page].frame <= 2;
+    if (title_background() && (!surface || !H.section ||
+        H.section_id!=mem_r16(0x800a4612u) ||
+        H.receivers[page].section_generation!=H.section_generation)) return false;
     *coverage = surface && H.receivers[page].masked ? H.receivers[page].coverage : NULL;
     SDL_GPUTextureFormat light_format = H.receiver_pipe ? SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT
                                                        : SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
@@ -3362,7 +3397,7 @@ static bool prepare_glow(const DisplayInfo *d, SDL_GPUTexture **coverage,
         SDL_BindGPUFragmentSamplers(rp, 0, ts, 3);
         float s = i ? 0.0f : (float)H.S;
         float rect[8] = {d->x*s, d->y*s, d->w*s, d->h*s,
-                         (float)(d->x % 384), (float)d->y, surface ? (float)d->w : 0, *coverage ? (float)d->h : -(float)d->h};
+                         (float)(d->x % 384), (float)d->y, surface ? (title_background() ? -(float)d->w : (float)d->w) : 0, *coverage ? (float)d->h : -(float)d->h};
         SDL_PushGPUFragmentUniformData(H.cmd, 0, rect, sizeof rect);
         SDL_DrawGPUPrimitives(rp, 3, 1, 0, 0);
         SDL_EndGPURenderPass(rp);
@@ -3530,7 +3565,7 @@ static void display_pass(SDL_GPUTexture *target, SDL_GPUGraphicsPipeline *pipe,
             {(float)d.x, (float)d.y, (float)d.w, (float)d.h},
             (float)H.S, d.rgb24 ? 1u : 0u, (unsigned)mode, (unsigned)H.cfg.video.downsample,
             {dw, dh, gain}, (glow ? 1u : 0u) | (coverage ? 2u : 0u) | (reflection ? 4u : 0u) |
-                            (gain && g_color_grading ? 8u : 0u)};
+                            (gain && g_color_grading ? 8u : 0u) | (glow && title_background() ? 16u : 0u)};
         SDL_PushGPUFragmentUniformData(H.cmd, 0, &u, sizeof u);
         SDL_DrawGPUPrimitives(rp, 3, 1, 0, 0);
         if (movie_inset() && g_ws_enabled && !movie_external()) {
@@ -3616,11 +3651,13 @@ void render_present(void) {
         // of the back buffer. Queue them before a possibly blocking
         // swapchain acquire. The display submission and its fence stay
         // on this same queue, preserving order and the in-flight limit.
-        if (g_ray_tracing && H.direct_count && H.direct_frame<=g_gpu_flip_counter &&
-            g_gpu_flip_counter-H.direct_frame<=1) {
+        // A section using Shadow Maps still schedules the full GI resolve.
+        // Its receiver, rather than the direct ray history, marks readiness.
+        if (g_ray_tracing && H.direct_page>=0 && H.receivers[H.direct_page].valid &&
+            g_gpu_flip_counter-H.receivers[H.direct_page].frame<=1) {
             DisplayInfo d;
             gpu_display_info(&d);
-            if (d.enabled && !d.rgb24 && stage4_is_gameplay_live() && !movie_inset()) {
+            if (d.enabled && !d.rgb24 && lighting_scene() && !movie_inset()) {
                 init_hd_overlay();
                 hd_screen_update(g_vram,d.x,d.y,d.w,d.h,d.rgb24,g_ws_enabled && g_ws_aspect>1.45f);
                 if (g_pgxp && g_pgxp_cpu && !g_ws_enabled && !H.cfg.software)

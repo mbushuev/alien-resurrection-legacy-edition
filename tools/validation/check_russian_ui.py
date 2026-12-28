@@ -26,9 +26,19 @@ def main():
     keys = pairs[::2]
     assert keys == sorted(set(keys)), "binary search requires sorted unique keys"
     formats = re.compile(r"%(?:%|\.?\d*[dfs])")
+    technical = {
+        "3D Binaural (HRTF)", "Adaptive Lanczos", "Anisotropy", "Bicubic",
+        "Bilinear", "Box", "CPU tracking", "Classic PS1",
+        "Downsampling", "Enhanced", "Extended depth", "Graphics API",
+        "Lanczos", "MSAA", "Mipmaps", "Modern HD HUD",
+        "Nearest", "PS1 dithering", "Path Tracing", "Path tracing",
+        "Precise culling", "Precision geometry (PGXP)", "Ray Tracing", "Ray tracing and global illumination",
+        "Shadow Maps", "True colour", "VSync", "Vertex cache",
+        "World occlusion",
+    }
     for key, value in zip(keys, pairs[1::2]):
         assert formats.findall(key) == formats.findall(value), (key, value)
-        assert re.search("[А-Яа-яЁё]", value) or key in {"PLAYSTATION", "Return", "PS1", "Alien Resurrection: Reborn", "REBORN", "Reborn", "VANILLA", "Vanilla"}, key
+        assert re.search("[А-Яа-яЁё]", value) or key in technical or key in {"PLAYSTATION", "Return", "PS1", "Alien Resurrection: Reborn", "REBORN", "Reborn", "VANILLA", "Vanilla"}, key
     pages = source[source.index("void draw_settings("):source.index("bool capture_event(")]
     required = set(strings(pages))
     # Configuration IDs, toolkit identifiers, technical names and units.

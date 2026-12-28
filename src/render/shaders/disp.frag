@@ -114,6 +114,7 @@ vec3 grade_scene(vec3 c, vec2 uv) {
 void main() {
     resolve_scene();
     if ((u.fx & 1u) != 0u) {
+        vec3 original = o_col.rgb;
         vec4 lens = texture(optics, v_uv);
         vec3 halo = 0.39 * texture(glow_near, v_uv).rgb + 0.81 * texture(glow_wide, v_uv).rgb;
         // Keep the original hue of high-chroma safety paint and beacons.
@@ -147,8 +148,14 @@ void main() {
         float room = max(0.0, 1.0 - max(o_col.r, max(o_col.g, o_col.b)));
         float energy = max(reflection.r, max(reflection.g, reflection.b));
         o_col.rgb += visible * reflection * (0.96 * room / (room + max(0.23,energy)));
-        if ((u.fx & 8u) != 0u) o_col.rgb = grade_scene(o_col.rgb, v_uv);
+        if ((u.fx & 8u) != 0u) {
+            // The title camera already fades the background under the menu.
+            float strength = (u.fx & 16u) != 0u ? 0.35 : 1.0;
+            o_col.rgb = mix(o_col.rgb,grade_scene(o_col.rgb, v_uv),strength);
+        }
         // Lens flare is additive in display space, after colour grading.
         o_col.rgb += visible * (1.0 - clamp(o_col.rgb,0.0,1.0)) * streak * mask;
+        if ((u.fx & 16u) != 0u)
+            o_col.rgb=mix(original,o_col.rgb,smoothstep(0.27,0.30,min(v_uv.y,1.0-v_uv.y)));
     }
 }

@@ -474,12 +474,13 @@ int nav_add(int row, int col, bool disabled) {
 bool nav_is(int idx) { return L.nav_kb && idx == L.nav_sel; }
 
 /* after the item's InvisibleButton: hover tracking and scrolling */
-void nav_item_post(int idx) {
+void nav_item_post(int idx, unsigned depth = 0) {
     const ImGuiIO &io = ImGui::GetIO();
     if (ImGui::IsItemHovered() && (io.MouseDelta.x != 0 || io.MouseDelta.y != 0))
         L.nav_sel = idx;
     if (nav_is(idx) && L.nav_scroll) {
-        ImGui::SetScrollHereY(0.5f);
+        // Leave the active branch and its parent in view on a keyboard move.
+        ImGui::SetScrollHereY(0.50f + 0.06f * depth);
         L.nav_scroll = false;
     }
 }
@@ -845,6 +846,18 @@ struct Row {
     ImRect r;
 };
 
+// Keep a fixed value column, even several levels deep. A disabled
+// branch stays visible but is skipped by keyboard/controller navigation.
+static unsigned row_depth;
+void begin_children(bool enabled) {
+    ++row_depth;
+    ImGui::BeginDisabled(!enabled);
+}
+void end_children() {
+    ImGui::EndDisabled();
+    --row_depth;
+}
+
 Row row(const char *label, const char *desc, float h = 0) {
     Row o;
     if (h <= 0)
@@ -856,7 +869,7 @@ Row row(const char *label, const char *desc, float h = 0) {
     int idx = nav_add(L.nav_row++, 0, disabled);
     ImGui::PushID(label);
     o.pressed = ImGui::InvisibleButton("row", ImVec2(width, h));
-    nav_item_post(idx);
+    nav_item_post(idx, row_depth);
     o.hot = (ImGui::IsItemHovered() && !L.nav_kb) || nav_is(idx);
     if (nav_is(idx)) {
         o.pressed |= L.in_accept;
@@ -875,9 +888,23 @@ Row row(const char *label, const char *desc, float h = 0) {
         dl->AddRectFilled(o.r.Min, ImVec2(o.r.Min.x + 3 * L.U, o.r.Max.y), C_ACCENT);
         L.desc = desc;
     }
+    const char *caption = tr(label);
     float fs = 21 * L.U;
-    dl->AddText(L.f_label, fs, ImVec2(o.r.Min.x + 16 * L.U, o.r.Min.y + (h - fs) * 0.5f),
-                disabled ? C_FAINT : o.hot ? C_HOT : C_TEXT, tr(label));
+    float x = o.r.Min.x + (16 + 24 * row_depth) * L.U;
+    float room = o.r.Min.x + width * 0.60f - x - 10 * L.U;
+    float tw = text_size(L.f_label, fs, caption).x;
+    if (tw > room && room > 0) fs *= room / tw;
+    if (row_depth) {
+        float mid = o.r.GetCenter().y;
+        ImU32 line = disabled ? IM_COL32(105,135,118,90) : IM_COL32(121,208,156,135);
+        for (unsigned i = 1; i <= row_depth; ++i) {
+            float rail = o.r.Min.x + (24 * i) * L.U;
+            dl->AddLine({rail,o.r.Min.y-4*L.U}, {rail,o.r.Max.y}, line);
+        }
+        dl->AddLine({x-16*L.U,mid}, {x-6*L.U,mid}, o.hot ? C_ACCENT : line);
+    }
+    dl->AddText(L.f_label, fs, ImVec2(x, o.r.Min.y + (h - fs) * 0.5f),
+                disabled ? C_FAINT : o.hot ? C_HOT : C_TEXT, caption);
     if (L.tag) {
         L.tag = tr(L.tag);
         float ts = 14 * L.U;
@@ -1128,40 +1155,57 @@ void draw_settings(ImDrawList *dl) {
                "Compact USM Auriga HD HUD with live ECG vitals, stamina bar, flashlight gauge, "
                "infection and oxygen gauges, Motion Tracker and quick item. Off restores the original PS1 HUD."))
         mark(&c->modern_hud);
-    ImGui::BeginDisabled(!c->modern_hud);
+    begin_children(c->modern_hud);
     static const char *const sights[] = {"PS1", "Aperture", "Dot", "Broken ring", "Fine cross", "Hidden"};
     if (choice("Crosshair", &c->crosshair, sights, 6,
                "Follows the game's aim point. Choose the original crosshair, an HD design, or hide it."))
         mark(&c->crosshair);
-    ImGui::EndDisabled();
+    end_children();
+    section("LIGHTING AND SHADOWS");
+    ImGui::BeginDisabled(!c->pgxp);
+    if (!c->pgxp) {
+        L.tag = "Requires PGXP";
+        L.tag_warn = true;
+    }
     if (toggle("Modern lighting & shadows", &c->modern_lighting,
-               "Requires PGXP. Per-pixel room lighting, GGX surface reflections, and 2048x2048 dynamic flashlight "
-               "shadow map. Off restores original PS1 Gouraud vertex lighting."))
+               "Per-pixel lighting and dynamic shadows require PGXP. Switch off to use the original vertex lighting."))
         mark(&c->modern_lighting);
-    ImGui::BeginDisabled(!c->modern_lighting);
-    if (toggle("High-contrast lighting", &c->contrast_lighting,
-               "Deeper shadows, a focused beam, soft glow around lights and textured highlights. "
-               "Material detail uses the decoded texture cache. Turn off to restore the softer lighting."))
-        mark(&c->contrast_lighting);
-    ImGui::BeginDisabled(!c->contrast_lighting);
-    if (toggle("Reflections", &c->reflections,
-               "Reflect light sources and surrounding surfaces on suitable materials. Diffuse lighting stays on."))
-        mark(&c->reflections);
-    if (toggle("Color grading and contrast", &c->color_grading,
-               "Apply the OLED tone curve, shadow tint, grain and vignette without changing room lighting."))
-        mark(&c->color_grading);
-    if (toggle("Path tracing", &c->path_tracing,
-               "Trace multiple light bounces across all rooms in the loaded section, including unseen surfaces. Replaces local ray tracing. Higher GPU load."))
-        mark(&c->path_tracing);
-    ImGui::BeginDisabled(c->path_tracing);
-    if (toggle("Ray tracing and global illumination", &c->ray_tracing,
-               "Trace the room geometry for indirect light and, when enabled, environment reflections. Disable to reduce GPU load."))
-        mark(&c->ray_tracing);
-    ImGui::EndDisabled();
-    ImGui::EndDisabled();
+    begin_children(c->modern_lighting);
     if (toggle("Blue lens flares", &c->lens_flares,
                "Horizontal blue streaks from bright lights. Independent of high-contrast lighting."))
         mark(&c->lens_flares);
+    if (toggle("High-contrast lighting", &c->contrast_lighting,
+               "Enables indirect lighting options, reflections and color grading. Blue lens flares can be switched independently."))
+        mark(&c->contrast_lighting);
+    begin_children(c->contrast_lighting);
+    if (toggle("Color grading and contrast", &c->color_grading,
+               "Apply the OLED tone curve, shadow tint, grain and vignette without changing room lighting."))
+        mark(&c->color_grading);
+    if (toggle("Reflections", &c->reflections,
+               "Reflect light sources and surrounding surfaces on suitable materials. Diffuse lighting stays on."))
+        mark(&c->reflections);
+    static const char *const methods[] = {"Off", "Ray Tracing", "Path Tracing"};
+    int method = c->path_tracing ? 2 : c->ray_tracing ? 1 : 0;
+    if (choice("Indirect lighting", &method, methods, 3,
+               "Ray Tracing covers nearby geometry. Path Tracing includes the whole loaded section and unlocks traced shadows. Off keeps direct lights and Shadow Maps.")) {
+        c->path_tracing = method == 2;
+        c->ray_tracing = method != 0;
+        mark(&c->path_tracing);
+        mark(&c->ray_tracing);
+    }
+    // Show the effective fallback without overwriting the user's PT preference.
+    bool selectable = method == 2 && c->pgxp && c->modern_lighting && c->contrast_lighting && !hw_only;
+    begin_children(selectable);
+    static const char *const shadows[] = {"Shadow Maps", "Path Tracing"};
+    int shadow = selectable && c->path_shadows;
+    if (choice("Shadow method", &shadow, shadows, 2,
+               "Shadow Maps use depth textures. Path Tracing tests rays to the lights. Switching shadows leaves indirect light and reflections unchanged.")) {
+        c->path_shadows = shadow != 0;
+        mark(&c->path_shadows);
+    }
+    end_children();
+    end_children();
+    end_children();
     ImGui::EndDisabled();
     ImGui::EndDisabled();
     section("AUDIO");
@@ -1189,14 +1233,14 @@ void draw_settings(ImDrawList *dl) {
     for (int i = 0; i < 4; i++)
         if (c->aspect_w == aw[i] && c->aspect_h == ah[i])
             ai = i;
-    ImGui::BeginDisabled(!c->widescreen);
+    begin_children(c->widescreen);
     hw_only_tag();
     if (choice("Aspect ratio", &ai, aspects, 4, "Match your display's shape.")) {
         c->aspect_w = aw[ai], c->aspect_h = ah[ai];
         mark(&c->aspect_w);
         mark(&c->aspect_h);
     }
-    ImGui::EndDisabled();
+    end_children();
     ImGui::EndDisabled();
     {
         /* from the game's own field of view at this aspect ratio up to 100 degrees
@@ -1244,24 +1288,26 @@ void draw_settings(ImDrawList *dl) {
                "Removes the PlayStation's wobbling polygons and warping textures by keeping "
                "vertices at full precision and correcting texture perspective."))
         mark(&c->pgxp);
-    ImGui::BeginDisabled(!c->pgxp);
-    if (toggle("CPU tracking", &c->pgxp_cpu, "Keep precision through integer and halfword operations."))
-        mark(&c->pgxp_cpu);
+    begin_children(c->pgxp);
     if (toggle("Precise culling", &c->pgxp_cull, "Test projected triangle winding before rounding."))
         mark(&c->pgxp_cull);
-    ImGui::BeginDisabled(!c->pgxp_cpu);
+    if (toggle("CPU tracking", &c->pgxp_cpu, "Keep precision through integer and halfword operations."))
+        mark(&c->pgxp_cpu);
+    begin_children(c->pgxp_cpu);
     if (toggle("Vertex cache", &c->pgxp_cache, "Reuse only unambiguous screen projections from this frame."))
         mark(&c->pgxp_cache);
+    ImGui::BeginDisabled(c->pgxp_depth);
     if (toggle("World occlusion", &c->pgxp_world,
                "Depth test verified world surfaces, including transparent ones. Requires CPU tracking."))
         mark(&c->pgxp_world);
+    ImGui::EndDisabled();
     if (slider("Tolerance", &c->pgxp_tolerance, 0, 16, 0.5f, "%.1f px",
                "Reject divergent coordinates. Zero disables the check."))
         mark(&c->pgxp_tolerance);
-    ImGui::EndDisabled();
+    end_children();
     if (toggle("Extended depth", &c->pgxp_depth, "Include estimated geometry and tracked sprites. Overrides World occlusion. Experimental."))
         mark(&c->pgxp_depth);
-    ImGui::EndDisabled();
+    end_children();
 
     VideoOptions *v = &c->video;
     auto samples = [](const char *name, int *field, bool aniso, const char *help) {
@@ -1276,14 +1322,25 @@ void draw_settings(ImDrawList *dl) {
         }
     };
     section("3D TEXTURES");
-    if (toggle("Cache nearest textures", &v->texture_cache, "Filters and mipmaps also enable the decoded cache."))
+    bool forced_cache = v->texture_filter || v->mipmaps || v->anisotropy;
+    bool cache = forced_cache || v->texture_cache;
+    ImGui::BeginDisabled(forced_cache);
+    if (toggle("Cache nearest textures", &cache, "Filters and mipmaps also enable the decoded cache.")) {
+        v->texture_cache = cache;
         mark(&v->texture_cache);
+    }
+    ImGui::EndDisabled();
     static const char *const filters[] = {"Nearest","Bilinear","MMPX 2x","MMPX 4x","JINC2"};
     if (choice("Texture filter", &v->texture_filter, filters, 5,
                "Only 3D surfaces. MMPX magnifies once per cached region. JINC2 is experimental."))
         mark(&v->texture_filter);
-    if (toggle("Mipmaps", &v->mipmaps, "Use lower resolution copies of distant textures."))
+    bool mipmaps = v->anisotropy || v->mipmaps;
+    ImGui::BeginDisabled(v->anisotropy != 0);
+    if (toggle("Mipmaps", &mipmaps, "Use lower resolution copies of distant textures.")) {
+        v->mipmaps = mipmaps;
         mark(&v->mipmaps);
+    }
+    ImGui::EndDisabled();
     samples("Anisotropy", &v->anisotropy, true, "Filter surfaces at steep angles. Includes mipmaps.");
     section("COLOUR AND ANTIALIASING");
     samples("MSAA", &v->msaa, false, "Smooth polygon edges. High settings require more GPU memory.");
@@ -1373,7 +1430,7 @@ void draw_settings(ImDrawList *dl) {
     ImGui::TextColored(ImVec4(1.0f,0.73f,0.35f,1.0f),
                        "%s", tr("Noncanonical options can affect balance and stability."));
     ImGui::PopFont();
-    ImGui::BeginDisabled(!c->extras);
+    begin_children(c->extras);
     if (toggle("Limit flashing lights", &c->limit_flashes,
                "Reduce flashes from level lights. Movies and demo playback are unchanged."))
         mark(&c->limit_flashes);
@@ -1387,14 +1444,14 @@ void draw_settings(ImDrawList *dl) {
                "Hold Shift to move faster. Assign a controller button in Controls. "
                "Experimental upstream modifier."))
         mark(&c->sprint);
-    ImGui::BeginDisabled(!c->sprint);
+    begin_children(c->sprint);
     float sp = (float)c->sprint_pct;
     if (slider("Sprint speed", &sp, 110, 250, 5, "%.0f%%",
                "Player movement speed while sprinting, relative to running.")) {
         c->sprint_pct = (int)sp;
         mark(&c->sprint_pct);
     }
-    ImGui::EndDisabled();
+    end_children();
     if (toggle("Infinite flashlight", &c->infinite_flashlight,
                "The flashlight's battery never runs down. In the original it lasts about 20 "
                "seconds and recharges while switched off. Added by this port."))
@@ -1415,7 +1472,9 @@ void draw_settings(ImDrawList *dl) {
     }
     ImGui::EndDisabled();
 
+    end_children();
     section("ENEMY DAMAGE");
+    begin_children(c->extras);
     float ed = (float)c->enemy_damage_pct;
     if (slider("All enemies", &ed, 0, ENEMY_DAMAGE_MAX, 10, "%.0f%%",
                "Damage you take from enemy attacks, relative to the original game; the "
@@ -1434,7 +1493,7 @@ void draw_settings(ImDrawList *dl) {
             mark(&c->enemy_damage_group_pct[g]);
         }
     }
-    ImGui::EndDisabled();
+    end_children();
     ImGui::Dummy(ImVec2(0, 8 * L.U));
     ImGui::EndChild();
 
@@ -1532,11 +1591,11 @@ void draw_controls(ImDrawList *dl) {
                "game's stick input. Click the game window to capture the mouse; F1 releases "
                "it."))
         mark(&c->mouse_look);
-    ImGui::BeginDisabled(!c->mouse_look);
+    begin_children(c->mouse_look);
     if (slider("Mouse sensitivity", &c->mouse_sens, 1, 20, 0.5f, "%.1f", "How far the view turns per "
                "mouse movement."))
         mark(&c->mouse_sens);
-    ImGui::EndDisabled();
+    end_children();
 
     section("STICKS");
     if (toggle("Responsive sticks", &c->stick_direct,
@@ -1544,7 +1603,7 @@ void draw_controls(ImDrawList *dl) {
                "small dead zone instead of 38% of the stick's travel. Off: the game's original "
                "stick handling."))
         mark(&c->stick_direct);
-    ImGui::BeginDisabled(!c->stick_direct);
+    begin_children(c->stick_direct);
     float sdz = (float)c->stick_dead_zone;
     if (slider("Stick dead zone", &sdz, 0, 40, 2, "%.0f%%",
                "How far a stick must move before anything happens. Raise it if the view or "
@@ -1569,7 +1628,7 @@ void draw_controls(ImDrawList *dl) {
         c->stick_curve = sci;
         mark(&c->stick_curve);
     }
-    ImGui::EndDisabled();
+    end_children();
 
     section("BUTTONS");
     float W = ImGui::GetContentRegionAvail().x;
