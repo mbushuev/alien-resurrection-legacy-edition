@@ -19,21 +19,23 @@ def main():
     parser.add_argument("files", nargs="+", type=Path)
     parser.add_argument("--ffmpeg", default="ffmpeg")
     parser.add_argument("--report", type=Path, required=True)
+    parser.add_argument("--native-only", action="store_true",
+                        help="All inputs including the baseline have native cadence.")
     args = parser.parse_args()
     cv2.setNumThreads(1)
     rate = FIELD_HZ/2
     count, lead = 3336, 8
     native = [round(Fraction(lead+i)*60/rate) for i in range(count)]
-    rows = []
+    rows, edge_rows, levels, modulation = [], [], [], []
     kernel = np.ones((9, 9), np.uint8)
     with ExitStack() as stack:
-        # First input is the previous 60 Hz render, used only for measurements.
+        # The original trial used a previous 60 Hz render as the first input.
         streams = [stack.enter_context(decode(args.ffmpeg, p)) for p in args.files]
         positions = [0]*len(streams)
         for i in range(count):
             planes = []
             for j, stream in enumerate(streams):
-                stop = native[i] if j == 0 else i+lead
+                stop = native[i] if j == 0 and not args.native_only else i+lead
                 while positions[j] <= stop:
                     buf = frame(stream, 320, 640)
                     positions[j] += 1
@@ -58,25 +60,33 @@ def main():
                     rows.append([i, pixels, *data])
                 static_edges = edge & last_edge & still
                 if cv2.countNonZero(static_edges) >= 512:
-                    values = []
+                    values, contrast, relative = [], [], []
                     for old, new in zip(last, details):
                         a, b = [cv2.mean(cv2.absdiff(t[0], 0), mask=static_edges)[0] for t in (old, new)]
                         values.append(abs(a-b))
+                        contrast.append(b)
+                        relative.append(abs(a-b)/max(1., (a+b)*.5))
+                    modulation.append(relative)
+                    levels.append(contrast)
                     edge_rows.append([i, *values])
-            else:
-                edge_rows = []
             last, last_valid, last_edge, prev = details, valid, edge, low
         for j, stream in enumerate(streams):
-            for _ in range(positions[j], 6780 if j == 0 else 3381):
+            for _ in range(positions[j], 6780 if j == 0 and not args.native_only else 3381):
                 frame(stream, 320, 640)
     r = np.array(rows)
     e = np.array(edge_rows)
+    levels = np.array(levels)
+    modulation = np.array(modulation)
+    strong = levels[:, 0] > 1.0
     result = dict(quiet_pairs=len(r), edge_pairs=len(e), clips={})
     for j, path in enumerate(args.files):
         pair = r[:, 2+2*j:4+2*j]
         result["clips"][path.name] = dict(
             quiet_Y_C=np.average(pair, weights=r[:, 1], axis=0).round(5).tolist(),
             p95_Y_C=np.percentile(pair, 95, axis=0).round(5).tolist(),
+            median_edge_contrast=round(float(np.median(levels[:, j])), 5),
+            median_ratio_to_first=round(float(np.median(levels[strong, j]/levels[strong, 0])), 5),
+            p95_relative_edge_change=round(float(np.percentile(modulation[:, j], 95)), 5),
             p95_edge_change=round(float(np.percentile(e[:, j+1], 95)), 5),
             worst_edge_source_frame=int(e[np.argmax(e[:, j+1]), 0]))
     print(json.dumps(result, indent=2))
