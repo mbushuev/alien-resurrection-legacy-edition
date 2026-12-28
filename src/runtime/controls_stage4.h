@@ -98,7 +98,7 @@ void stage4_feed_input(bool interact_held, bool reload_held, bool flashlight_hel
                        int wheel_steps, int direct_weapon_slot,
                        bool weapon_wheel_held, bool item_wheel_held,
                        float wheel_dx, float wheel_dy, bool wheel_step_next,
-                       bool wheel_confirm_held, bool quick_item_use_held);
+                       bool wheel_confirm_held, bool quick_item_use_held, bool stick_selection);
 
 /* True when live gameplay HUD is active (false in Main Menu, Pause, Cutscenes, Demo) */
 bool stage4_is_gameplay_live(void);

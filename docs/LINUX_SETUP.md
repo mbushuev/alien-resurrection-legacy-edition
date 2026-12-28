@@ -17,6 +17,33 @@ game="$HOME/Games/Alien Resurrection Reborn"
 "$game/AlienResurrectionReborn"
 ```
 
+## Steam Deck controls
+
+Launch the native executable from the game directory in Desktop Mode.
+Use the Reborn profile. In Gaming Mode use a normal gamepad layout with
+the right stick configured as a joystick. A Steam desktop preset that
+also sends mouse clicks or keyboard shortcuts can cause duplicate actions.
+
+| Control | In game |
+| --- | --- |
+| Left stick / click | Move / sprint until centred |
+| Right stick / click | Look / quick turn |
+| RT / LT | Fire / toggle flashlight |
+| A / B | Interact / crouch |
+| X / Y | Reload / next weapon |
+| Hold LB / RB | Weapon wheel / item wheel |
+| D-pad up / down | Use selected item / previous weapon |
+| D-pad left / right | Previous / next inventory item |
+| Menu / View | Pause / Reborn overlay |
+
+Move the right stick to pick a sector. The left stick remains available
+for movement. Release LB to equip a weapon. Release RB to select an item
+without consuming it. Press A or RT inside the wheel to confirm immediately.
+Re-centre the right stick before looking around again. A confirms and B
+goes back in menus. Reborn's Controls page has separate gamepad bindings
+and a right-stick Y switch under Responsive sticks. Old custom layouts
+and Vanilla keep the original mapping. Controls can be reset independently.
+
 ## Upgrade and recovery
 
 Close Reborn, run the new AppImage, and choose the existing Linux game folder. This works over an earlier interpreted Linux release or an existing native setup. Use a separate directory for a Windows or Proton install. In the GUI select the CUE. In a terminal, an installation with a saved valid disc path needs only `--target "$game"`. To move the disc, supply `--disc` again. The launcher gives an explicit path and existing settings priority over the installer's hint.

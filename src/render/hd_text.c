@@ -2,6 +2,7 @@
  * Stage 5: HD UTF-8 Typography & Dynamic Button Icon Overlay Renderer.
  */
 #include "hd_text.h"
+#include "../platform/settings.h"
 #include "render.h"
 #include "shaders_gen.h"
 #include "ui_icons_atlas.h"
@@ -424,6 +425,54 @@ static float virtual_line_height(int font_id) {
 
 /* ------------------------------------------------------------------ */
 /* Locale init / shutdown & guest hooks                                */
+
+/* SDL identifies physical positions. The Switch atlas lacks D-pad and
+ * thumbstick glyphs, so use the matching direction/stick from the Xbox set. */
+static int pad_glyph(int code) {
+    static const struct { int code, xbox, ps, sw; } buttons[] = {
+#define ICON(b,x,p,s) {b, UI_ICON_BTN_XBOX_##x, UI_ICON_BTN_PS_##p, UI_ICON_BTN_##s}
+        ICON(SDL_GAMEPAD_BUTTON_SOUTH, A, CROSS, SWITCH_B),
+        ICON(SDL_GAMEPAD_BUTTON_EAST, B, CIRCLE, SWITCH_A),
+        ICON(SDL_GAMEPAD_BUTTON_WEST, X, SQUARE, SWITCH_Y),
+        ICON(SDL_GAMEPAD_BUTTON_NORTH, Y, TRIANGLE, SWITCH_X),
+        ICON(SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, LB, L1, SWITCH_L),
+        ICON(SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, RB, R1, SWITCH_R),
+        ICON(PAD_TRIGGER_L, LT, L2, SWITCH_ZL),
+        ICON(PAD_TRIGGER_R, RT, R2, SWITCH_ZR),
+        ICON(SDL_GAMEPAD_BUTTON_LEFT_STICK, LS, L3, XBOX_LS),
+        ICON(SDL_GAMEPAD_BUTTON_RIGHT_STICK, RS, R3, XBOX_RS),
+        ICON(SDL_GAMEPAD_BUTTON_DPAD_UP, DPAD_UP, DPAD_UP, XBOX_DPAD_UP),
+        ICON(SDL_GAMEPAD_BUTTON_DPAD_DOWN, DPAD_DOWN, DPAD_DOWN, XBOX_DPAD_DOWN),
+        ICON(SDL_GAMEPAD_BUTTON_DPAD_LEFT, DPAD_LEFT, DPAD_LEFT, XBOX_DPAD_LEFT),
+        ICON(SDL_GAMEPAD_BUTTON_DPAD_RIGHT, DPAD_RIGHT, DPAD_RIGHT, XBOX_DPAD_RIGHT),
+        ICON(SDL_GAMEPAD_BUTTON_START, MENU, OPTIONS, SWITCH_PLUS),
+        ICON(SDL_GAMEPAD_BUTTON_BACK, VIEW, CREATE, SWITCH_MINUS)
+#undef ICON
+    };
+    for (size_t i = 0; i < SDL_arraysize(buttons); ++i)
+        if (buttons[i].code == code)
+            return g_hd_text_plat == LOC_PLAT_PS ? buttons[i].ps :
+                   g_hd_text_plat == LOC_PLAT_SWITCH ? buttons[i].sw : buttons[i].xbox;
+    return -1;
+}
+
+void hd_text_gamepad_icons(const Settings *settings) {
+    if (!T.loc) return;
+    loc_reset_action_icons(T.loc);
+    if (!modern_pad_active(settings) || g_hd_text_plat == LOC_PLAT_PC) return;
+    static const struct { LocActionId loc; Action action; } map[] = {
+        {LOC_ACT_INTERACT, ACT_INTERACT}, {LOC_ACT_RELOAD, ACT_RELOAD},
+        {LOC_ACT_FLASHLIGHT, ACT_FLASHLIGHT}, {LOC_ACT_FIRE, ACT_R1},
+        {LOC_ACT_CROUCH, ACT_CROSS}, {LOC_ACT_SPRINT, ACT_SPRINT},
+        {LOC_ACT_QUICK_TURN, ACT_R3}, {LOC_ACT_USE_ITEM, ACT_USE_ITEM},
+        {LOC_ACT_WEAPON_WHEEL, ACT_WEAPON_WHEEL}, {LOC_ACT_ITEM_WHEEL, ACT_ITEM_WHEEL},
+        {LOC_ACT_WEAPON_NEXT, ACT_L1}, {LOC_ACT_WEAPON_PREV, ACT_L2},
+        {LOC_ACT_ITEM_NEXT, ACT_TRIANGLE}, {LOC_ACT_ITEM_PREV, ACT_SQUARE},
+        {LOC_ACT_PAUSE, ACT_START}
+    };
+    for (size_t i = 0; i < SDL_arraysize(map); ++i)
+        loc_set_action_icon(T.loc, g_hd_text_plat, map[i].loc, pad_glyph(settings->modern_pad[map[i].action]));
+}
 
 bool hd_text_init_locale(const char *lang_code, LocPlatform plat) {
     if (!find_asset_root(T.root_dir, sizeof T.root_dir)) {
@@ -2307,10 +2356,14 @@ static void emit_stage4_hud(float vp_w, float vp_h, float dw, float dh) {
         if (!is_kc) {
             /* Compact inline [G] emerald keycap badge ONLY for usable items */
             float kw = 16.0f * u, kh = 16.0f * u;
-            draw_solid_rect(ix0, cy - kh * 0.5f, ix0 + kw, cy + kh * 0.5f, 8, 22, 15, qa);
-            draw_rect_border(ix0, cy - kh * 0.5f, ix0 + kw, cy + kh * 0.5f,
-                             fmaxf(1.0f, 1.1f * u), 78, 235, 134, qa);
-            draw_ui_string_mid("G", 2, 10.0f * u, ix0 + kw * 0.5f, cy, 2, 226, 255, 236, qa);
+            if (g_hd_text_plat != LOC_PLAT_PC) {
+                draw_ui_string_mid("{BTN_USE_ITEM}", 1, 13.0f * u, ix0 + kw * 0.5f, cy, 2, 226, 255, 236, qa);
+            } else {
+                draw_solid_rect(ix0, cy - kh * 0.5f, ix0 + kw, cy + kh * 0.5f, 8, 22, 15, qa);
+                draw_rect_border(ix0, cy - kh * 0.5f, ix0 + kw, cy + kh * 0.5f,
+                                 fmaxf(1.0f, 1.1f * u), 78, 235, 134, qa);
+                draw_ui_string_mid("G", 2, 10.0f * u, ix0 + kw * 0.5f, cy, 2, 226, 255, 236, qa);
+            }
             icon_cx = ix0 + kw + 14.0f * u;
             text_x0 = ix0 + kw + 28.0f * u;
         }
@@ -2655,10 +2708,9 @@ static void emit_stage4_hud(float vp_w, float vp_h, float dw, float dh) {
         bool is_ru_leg = (strcmp(g_hd_text_lang, "ru") == 0);
         char legend[192];
         if (hud.wheel_mode == S4_WHEEL_ITEM) {
-            snprintf(legend, sizeof legend, "{BTN_FIRE} %s     {BTN_ITEM_WHEEL} %s     {BTN_FLASHLIGHT} %s",
+            snprintf(legend, sizeof legend, "{BTN_INTERACT} / {BTN_FIRE} %s     {BTN_ITEM_WHEEL} %s",
                      is_ru_leg ? "ПРИМЕНИТЬ" : "USE",
-                     is_ru_leg ? "ВЫБРАТЬ" : "SELECT",
-                     lbl_fl);
+                     is_ru_leg ? "ВЫБРАТЬ" : "SELECT");
         } else {
             snprintf(legend, sizeof legend, "{BTN_WEAPON_WHEEL} %s     {BTN_ITEM_WHEEL} %s     {BTN_FLASHLIGHT} %s",
                      lbl_wpn, lbl_itm, lbl_fl);

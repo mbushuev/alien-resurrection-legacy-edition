@@ -114,6 +114,7 @@ const char *loc_resolve_guest_ptr(const LocEngine *eng, uint32_t guest_ptr);
 /* Input platform & custom button glyph overrides. */
 void loc_set_platform(LocEngine *eng, LocPlatform plat);
 LocPlatform loc_get_platform(const LocEngine *eng);
+void loc_reset_action_icons(LocEngine *eng);
 void loc_set_action_icon(LocEngine *eng, LocPlatform plat, LocActionId act, int ui_icon_id);
 int loc_get_action_icon(const LocEngine *eng, LocActionId act);
 

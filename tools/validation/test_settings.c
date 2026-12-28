@@ -1,4 +1,7 @@
 /* Link settings.c with SDL3 and pass an unused path for the config. */
+#ifdef NDEBUG
+#undef NDEBUG  /* The Zig release driver defines this even at -O1. */
+#endif
 #include "settings.h"
 #include <assert.h>
 #include <stdio.h>
@@ -102,12 +105,17 @@ int main(int argc, char **argv) {
     s.video.anisotropy = 16;
     s.video.texture_filter = TEX_MMPX4;
     s.video.downsample = DOWN_LANCZOS;
+    s.use_modern_pad = s.invert_stick_y = true;
+    s.modern_pad[ACT_OVERLAY] = SDL_GAMEPAD_BUTTON_RIGHT_PADDLE1;
     assert(settings_profile(&s) == PRESET_CUSTOM);
     assert(settings_save(&s,argv[1]));
     settings_defaults(&t);
     assert(settings_load(&t,argv[1]));
     assert(!memcmp(&s.video,&t.video,sizeof s.video) && t.pgxp_depth && !t.pgxp_world && t.extras && t.automap);
     assert(t.legacy_60 && t.legacy_balance);
+    assert(modern_pad_active(&t) && t.invert_stick_y && t.stick_direct);
+    assert(!memcmp(s.modern_pad, t.modern_pad, sizeof s.modern_pad));
+    assert(!memcmp(s.pad, t.pad, sizeof s.pad));
     assert(t.mouse_look && t.quick_save && t.widescreen && !strcmp(t.loc_lang,"ru"));
     assert(t.audio_mode == 2);
     assert(t.modern_lighting && !t.contrast_lighting && !t.lens_flares && t.crosshair == 3);
@@ -118,9 +126,9 @@ int main(int argc, char **argv) {
     InputState in;
     assert(SDL_Init(0));
     input_wheel(1);
-    input_read(&t,NULL,0,&in);
+    input_read(&t,NULL,0,true,&in);
     assert(in.held[ACT_RELOAD] && !in.buttons);
-    input_read(&t,NULL,0,&in);
+    input_read(&t,NULL,0,true,&in);
     assert(!in.held[ACT_RELOAD]);
     settings_preset(&t,PRESET_VANILLA);
     assert(settings_profile(&t) == PRESET_VANILLA && !t.pgxp && !t.extras && !t.automap);
@@ -130,6 +138,13 @@ int main(int argc, char **argv) {
     assert(!t.legacy_60 && !t.legacy_balance);
     assert(!t.mouse_look && !t.quick_save && !t.widescreen && !t.modern_hud);
     assert(!t.video.texture_cache && !t.video.mipmaps && !strcmp(t.loc_lang,"ru"));
+    f = fopen(argv[1], "w");
+    assert(f);
+    fputs("[legacy]\nmodern_controls = true\n[controller]\ninteract = lefttrigger\n", f);
+    fclose(f);
+    settings_defaults(&t);
+    assert(settings_load(&t, argv[1]));
+    assert(!t.use_modern_pad && t.pad[ACT_INTERACT] == PAD_TRIGGER_L);
     SDL_Quit();
     return 0;
 }

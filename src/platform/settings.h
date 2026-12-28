@@ -25,6 +25,7 @@ typedef enum {
     ACT_START, ACT_SELECT,
     ACT_SPRINT, ACT_FAST_FORWARD, ACT_QUICK_SAVE, ACT_QUICK_LOAD, ACT_MAP,
     ACT_INTERACT, ACT_RELOAD, ACT_FLASHLIGHT,
+    ACT_WEAPON_WHEEL, ACT_ITEM_WHEEL, ACT_USE_ITEM, ACT_OVERLAY,
     ACT_COUNT
 } Action;
 
@@ -108,7 +109,9 @@ typedef struct Settings {
     int stick_dead_zone;     /* both sticks: percent of the stick's travel */
     int stick_curve;         /* camera: index into g_stick_curves */
     int key[ACT_COUNT][KEY_SLOTS];
-    int pad[ACT_COUNT];
+    int pad[ACT_COUNT]; /* original PS1 and custom layouts */
+    int modern_pad[ACT_COUNT]; /* independent live Reborn bindings */
+    bool use_modern_pad, invert_stick_y;
 } Settings;
 
 void settings_defaults(Settings *s);
@@ -120,6 +123,12 @@ int video_samples(int n, bool aniso);
 int video_option(const char *value, const char *const *names);
 extern const char *const scaler_names[], *const texture_names[], *const downsample_names[];
 void settings_default_bindings(Settings *s);
+static inline bool modern_pad_active(const Settings *s) {
+    return s->modern_controls && s->use_modern_pad;
+}
+static inline int *controller_bindings(Settings *s) {
+    return modern_pad_active(s) ? s->modern_pad : s->pad;
+}
 /* Field of view: the game's own horizontal FOV in degrees for these display
  * settings (software renderer: no widescreen), and the widest allowed. */
 double settings_fov_original(const Settings *s, bool software);
@@ -154,14 +163,20 @@ typedef struct InputState {
     bool quick_save, quick_load;
     bool map;
     bool held[ACT_COUNT];
+    bool accept, back, any_pad, deck_input;
 } InputState;
+typedef struct WheelFocus {
+    bool centre, fire, use, confirm, stick, light, reload, quick;
+    float x, y;
+} WheelFocus;
+void input_wheel_focus(WheelFocus *focus, InputState *in, bool open);
 void input_wheel(float delta);
 bool input_fullscreen_key(const SDL_KeyboardEvent *key);
 bool input_enter_held(const bool *keys);
 const char *action_label(const Settings *s, Action action, int column,
                          SDL_GamepadType pad, char *buf, size_t size);
 void input_read(const Settings *s, SDL_Gamepad *pad, uint32_t mouse_buttons,
-                InputState *out);
+                bool live, InputState *out);
 /* Is controller binding `code` (button or PAD_TRIGGER_*) held on `pad`? */
 bool input_pad_held(SDL_Gamepad *pad, int code);
 

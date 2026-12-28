@@ -48,7 +48,7 @@ struct LocEngine {
 
 /* ---- helpers ---- */
 
-static void init_default_action_icons(LocEngine *eng) {
+void loc_reset_action_icons(LocEngine *eng) {
     for (int p = 0; p < LOC_PLAT_COUNT; p++)
         for (int a = 0; a < LOC_ACT_COUNT; a++)
             eng->action_icons[p][a] = -1;
@@ -176,7 +176,7 @@ LocEngine *loc_create(void) {
     LocEngine *eng = (LocEngine *)calloc(1, sizeof(LocEngine));
     if (!eng) return NULL;
     eng->platform = LOC_PLAT_PC;
-    init_default_action_icons(eng);
+    loc_reset_action_icons(eng);
     return eng;
 }
 

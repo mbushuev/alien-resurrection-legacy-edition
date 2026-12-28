@@ -1524,6 +1524,9 @@ void draw_settings(ImDrawList *dl) {
         SDL_strlcpy(d.loc_lang, c->loc_lang, sizeof d.loc_lang);
         memcpy(d.key, c->key, sizeof d.key);
         memcpy(d.pad, c->pad, sizeof d.pad);
+        memcpy(d.modern_pad, c->modern_pad, sizeof d.modern_pad);
+        d.use_modern_pad = c->use_modern_pad;
+        d.invert_stick_y = c->invert_stick_y;
         d.mouse_look = c->mouse_look, d.mouse_sens = c->mouse_sens;
         d.stick_direct = c->stick_direct, d.stick_speed = c->stick_speed;
         d.stick_dead_zone = c->stick_dead_zone, d.stick_curve = c->stick_curve;
@@ -1608,12 +1611,18 @@ void draw_controls(ImDrawList *dl) {
     end_children();
 
     section("STICKS");
+    if (c->modern_controls && toggle("Reborn gamepad layout", &c->use_modern_pad,
+               "Use separate gameplay and menu bindings. Hold LB for weapons or RB for items. Select with the right stick."))
+        mark(&c->use_modern_pad);
     if (toggle("Responsive sticks", &c->stick_direct,
                "Both sticks (and the move and look keys) are read directly: no delay, and a "
                "small dead zone instead of 38% of the stick's travel. Off: the game's original "
                "stick handling."))
         mark(&c->stick_direct);
     begin_children(c->stick_direct);
+    if (modern_pad_active(c) && toggle("Invert right stick Y", &c->invert_stick_y,
+               "By default pushing up looks up. This setting is independent of the original game."))
+        mark(&c->invert_stick_y);
     float sdz = (float)c->stick_dead_zone;
     if (slider("Stick dead zone", &sdz, 0, 40, 2, "%.0f%%",
                "How far a stick must move before anything happens. Raise it if the view or "
@@ -1655,17 +1664,20 @@ void draw_controls(ImDrawList *dl) {
     SDL_GamepadType pt = pad_type();
     char nb[64];
     for (int a = 0; a < ACT_COUNT; a++) {
+        if (a >= ACT_INTERACT && !c->modern_controls) continue;
         const ActionInfo &ai = g_actions[a];
         bool row_hot = false;
         float fs = 19 * L.U;
-        dl->AddText(L.f_label, fs, ImVec2(colx[0], y + (rh - fs) * 0.5f), C_TEXT, tr(ai.label));
+        dl->AddText(L.f_label, fs, ImVec2(colx[0], y + (rh - fs) * 0.5f), C_TEXT, tr(modern_pad_active(c) && a == ACT_CROSS ? "Crouch" :
+                modern_pad_active(c) && a == ACT_TRIANGLE ? "Next item" : ai.label));
         dl->AddText(L.f_body, 16 * L.U, ImVec2(colx[1], y + (rh - 16 * L.U) * 0.5f), C_DIM,
                     tr(*ai.pad ? ai.pad : "(port feature)"));
         for (int col = 0; col < 3; col++) {
             char id[32];
             snprintf(id, sizeof id, "%d_%d", a, col);
             bool capturing = L.cap.action == a && L.cap.column == col;
-            bool fixed = col == 2 && ai.stick;
+            bool fixed = col == 2 && (ai.stick ||
+                (modern_pad_active(c) && a >= ACT_DPAD_UP && a <= ACT_DPAD_RIGHT));
             const char *text = action_label(c, (Action)a, col, pt, nb, sizeof nb);
             bool clear = false;
             if (bind_cell(id, text, 1000 + a, col, colx[2 + col], col == 2 ? cw_pad : cw, y, rh,
@@ -1682,8 +1694,8 @@ void draw_controls(ImDrawList *dl) {
                     c->key[a][col] = 0;
                     mark(&c->key[a][col]);
                 } else {
-                    c->pad[a] = -1;
-                    mark(&c->pad[a]);
+                    controller_bindings(c)[a] = -1;
+                    mark(&controller_bindings(c)[a]);
                 }
             }
         }
@@ -1708,12 +1720,18 @@ void draw_controls(ImDrawList *dl) {
     if (footer_button("RESET CONTROLS", 0, L.S.x * 0.5f - 150 * L.U, by)) {
         Settings d;
         settings_defaults(&d);
-        settings_default_bindings(c);
+        if (c->modern_controls) settings_preset(&d, PRESET_LEGACY);
+        memcpy(c->key, d.key, sizeof c->key);
+        memcpy(controller_bindings(c), modern_pad_active(c)
+                   ? d.modern_pad : d.pad, sizeof c->pad);
+        c->invert_stick_y = false;
         c->mouse_look = d.mouse_look, c->mouse_sens = d.mouse_sens;
         c->stick_direct = d.stick_direct, c->stick_speed = d.stick_speed;
         c->stick_dead_zone = d.stick_dead_zone, c->stick_curve = d.stick_curve;
         memcpy(L.saved->key, c->key, sizeof c->key);
         memcpy(L.saved->pad, c->pad, sizeof c->pad);
+        memcpy(L.saved->modern_pad, c->modern_pad, sizeof c->modern_pad);
+        L.saved->invert_stick_y = c->invert_stick_y;
         L.saved->mouse_look = c->mouse_look;
         L.saved->mouse_sens = c->mouse_sens;
         L.saved->stick_direct = c->stick_direct;
@@ -1768,12 +1786,12 @@ bool capture_event(const SDL_Event &e) {
     };
     auto bind_pad = [&](int code) {
         for (int o = 0; o < ACT_COUNT; o++)
-            if (c->pad[o] == code && o != a) {
-                c->pad[o] = -1;
-                mark(&c->pad[o]);
+            if (controller_bindings(c)[o] == code && o != a) {
+                controller_bindings(c)[o] = -1;
+                mark(&controller_bindings(c)[o]);
             }
-        c->pad[a] = code;
-        mark(&c->pad[a]);
+        controller_bindings(c)[a] = code;
+        mark(&controller_bindings(c)[a]);
         finish();
     };
     switch (e.type) {
@@ -1790,8 +1808,8 @@ bool capture_event(const SDL_Event &e) {
                 c->key[a][col] = 0;
                 mark(&c->key[a][col]);
             } else {
-                c->pad[a] = -1;
-                mark(&c->pad[a]);
+                controller_bindings(c)[a] = -1;
+                mark(&controller_bindings(c)[a]);
             }
             finish();
         } else if (col < 2) {

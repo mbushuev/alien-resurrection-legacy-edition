@@ -465,6 +465,7 @@ static void poll_input(void) {
         b |= fb;
         lx = f[0], ly = f[1], rx = f[2], ry = (uint8_t)(0x60 + f[3] / 4);
     }
+    bool pad_confirm = false, stick_selection = false, deck_input = false;
     bool menu_accept = false, menu_back = false, menu_click = false;
     bool live = g_modern_controls && !movie_inset() && stage4_is_gameplay_live();
     if (g_modern_controls && opt.npresses) {
@@ -482,18 +483,41 @@ static void poll_input(void) {
         /* keyboard, mouse buttons and controller through the bindings
          * from the launcher's Controls page (defaults in settings.c) */
         InputState in;
-        input_read(&g_cfg, g_pad, g_mouse_captured ? g_mouse_buttons : 0, &in);
-        if (overlay_combo())
+        input_read(&g_cfg, g_pad, g_mouse_captured ? g_mouse_buttons : 0, live, &in);
+        static const bool no_keys[SDL_SCANCODE_COUNT] = {0};
+        deck_input = in.deck_input;
+        const bool *kb = deck_input ? no_keys : SDL_GetKeyboardState(NULL);
+        if (deck_input) {
+            g_mouse_buttons = 0;
+            g_mouse_dx = g_mouse_dy = 0;
+            g_s4_wheel_accum = 0;
+        }
+        bool modern_pad = modern_pad_active(&g_cfg);
+        if (!modern_pad && overlay_combo())
             in.buttons &= (uint16_t)~(PAD_SELECT | PAD_START);
-        if (g_automap_enabled && map_combo(&map))
+        if (!modern_pad && g_automap_enabled && map_combo(&map))
             in.buttons &= (uint16_t)~(PAD_SELECT | PAD_DOWN);
         if (g_input_hold) {
-            /* the key or button that closed the overlay is still down */
-            if (in.buttons)
-                in.buttons = 0;
-            else
-                g_input_hold = false;
+            g_input_hold = in.buttons || in.any_pad || in.accept || in.back ||
+                           input_enter_held(kb) || g_mouse_buttons;
+            if (g_input_hold) {
+                memset(&in, 0, sizeof in);
+                in.lx = in.ly = in.rx = in.ry = 128;
+            }
         }
+        static bool overlay_held;
+        if (in.held[ACT_OVERLAY] && !overlay_held) g_overlay_want = true;
+        overlay_held = in.held[ACT_OVERLAY];
+        static WheelFocus focus;
+        bool wheel_open = false;
+        if (live && g_wheels_enabled && !g_input_hold) {
+            s4_ww |= in.held[ACT_WEAPON_WHEEL] || kb[SDL_SCANCODE_Q];
+            s4_iw |= in.held[ACT_ITEM_WHEEL] || kb[SDL_SCANCODE_TAB];
+            if (s4_ww && s4_iw) s4_iw = false;
+            wheel_open = s4_ww || s4_iw;
+            input_wheel_focus(&focus, &in, wheel_open);
+            pad_confirm = focus.confirm;
+        } else focus = (WheelFocus){0};
         b |= in.buttons;
         if (in.lx != 0x80) lx = in.lx;
         if (in.ly != 0x80) ly = in.ly;
@@ -518,16 +542,16 @@ static void poll_input(void) {
         wheel_dx = g_mouse_dx;
         wheel_dy = g_mouse_dy;
         g_mouse_dx = g_mouse_dy = 0;
-        if (g_modern_controls) {
-            const bool *kb = SDL_GetKeyboardState(NULL);
+        if (g_modern_controls && !g_input_hold) {
             sprint |= kb[SDL_SCANCODE_LSHIFT] || kb[SDL_SCANCODE_RSHIFT];
-            s4_int |= in.held[ACT_INTERACT] || kb[SDL_SCANCODE_E];
-            s4_rel |= in.held[ACT_RELOAD] || kb[SDL_SCANCODE_R];
-            s4_fl  |= in.held[ACT_FLASHLIGHT] || kb[SDL_SCANCODE_F];
-            s4_ww  |= kb[SDL_SCANCODE_Q] || (g_pad && input_pad_held(g_pad, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER));
-            s4_iw  |= kb[SDL_SCANCODE_TAB];
-            for (int k = 0; k < 8; k++)
-                if (kb[SDL_SCANCODE_1 + k]) s4_direct_wpn = k + 1;
+            if (!wheel_open) {
+                s4_int |= in.held[ACT_INTERACT] || kb[SDL_SCANCODE_E];
+                s4_rel |= in.held[ACT_RELOAD] || kb[SDL_SCANCODE_R];
+                s4_fl  |= in.held[ACT_FLASHLIGHT] || kb[SDL_SCANCODE_F];
+                s4_quick |= in.held[ACT_USE_ITEM];
+                for (int k = 0; k < 8; k++)
+                    if (kb[SDL_SCANCODE_1 + k]) s4_direct_wpn = k + 1;
+            }
             /* In live gameplay, prevent modern PC keys from simultaneously firing legacy PS1 bindings */
             if (live) {
                 if (kb[SDL_SCANCODE_E])   b &= (uint16_t)~PAD_CIRCLE;
@@ -535,29 +559,22 @@ static void poll_input(void) {
                 if (kb[SDL_SCANCODE_Q])   b &= (uint16_t)~PAD_L2;
                 if (kb[SDL_SCANCODE_F])   b &= (uint16_t)~PAD_R2;
                 if (kb[SDL_SCANCODE_TAB]) b &= (uint16_t)~PAD_SELECT;
-                if (s4_ww || s4_iw) {
-                    /* Wheel open: LMB/E confirms selection/use without firing weapon */
-                    b &= (uint16_t)~(PAD_R1 | PAD_R2 | PAD_CIRCLE | PAD_CROSS);
+                if (wheel_open) {
                     mdx = mdy = 0;
-                    if (g_pad) {
-                        int16_t rx16 = SDL_GetGamepadAxis(g_pad, SDL_GAMEPAD_AXIS_RIGHTX);
-                        int16_t ry16 = SDL_GetGamepadAxis(g_pad, SDL_GAMEPAD_AXIS_RIGHTY);
-                        if (abs(rx16) > 8000 || abs(ry16) > 8000) {
-                            wheel_dx = (float)rx16 / 1000.0f;
-                            wheel_dy = (float)ry16 / 1000.0f;
-                        }
+                    if (focus.stick) {
+                        wheel_dx = focus.x;
+                        wheel_dy = focus.y;
+                        stick_selection = true;
                     }
                 }
             } else {
-                if (!g_input_hold) {
-                    menu_accept |= input_enter_held(kb) || kb[SDL_SCANCODE_SPACE];
-                    menu_back |= kb[SDL_SCANCODE_ESCAPE] || kb[SDL_SCANCODE_BACKSPACE];
-                    menu_click |= (g_mouse_buttons & SDL_BUTTON_LMASK) != 0u;
-                    if (kb[SDL_SCANCODE_W]) b |= PAD_UP;
-                    if (kb[SDL_SCANCODE_S]) b |= PAD_DOWN;
-                    if (kb[SDL_SCANCODE_A]) b |= PAD_LEFT;
-                    if (kb[SDL_SCANCODE_D]) b |= PAD_RIGHT;
-                }
+                menu_accept |= in.accept || input_enter_held(kb) || kb[SDL_SCANCODE_SPACE];
+                menu_back |= in.back || kb[SDL_SCANCODE_ESCAPE] || kb[SDL_SCANCODE_BACKSPACE];
+                menu_click |= !deck_input && (g_mouse_buttons & SDL_BUTTON_LMASK) != 0u;
+                if (kb[SDL_SCANCODE_W]) b |= PAD_UP;
+                if (kb[SDL_SCANCODE_S]) b |= PAD_DOWN;
+                if (kb[SDL_SCANCODE_A]) b |= PAD_LEFT;
+                if (kb[SDL_SCANCODE_D]) b |= PAD_RIGHT;
             }
         }
     }
@@ -565,7 +582,7 @@ static void poll_input(void) {
         if (live) {
             /* Keep a held Space, Enter or fire button owned by gameplay
              * through the handoff. Escape still works on either side. */
-            const bool *keys = (opt.headless || opt.window_test) ? NULL : SDL_GetKeyboardState(NULL);
+            const bool *keys = (opt.headless || opt.window_test || deck_input) ? NULL : SDL_GetKeyboardState(NULL);
             menu_accept |= keys && (input_enter_held(keys) || keys[SDL_SCANCODE_SPACE]);
             menu_click |= keys && (g_mouse_buttons & SDL_BUTTON_LMASK);
             menu_held = menu_accept ? KEY_ACCEPT : menu_click ? KEY_CLICK : KEY_NONE;
@@ -573,13 +590,13 @@ static void poll_input(void) {
         } else menu_input(&b, menu_accept, menu_back, menu_click);
         int steps = g_s4_wheel_accum;
         g_s4_wheel_accum = 0;
-        const bool *kb2 = opt.headless ? NULL : SDL_GetKeyboardState(NULL);
-        bool s4_confirm = !opt.headless && (((g_mouse_buttons & SDL_BUTTON_LMASK) != 0u) ||
+        const bool *kb2 = (opt.headless || deck_input) ? NULL : SDL_GetKeyboardState(NULL);
+        bool s4_confirm = !opt.headless && !deck_input && (((g_mouse_buttons & SDL_BUTTON_LMASK) != 0u) ||
                                             (kb2 && kb2[SDL_SCANCODE_E]));
         bool s4_use_quick = !opt.headless && (kb2 && kb2[SDL_SCANCODE_G]);
         stage4_feed_input(s4_int, s4_rel, s4_fl, steps, s4_direct_wpn,
                           s4_ww && g_wheels_enabled, s4_iw && g_wheels_enabled, wheel_dx, wheel_dy, s4_wn,
-                          s4_confirm, s4_use_quick || s4_quick);
+                          s4_confirm || pad_confirm, s4_use_quick || s4_quick, stick_selection);
         /* DualShock motor feedback -> SDL3 gamepad rumble */
         if (g_pad && g_rumble_pct > 0) {
             static uint16_t last_lo = 0, last_hi = 0;
@@ -852,6 +869,8 @@ static void apply_extras(const Settings *c) {
 
 static void apply_camera(const Settings *c) {
     g_stick_direct = c->stick_direct;
+    g_modern_pad_look = modern_pad_active(c);
+    g_invert_stick_y = c->invert_stick_y;
     g_cam_stick_speed = c->stick_speed;
     g_stick_dead_zone = c->stick_dead_zone;
     g_cam_stick_curve = g_stick_curves[c->stick_curve].exponent;
@@ -955,6 +974,7 @@ static void apply_legacy_features(const Settings *c, bool live) {
     // inactive. Recover the already-fixed tables when opting in via F2.
     if (live && g_hd_text_enabled && locale_changed)
         hd_text_scan_loaded_banks();
+    if (locale_ready) hd_text_gamepad_icons(c);
     g_wheels_enabled = locale_ready && !opt.software;
     if (want_controls)
         g_sprint_pct = (c->sprint_pct >= 140) ? c->sprint_pct : 185;
@@ -980,7 +1000,8 @@ static void apply_live(void) {
         update_pacing(c->vsync);
     }
     apply_extras(c);
-    if (c->hd_text != a->hd_text || strcmp(c->loc_lang, a->loc_lang) != 0 ||
+    if (c->use_modern_pad != a->use_modern_pad || memcmp(c->modern_pad, a->modern_pad, sizeof c->modern_pad) ||
+        c->hd_text != a->hd_text || strcmp(c->loc_lang, a->loc_lang) != 0 ||
         c->prompt_style != a->prompt_style || c->modern_controls != a->modern_controls ||
         c->modern_hud != a->modern_hud || c->crosshair != a->crosshair || c->pgxp != a->pgxp || c->modern_lighting != a->modern_lighting ||
         c->reflections != a->reflections || c->traced_reflections != a->traced_reflections || c->color_grading != a->color_grading || c->ray_tracing != a->ray_tracing ||
@@ -1069,14 +1090,16 @@ static void apply_live(void) {
         LOGI("overlay", "mouse look %s, sensitivity %.1f", c->mouse_look ? "on" : "off",
              (double)c->mouse_sens);
     }
-    if (c->stick_direct != a->stick_direct || c->stick_speed != a->stick_speed ||
+    if (modern_pad_active(c) != modern_pad_active(a) || c->invert_stick_y != a->invert_stick_y ||
+        c->stick_direct != a->stick_direct || c->stick_speed != a->stick_speed ||
         c->stick_dead_zone != a->stick_dead_zone || c->stick_curve != a->stick_curve) {
         apply_camera(c);
         LOGI("overlay", "sticks: %s, dead zone %d%%; camera stick speed %d%%, curve %s",
              c->stick_direct ? "responsive" : "original", c->stick_dead_zone, c->stick_speed,
              g_stick_curves[c->stick_curve].id);
     }
-    if (memcmp(c->key, a->key, sizeof c->key) || memcmp(c->pad, a->pad, sizeof c->pad))
+    if (memcmp(c->key, a->key, sizeof c->key) || memcmp(c->pad, a->pad, sizeof c->pad) ||
+        memcmp(c->modern_pad, a->modern_pad, sizeof c->modern_pad))
         LOGI("overlay", "bindings changed");
     if (memcmp(c, a, sizeof *c))
         overrides_refresh();

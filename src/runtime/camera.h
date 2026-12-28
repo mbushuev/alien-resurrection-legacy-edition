@@ -42,7 +42,7 @@ extern int g_cam_mouse_age;
  * this dead zone (percent of the stick's travel). The camera stick also
  * gets a response curve exponent and a speed (percent of the game's
  * turn/look speed at full deflection); movement stays linear. */
-extern bool g_stick_direct;
+extern bool g_stick_direct, g_modern_pad_look, g_invert_stick_y;
 extern int g_stick_dead_zone;
 extern float g_cam_stick_curve;
 extern int g_cam_stick_speed;

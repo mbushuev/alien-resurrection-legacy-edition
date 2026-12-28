@@ -528,7 +528,7 @@ void stage4_feed_input(bool interact_held, bool reload_held, bool flashlight_hel
                        int wheel_steps, int direct_weapon_slot,
                        bool weapon_wheel_held, bool item_wheel_held,
                        float wheel_dx, float wheel_dy, bool wheel_step_next,
-                       bool wheel_confirm_held, bool quick_item_use_held) {
+                       bool wheel_confirm_held, bool quick_item_use_held, bool stick_selection) {
     if (!g_modern_controls) return;
     if (!gameplay_live()) {
         C4.wheel_mode = S4_WHEEL_NONE;
@@ -610,6 +610,31 @@ void stage4_feed_input(bool interact_held, bool reload_held, bool flashlight_hel
     }
     C4.itm_wheel_prev = item_wheel_held;
 
+    if (C4.wheel_mode != S4_WHEEL_NONE) {
+        if (wheel_step_next && !C4.step_next_prev) {
+            int next_s = wheel_step_owned(C4.wheel_mode, C4.wheel_selected, 1);
+            if (next_s != C4.wheel_selected) {
+                C4.wheel_selected = next_s;
+                C4.ui_sfx_pending = true;
+            }
+        }
+        if (fabsf(wheel_dx) > 0.01f || fabsf(wheel_dy) > 0.01f) {
+            C4.wheel_aim_x = stick_selection ? wheel_dx : C4.wheel_aim_x * 0.75f + wheel_dx;
+            C4.wheel_aim_y = stick_selection ? wheel_dy : C4.wheel_aim_y * 0.75f + wheel_dy;
+            float mag = sqrtf(C4.wheel_aim_x * C4.wheel_aim_x + C4.wheel_aim_y * C4.wheel_aim_y);
+            if (mag > 8.0f) {
+                /* 0 = top (12 o'clock), clockwise in 45-degree sectors */
+                float ang = atan2f(C4.wheel_aim_x, -C4.wheel_aim_y);
+                if (ang < 0.0f) ang += 6.2831853f;
+                int sector = (int)floorf((ang + 0.3926991f) / 0.7853982f) & 7;
+                if (wheel_slot_is_owned(C4.wheel_mode, sector) && sector != C4.wheel_selected) {
+                    C4.wheel_selected = sector;
+                    C4.ui_sfx_pending = true;
+                }
+            }
+        }
+    }
+
     /* Explicit confirmation inside open wheel (LMB / E) */
     if (C4.wheel_mode != S4_WHEEL_NONE && wheel_confirm_held && !C4.wheel_confirm_prev) {
         if (C4.wheel_selected >= 0 && C4.wheel_selected < 8 &&
@@ -654,31 +679,6 @@ void stage4_feed_input(bool interact_held, bool reload_held, bool flashlight_hel
         }
     }
     C4.quick_use_prev = quick_item_use_held;
-
-    if (C4.wheel_mode != S4_WHEEL_NONE) {
-        if (wheel_step_next && !C4.step_next_prev) {
-            int next_s = wheel_step_owned(C4.wheel_mode, C4.wheel_selected, 1);
-            if (next_s != C4.wheel_selected) {
-                C4.wheel_selected = next_s;
-                C4.ui_sfx_pending = true;
-            }
-        }
-        if (fabsf(wheel_dx) > 0.01f || fabsf(wheel_dy) > 0.01f) {
-            C4.wheel_aim_x = C4.wheel_aim_x * 0.75f + wheel_dx;
-            C4.wheel_aim_y = C4.wheel_aim_y * 0.75f + wheel_dy;
-            float mag = sqrtf(C4.wheel_aim_x * C4.wheel_aim_x + C4.wheel_aim_y * C4.wheel_aim_y);
-            if (mag > 8.0f) {
-                /* 0 = top (12 o'clock), clockwise in 45-degree sectors */
-                float ang = atan2f(C4.wheel_aim_x, -C4.wheel_aim_y);
-                if (ang < 0.0f) ang += 6.2831853f;
-                int sector = (int)floorf((ang + 0.3926991f) / 0.7853982f) & 7;
-                if (wheel_slot_is_owned(C4.wheel_mode, sector) && sector != C4.wheel_selected) {
-                    C4.wheel_selected = sector;
-                    C4.ui_sfx_pending = true;
-                }
-            }
-        }
-    }
     C4.step_next_prev = wheel_step_next;
 }
 

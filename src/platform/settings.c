@@ -40,9 +40,13 @@ const ActionInfo g_actions[ACT_COUNT] = {
     [ACT_QUICK_LOAD] = {"quick_load", "Quick load", "", false},
     [ACT_MAP] = {"map", "Map", "", false},
     /* Bindings only. No synthetic PS1 presses until the control module. */
-    [ACT_INTERACT] = {"interact", "Interact", "Reserved", false},
-    [ACT_RELOAD] = {"reload", "Reload", "Reserved", false},
-    [ACT_FLASHLIGHT] = {"flashlight", "Flashlight", "Reserved", false},
+    [ACT_INTERACT] = {"interact", "Interact", "", false},
+    [ACT_RELOAD] = {"reload", "Reload", "", false},
+    [ACT_FLASHLIGHT] = {"flashlight", "Flashlight", "", false},
+    [ACT_WEAPON_WHEEL] = {"weapon_wheel", "Weapon wheel", "", false},
+    [ACT_ITEM_WHEEL] = {"item_wheel", "Item wheel", "", false},
+    [ACT_USE_ITEM] = {"use_item", "Use selected item", "", false},
+    [ACT_OVERLAY] = {"overlay", "Reborn menu", "", false},
 };
 
 static const uint16_t g_act_button[ACT_COUNT] = {
@@ -92,12 +96,49 @@ void settings_default_bindings(Settings *s) {
         {ACT_INTERACT, 0, 0, -1},
         {ACT_RELOAD, 0, 0, -1},
         {ACT_FLASHLIGHT, 0, 0, -1},
+        {ACT_WEAPON_WHEEL, 0, 0, -1},
+        {ACT_ITEM_WHEEL, 0, 0, -1},
+        {ACT_USE_ITEM, 0, 0, -1},
+        {ACT_OVERLAY, 0, 0, -1},
     };
     for (size_t i = 0; i < sizeof d / sizeof d[0]; i++) {
         s->key[d[i].a][0] = d[i].k0;
         s->key[d[i].a][1] = d[i].k1;
         s->pad[d[i].a] = d[i].pad;
     }
+    for (int a = 0; a < ACT_COUNT; ++a) s->modern_pad[a] = -1;
+    s->modern_pad[ACT_INTERACT] = SDL_GAMEPAD_BUTTON_SOUTH;
+    s->modern_pad[ACT_CROSS] = SDL_GAMEPAD_BUTTON_EAST;
+    s->modern_pad[ACT_RELOAD] = SDL_GAMEPAD_BUTTON_WEST;
+    s->modern_pad[ACT_L1] = SDL_GAMEPAD_BUTTON_NORTH;
+    s->modern_pad[ACT_R1] = PAD_TRIGGER_R;
+    s->modern_pad[ACT_FLASHLIGHT] = PAD_TRIGGER_L;
+    s->modern_pad[ACT_WEAPON_WHEEL] = SDL_GAMEPAD_BUTTON_LEFT_SHOULDER;
+    s->modern_pad[ACT_ITEM_WHEEL] = SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER;
+    s->modern_pad[ACT_SPRINT] = SDL_GAMEPAD_BUTTON_LEFT_STICK;
+    s->modern_pad[ACT_R3] = SDL_GAMEPAD_BUTTON_RIGHT_STICK;
+    s->modern_pad[ACT_USE_ITEM] = SDL_GAMEPAD_BUTTON_DPAD_UP;
+    s->modern_pad[ACT_SQUARE] = SDL_GAMEPAD_BUTTON_DPAD_LEFT;
+    s->modern_pad[ACT_TRIANGLE] = SDL_GAMEPAD_BUTTON_DPAD_RIGHT;
+    s->modern_pad[ACT_L2] = SDL_GAMEPAD_BUTTON_DPAD_DOWN;
+    s->modern_pad[ACT_START] = SDL_GAMEPAD_BUTTON_START;
+    s->modern_pad[ACT_OVERLAY] = SDL_GAMEPAD_BUTTON_BACK;
+}
+
+static bool on_deck(void) {
+#ifdef __linux__
+    const char *deck = getenv("SteamDeck");
+    if (deck && !strcmp(deck, "1")) return true;
+    FILE *f = fopen("/sys/class/dmi/id/product_name", "r");
+    if (!f) return false;
+    char model[32] = {0};
+    bool found = fgets(model, sizeof model, f) &&
+                 (!strncmp(model, "Galileo", 7) || !strncmp(model, "Jupiter", 7));
+    fclose(f);
+    return found;
+#else
+    return false;
+#endif
 }
 
 const EnemyGroupInfo g_enemy_groups[DMG_GROUP_COUNT] = {
@@ -155,7 +196,8 @@ void settings_defaults(Settings *s) {
     s->hd_text = false;
     snprintf(s->loc_lang, sizeof s->loc_lang, "en");
     s->crosshair = DEFAULT_HD_CROSSHAIR;
-    s->prompt_style = 0;
+    s->prompt_style = on_deck() ? 1 : 0;
+    s->use_modern_pad = true;
     s->modern_controls = false;
     s->audio_mode = 0;
     s->modern_hud = false;
@@ -190,7 +232,7 @@ void settings_preset(Settings *s, int preset) {
     s->extras = false;
     settings_gate_extras(s);
     s->skip_intro = s->hd_textures = s->smooth = false;
-    s->stick_direct = false;
+    s->stick_direct = preset == PRESET_LEGACY;
     s->widescreen = s->mouse_look = s->quick_save = preset == PRESET_LEGACY;
     if (s->widescreen) {
         s->aspect_w = 16;
@@ -230,7 +272,7 @@ void settings_preset(Settings *s, int preset) {
 
 int settings_profile(const Settings *s) {
     if (s->extras || s->skip_intro || s->hd_textures || s->smooth ||
-        s->fov || s->view_distance != 100 || s->stick_direct ||
+        s->fov || s->view_distance != 100 || s->stick_direct != s->modern_controls ||
         s->pgxp_depth || (s->pgxp_cpu && !s->pgxp_world) || s->pgxp_cache || s->pgxp_tolerance != 2.0f) return PRESET_CUSTOM;
     int preset = s->pgxp ? PRESET_LEGACY : PRESET_VANILLA;
     Settings expected = {0};
@@ -372,8 +414,10 @@ const char *action_label(const Settings *s, Action action, int column, SDL_Gamep
                          char *buf, size_t size) {
     if (column >= 0 && column < KEY_SLOTS)
         return bind_key_name(s->key[action][column], buf, size);
+    if (modern_pad_active(s) && action >= ACT_DPAD_UP && action <= ACT_DPAD_RIGHT)
+        return bind_pad_name(SDL_GAMEPAD_BUTTON_DPAD_UP + (int)(action - ACT_DPAD_UP), pad, buf, size);
     if (g_actions[action].stick) return action < ACT_LOOK_UP ? "Left stick" : "Right stick";
-    return bind_pad_name(s->pad[action], pad, buf, size);
+    return bind_pad_name((modern_pad_active(s) ? s->modern_pad : s->pad)[action], pad, buf, size);
 }
 
 static const char *pad_id(int code) {
@@ -425,7 +469,7 @@ bool settings_load(Settings *s, const char *path) {
     FILE *f = fopen(path, "r");
     if (!f)
         return false;
-    bool audio_set = false, traced_set = false;
+    bool audio_set = false, traced_set = false, layout_set = false;
     char line[1300], sect[32] = "";
     while (fgets(line, sizeof line, f)) {
         trim(line);
@@ -546,6 +590,11 @@ bool settings_load(Settings *s, const char *path) {
             /* "responsive_stick" (camera only) from the first version */
             if (!strcmp(k, "responsive_sticks") || !strcmp(k, "responsive_stick"))
                 s->stick_direct = parse_bool(v);
+            else if (!strcmp(k, "modern_pad")) {
+                s->use_modern_pad = parse_bool(v);
+                layout_set = true;
+            }
+            else if (!strcmp(k, "invert_stick_y")) s->invert_stick_y = parse_bool(v);
             else if (!strcmp(k, "stick_speed")) s->stick_speed = clampi(atoi(v), 50, 300);
             else if (!strcmp(k, "stick_dead_zone")) s->stick_dead_zone = clampi(atoi(v), 0, 40);
             else if (!strcmp(k, "stick_curve")) {
@@ -563,13 +612,24 @@ bool settings_load(Settings *s, const char *path) {
             int a = action_by_id(k);
             if (a >= 0)
                 s->key[a][slot] = key_from_name(v);
-        } else if (!strcmp(sect, "controller")) {
+        } else if (!strcmp(sect, "controller") || !strcmp(sect, "reborn_controller")) {
             int a = action_by_id(k);
+            int *buttons = !strcmp(sect, "controller") ? s->pad : s->modern_pad;
             if (a >= 0 && !g_actions[a].stick)
-                s->pad[a] = pad_from_id(v);
+                buttons[a] = pad_from_id(v);
         }
     }
     fclose(f);
+    if (!layout_set) {
+        Settings defaults = {0};
+        settings_default_bindings(&defaults);
+        // Keep custom legacy gamepad layouts opt-in. Upgrade stock profiles only.
+        s->use_modern_pad = !memcmp(defaults.pad, s->pad, sizeof s->pad);
+        if (s->modern_controls && s->use_modern_pad) {
+            s->stick_direct = true;
+            if (on_deck() && !s->prompt_style) s->prompt_style = 1;
+        }
+    }
     // Old profiles used one switch for both terms.
     if (!traced_set) s->traced_reflections = s->reflections;
     if (!audio_set) s->audio_mode = s->legacy_60 ? 1 : 0;
@@ -633,9 +693,9 @@ bool settings_save(const Settings *s, const char *path) {
     fprintf(f, "[mouse]\nmouse_look = %s\nsensitivity = %.2f\n\n", tf[s->mouse_look],
             (double)s->mouse_sens);
     fprintf(f, "[camera]\nresponsive_sticks = %s\nstick_speed = %d\nstick_dead_zone = %d\n"
-               "stick_curve = %s\n\n",
+               "stick_curve = %s\nmodern_pad = %s\ninvert_stick_y = %s\n\n",
             tf[s->stick_direct], s->stick_speed, s->stick_dead_zone,
-            g_stick_curves[s->stick_curve].id);
+            g_stick_curves[s->stick_curve].id, tf[s->use_modern_pad], tf[s->invert_stick_y]);
     fprintf(f, "[keyboard]\n");
     char name[64];
     for (int a = 0; a < ACT_COUNT; a++)
@@ -647,6 +707,10 @@ bool settings_save(const Settings *s, const char *path) {
     for (int a = 0; a < ACT_COUNT; a++)
         if (!g_actions[a].stick)
             fprintf(f, "%s = %s\n", g_actions[a].id, pad_id(s->pad[a]));
+    fprintf(f, "\n[reborn_controller]\n");
+    for (int a = 0; a < ACT_COUNT; a++)
+        if (!g_actions[a].stick)
+            fprintf(f, "%s = %s\n", g_actions[a].id, pad_id(s->modern_pad[a]));
     fclose(f);
     return true;
 }
@@ -702,13 +766,90 @@ static bool key_held(const bool *kb, uint32_t mouse_buttons, int code) {
     return code > 0 && code < SDL_SCANCODE_COUNT && kb[code];
 }
 
-void input_read(const Settings *s, SDL_Gamepad *pad, uint32_t mouse_buttons, InputState *out) {
+/* Latch ownership of held buttons across pause/resume. Include unbound
+ * face buttons, since A and B have fixed meanings in menus. */
+static uint64_t pad_bit(int code) {
+    if (code == PAD_TRIGGER_L || code == PAD_TRIGGER_R)
+        code = SDL_GAMEPAD_BUTTON_COUNT + code - PAD_TRIGGER_L;
+    return code >= 0 && code < 64 ? UINT64_C(1) << code : 0;
+}
+
+static uint64_t read_buttons(SDL_Gamepad *pad, bool modern, bool live, bool *any) {
+    static SDL_JoystickID device;
+    static uint64_t last, blocked;
+    static bool was_live;
+    SDL_JoystickID id = pad ? SDL_GetGamepadID(pad) : 0;
+    if (device != id || !modern) last = blocked = 0;
+    device = id;
+    uint64_t down = 0;
+    if (pad) {
+        for (int i = 0; i < SDL_GAMEPAD_BUTTON_COUNT; ++i)
+            if (pad_held(pad, i)) down |= pad_bit(i);
+        for (int i = 0; i < 2; ++i) {
+            uint64_t bit = pad_bit(PAD_TRIGGER_L + i);
+            int raw = SDL_GetGamepadAxis(pad, i ? SDL_GAMEPAD_AXIS_RIGHT_TRIGGER : SDL_GAMEPAD_AXIS_LEFT_TRIGGER);
+            if (raw > (modern ? ((last & bit) ? 4500 : 10500) : 16000)) down |= bit;
+        }
+    }
+    if (live != was_live) blocked |= last;
+    was_live = live;
+    last = down;
+    blocked &= down;
+    *any = down != 0;
+    return down & ~blocked;
+}
+
+/* The left stick always moves. Stick ownership persists after releasing
+ * a shoulder until the stick passes through centre. A held confirm must
+ * never leak into a shot or a door interaction when the wheel closes. */
+void input_wheel_focus(WheelFocus *focus, InputState *in, bool open) {
+    focus->confirm = open && (in->held[ACT_INTERACT] || in->held[ACT_R1]);
+    focus->stick = false;
+    int x = in->rx - 128, y = in->ry - 128, r2 = x*x + y*y;
+    if (open) {
+        focus->stick = r2 > 32*32;
+        focus->x = (float)x;
+        focus->y = (float)y;
+        focus->centre = true;
+        focus->fire = focus->use = focus->light = focus->reload = focus->quick = true;
+        in->buttons &= PAD_START;
+    }
+    if (focus->centre) {
+        if (!open && r2 <= 18*18) focus->centre = false;
+        in->rx = in->ry = 128;
+    }
+    focus->fire &= in->held[ACT_R1];
+    focus->use &= in->held[ACT_INTERACT];
+    if (focus->fire) in->buttons &= (uint16_t)~PAD_R1;
+    if (focus->use) in->held[ACT_INTERACT] = false;
+    focus->light &= in->held[ACT_FLASHLIGHT];
+    focus->reload &= in->held[ACT_RELOAD];
+    focus->quick &= in->held[ACT_USE_ITEM];
+    if (focus->light) in->held[ACT_FLASHLIGHT] = false;
+    if (focus->reload) in->held[ACT_RELOAD] = false;
+    if (focus->quick) in->held[ACT_USE_ITEM] = false;
+}
+
+void input_read(const Settings *s, SDL_Gamepad *pad, uint32_t mouse_buttons, bool live, InputState *out) {
     const bool *kb = SDL_GetKeyboardState(NULL);
     if (!kb[SDL_SCANCODE_RETURN] && !kb[SDL_SCANCODE_KP_ENTER]) fullscreen_enter = false;
     memset(out, 0, sizeof *out);
     bool *held = out->held;
+    bool modern = modern_pad_active(s);
+    uint64_t down = read_buttons(pad, modern, live, &out->any_pad);
+    /* In Desktop Mode Steam can mirror physical Deck buttons as desktop
+     * shortcuts and clicks. Give the native controller the same sample.
+     * Leave unrelated controllers, mouse-only and keyboard-only input alone. */
+    if (modern && pad && SDL_GetGamepadVendor(pad) == 0x28de && SDL_GetGamepadProduct(pad) == 0x1205) {
+        out->deck_input = out->any_pad;
+        for (int i = SDL_GAMEPAD_AXIS_LEFTX; i <= SDL_GAMEPAD_AXIS_RIGHTY; ++i)
+            if (abs(SDL_GetGamepadAxis(pad, (SDL_GamepadAxis)i)) > 6000) out->deck_input = true;
+    }
+    const int *bindings = modern ? s->modern_pad : s->pad;
     for (int a = 0; a < ACT_COUNT; a++) {
-        held[a] = pad_held(pad, s->pad[a]);
+        bool pressed = (down & pad_bit(bindings[a])) != 0;
+        held[a] = pressed && (!modern || live || a == ACT_OVERLAY);
+        if (out->deck_input) continue;
         for (int k = 0; k < KEY_SLOTS; k++)
             held[a] |= key_held(kb, mouse_buttons, s->key[a][k]);
     }
@@ -736,23 +877,49 @@ void input_read(const Settings *s, SDL_Gamepad *pad, uint32_t mouse_buttons, Inp
         stick_sprint = false;
         return;
     }
-    /* sticks override the keyboard only when deflected */
+    /* Menu navigation has its own layer. Never forward a remapped gameplay
+     * button to a PS1 dialog, or use the camera stick to navigate it. */
+    if (modern && !live) {
+        stick_sprint = false;
+        out->accept = (down & pad_bit(SDL_GAMEPAD_BUTTON_SOUTH));
+        out->back = (down & pad_bit(SDL_GAMEPAD_BUTTON_EAST));
+        int x = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTX);
+        int y = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTY);
+        if ((down & pad_bit(SDL_GAMEPAD_BUTTON_DPAD_UP)) || y < -18000) out->buttons |= PAD_UP;
+        if ((down & pad_bit(SDL_GAMEPAD_BUTTON_DPAD_DOWN)) || y > 18000) out->buttons |= PAD_DOWN;
+        if ((down & pad_bit(SDL_GAMEPAD_BUTTON_DPAD_LEFT)) || x < -18000) out->buttons |= PAD_LEFT;
+        if ((down & pad_bit(SDL_GAMEPAD_BUTTON_DPAD_RIGHT)) || x > 18000) out->buttons |= PAD_RIGHT;
+        if ((down & pad_bit(SDL_GAMEPAD_BUTTON_START))) out->buttons |= PAD_START;
+        return;
+    }
     const int dz = 6000;
     int16_t ax[4] = {SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTX),
                      SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTY),
                      SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTX),
                      SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTY)};
-    if (abs(ax[0]) > dz) out->lx = axis8(ax[0]);
-    if (abs(ax[1]) > dz) out->ly = axis8(ax[1]);
-    if (abs(ax[2]) > dz) out->rx = axis8(ax[2]);
-    if (abs(ax[3]) > dz) out->ry = axis8(ax[3]);
+    /* Only the radial dead zone in stick_shape should scale direct input.
+     * Gate each pair together so shallow diagonals don't snap to an axis. */
+    if (s->stick_direct) {
+        int radius = s->stick_dead_zone * 32767 / 100;
+        for (int i = 0; i <= 2; i += 2) {
+            int x = ax[i], y = ax[i+1];
+            if ((int64_t)x*x + (int64_t)y*y <= radius*radius) continue;
+            if (i) out->rx = axis8(x), out->ry = axis8(y);
+            else out->lx = axis8(x), out->ly = axis8(y);
+        }
+    } else {
+        if (abs(ax[0]) > dz) out->lx = axis8(ax[0]);
+        if (abs(ax[1]) > dz) out->ly = axis8(ax[1]);
+        if (abs(ax[2]) > dz) out->rx = axis8(ax[2]);
+        if (abs(ax[3]) > dz) out->ry = axis8(ax[3]);
+    }
     /* Sprint on a stick click latches until the left stick returns to
      * centre, so the stick doesn't have to stay pressed in while steering;
      * on any other button it is held. */
-    int sp = s->pad[ACT_SPRINT];
-    if (s->extras && s->sprint &&
+    int sp = bindings[ACT_SPRINT];
+    if ((s->modern_controls || (s->extras && s->sprint)) &&
         (sp == SDL_GAMEPAD_BUTTON_LEFT_STICK || sp == SDL_GAMEPAD_BUTTON_RIGHT_STICK)) {
-        if (pad_held(pad, sp))
+        if ((down & pad_bit(sp)))
             stick_sprint = true;
         else if (abs(ax[0]) <= dz && abs(ax[1]) <= dz)
             stick_sprint = false;

@@ -27,6 +27,8 @@ extern bool g_hd_text_trace;        /* diagnostic logging of text calls */
 
 /* Asset discovery (localization/locales, localization/fonts, ui_design/atlas) */
 bool hd_text_init_locale(const char *lang_code, LocPlatform plat);
+struct Settings;
+void hd_text_gamepad_icons(const struct Settings *settings);
 void hd_text_shutdown_locale(void);
 void hd_text_scan_loaded_banks(void);
 

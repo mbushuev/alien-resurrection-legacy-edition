@@ -592,7 +592,7 @@ void ALIEN_800519D0(CPU *c) {
 
 float g_cam_mouse_x, g_cam_mouse_y;
 int g_cam_mouse_age;
-bool g_stick_direct;
+bool g_stick_direct, g_modern_pad_look, g_invert_stick_y;
 int g_stick_dead_zone = 10;
 float g_cam_stick_curve = 1.5f;
 int g_cam_stick_speed = 150;
@@ -639,12 +639,18 @@ static void camera_stick(void) {
     stick_shape(rx, ry, g_cam_stick_curve, &x, &y);
     float k = 4096.0f * (float)g_cam_stick_speed / 100.0f;
     int32_t turn = (int32_t)lroundf(-x * k), look = (int32_t)lroundf(y * k);
-    if (mem_r8(OPTIONS + 0x0E))
+    if (g_modern_pad_look ? g_invert_stick_y : mem_r8(OPTIONS + 0x0E))
         look = -look;
-    if (axis_slot(2) == 0)
-        stick_to_slot(CMD_TURN, 2, turn);
-    if (axis_slot(3) == 1)
-        stick_to_slot(CMD_LOOK, 3, look);
+    if (axis_slot(2) == 0) {
+        if (g_modern_pad_look) mem_w32(CMD_TURN, (uint32_t)turn);
+        else stick_to_slot(CMD_TURN, 2, turn);
+    }
+    if (axis_slot(3) == 1) {
+        /* The guest can have a delayed, already inverted sample in this
+         * slot. Never let it kick the camera back on release. */
+        if (g_modern_pad_look) mem_w32(CMD_LOOK, (uint32_t)look);
+        else stick_to_slot(CMD_LOOK, 3, look);
+    }
 }
 
 /* Movement stick: the left stick's processed values (pad state +0x00
