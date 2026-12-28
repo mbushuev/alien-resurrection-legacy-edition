@@ -29,7 +29,7 @@ bool g_disable_path_rear = false;
 bool g_test_pt_phase = false, g_test_shadow_phase = false;
 bool g_disable_traced_reflections = false;
 bool g_disable_reflections = false, g_color_grading = true, g_ray_tracing = false, g_path_tracing = false;
-bool g_path_shadows = false;
+bool g_dynamic_shadows = true, g_path_shadows = false;
 
 typedef struct {
     float pos[3], span[3], color[3];
@@ -428,7 +428,7 @@ static void select_room_shadows(void) {
     S6.room_count = 0;
     uint32_t budget = g_contrast_lighting ? STAGE6_ROOM_SHADOWS : 2u;
     shadow_axes();
-    if (g_disable_room_shadows) return;
+    if (!g_dynamic_shadows || g_disable_room_shadows) return;
     for (uint32_t i = 0; i < S6.light_count; i++) {
         Stage6GpuLight *l = &S6.lights[i];
         if (l->flags & (STAGE6_LIGHT_SPOT | STAGE6_LIGHT_SEGMENT)) continue;
@@ -613,11 +613,13 @@ void stage6_sync_camera_lights(void) {
         L->flags = STAGE6_LIGHT_ACTIVE | STAGE6_LIGHT_SPOT | STAGE6_LIGHT_CAST_SHADOW;
         stage6_build_spot_matrix(S6.light_view_proj, L->pos, L->dir,
                                  STAGE6_LAMP_FOV, STAGE6_LAMP_NEAR * wscale, L->radius);
-        S6.has_shadow_caster = !g_disable_lamp_shadows;
+        /* Keep the spot flag for beam shading even when no depth map is used. */
+        S6.has_shadow_caster = g_dynamic_shadows && !g_disable_lamp_shadows;
     }
 
     if (valid && !g_disable_room_relight) {
         const float (*m)[4] = g_camera.view;
+        // Room connectivity still blocks light behind doors with shadows off.
         if (g_region==REGION_USA && g_contrast_lighting && !g_disable_room_shadows) {
             float eye[3];
             for (int j=0;j<3;j++)

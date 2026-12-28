@@ -35,10 +35,10 @@ int main(int argc, char **argv) {
     fclose(f);
     Settings s, t;
     settings_defaults(&s);
-    assert(s.crosshair == 4 && s.path_shadows);
+    assert(s.crosshair == 4 && s.dynamic_shadows && s.path_shadows);
     assert(settings_profile(&s) == PRESET_VANILLA && !s.extras);
     assert(settings_load(&s,argv[1]) && s.automap && s.enemy_damage_pct == 33);
-    assert(!s.reflections && !s.traced_reflections);
+    assert(!s.reflections && !s.traced_reflections && s.dynamic_shadows);
     settings_gate_extras(&s);
     assert(!s.automap && s.enemy_damage_pct == 100 && s.cpu_pct == 100);
     s.key[ACT_RELOAD][0] = BIND_WHEEL_UP;
@@ -58,8 +58,8 @@ int main(int argc, char **argv) {
     assert(s.legacy_60 && !s.legacy_balance && s.pgxp_world);
     assert(s.modern_lighting && s.contrast_lighting && s.lens_flares && s.crosshair == 4);
     assert(s.reflections && s.color_grading && s.ray_tracing && !s.path_tracing);
-    assert(s.path_shadows);
-    for (int bits=0;bits<64;bits++) {
+    assert(s.dynamic_shadows && s.path_shadows);
+    for (int bits=0;bits<128;bits++) {
         Settings r=s;
         r.reflections=(bits&1)!=0;
         r.color_grading=(bits&2)!=0;
@@ -67,13 +67,14 @@ int main(int argc, char **argv) {
         r.path_tracing=(bits&8)!=0;
         r.path_shadows=(bits&16)!=0;
         r.traced_reflections=(bits&32)!=0;
-        assert(settings_profile(&r)==((bits&47)==39 ? PRESET_LEGACY : PRESET_CUSTOM));
+        r.dynamic_shadows=(bits&64)!=0;
+        assert(settings_profile(&r)==(r.dynamic_shadows && (bits&47)==39 ? PRESET_LEGACY : PRESET_CUSTOM));
         assert(settings_save(&r,argv[1]));
         settings_defaults(&t);
         assert(settings_load(&t,argv[1]));
         assert(t.reflections==r.reflections && t.color_grading==r.color_grading && t.ray_tracing==r.ray_tracing);
         assert(t.path_tracing==r.path_tracing && t.path_shadows==r.path_shadows);
-        assert(t.traced_reflections==r.traced_reflections);
+        assert(t.traced_reflections==r.traced_reflections && t.dynamic_shadows==r.dynamic_shadows);
         assert(t.contrast_lighting && t.lens_flares);
     }
     s.contrast_lighting = false;

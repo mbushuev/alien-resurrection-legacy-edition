@@ -18,6 +18,7 @@ extern "C" {
 #endif
 
 extern bool g_modern_lighting;
+extern bool g_dynamic_shadows;
 extern bool g_contrast_lighting;
 extern bool g_lens_flares;
 extern bool g_trace_lighting;

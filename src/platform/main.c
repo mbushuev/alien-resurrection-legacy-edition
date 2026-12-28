@@ -937,7 +937,8 @@ static void apply_legacy_features(const Settings *c, bool live) {
     g_color_grading = want_lighting && c->color_grading;
     bool advanced = want_lighting && c->contrast_lighting;
     g_path_tracing = advanced && c->path_tracing;
-    g_path_shadows = g_path_tracing && c->path_shadows;
+    g_dynamic_shadows = want_lighting && c->dynamic_shadows;
+    g_path_shadows = g_dynamic_shadows && g_path_tracing && c->path_shadows;
     g_ray_tracing = advanced && (c->ray_tracing || c->path_tracing);
     g_lens_flares = want_lighting && c->lens_flares;
     g_contrast_lighting = want_lighting && c->contrast_lighting;
@@ -983,7 +984,7 @@ static void apply_live(void) {
         c->prompt_style != a->prompt_style || c->modern_controls != a->modern_controls ||
         c->modern_hud != a->modern_hud || c->crosshair != a->crosshair || c->pgxp != a->pgxp || c->modern_lighting != a->modern_lighting ||
         c->reflections != a->reflections || c->traced_reflections != a->traced_reflections || c->color_grading != a->color_grading || c->ray_tracing != a->ray_tracing ||
-        c->path_tracing != a->path_tracing || c->path_shadows != a->path_shadows ||
+        c->path_tracing != a->path_tracing || c->dynamic_shadows != a->dynamic_shadows || c->path_shadows != a->path_shadows ||
         c->contrast_lighting != a->contrast_lighting || c->lens_flares != a->lens_flares) {
         apply_legacy_features(c, true);
         LOGI("overlay", "Reborn features: hd_text=%d lang=%s prompts=%d controls=%d hud=%d lighting=%d contrast=%d flares=%d",
@@ -1872,6 +1873,7 @@ static void parse_args(int argc, char **argv) {
                    "  --contrast-lighting, --no-contrast-lighting (with modern lighting)\n"
                    "  --no-modern-controls, --classic-hud, --no-hd-text, --no-modern-lighting\n"
                    "  --no-room-relight, --no-room-masks, --no-room-shadows, --no-light-bounce, --no-light-specular  lighting diagnostics\n"
+                   "  --[no-]dynamic-shadows, --[no-]path-shadows (requires Path Tracing)\n"
                    "  --trace-lighting, --force-flashlight, --no-flashlight-shadows  diagnostics\n"
                    "  --pgxp-cpu --pgxp-cull --pgxp-cache --pgxp-depth --no-pgxp-depth --pgxp-tolerance 0..16\n"
                    "  --msaa off|2|4|8 --downsample off|box|lanczos --true-color --dither\n"
@@ -2244,6 +2246,8 @@ static void parse_args(int argc, char **argv) {
             g_test_pt_phase = true;
         } else if (!strcmp(a, "--test-shadow-phase")) {
             g_test_shadow_phase = true;
+        } else if (!strcmp(a, "--dynamic-shadows") || !strcmp(a, "--no-dynamic-shadows")) {
+            g_cfg.dynamic_shadows = !strcmp(a, "--dynamic-shadows");
         } else if (!strcmp(a, "--path-shadows")) {
             g_cfg.path_shadows = true;
         } else if (!strcmp(a, "--no-path-shadows")) {

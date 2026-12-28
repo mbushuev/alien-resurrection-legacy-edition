@@ -991,7 +991,7 @@ static void collect_room(int page) {
     view->options[0]=0;
     // Keep off-screen casters for the raster light atlas even when
     // tracing is disabled. Neither ray pass runs in that mode.
-    bool shadows=!g_disable_room_shadows && H.receivers[page].panels.count>0;
+    bool shadows=g_dynamic_shadows && !g_disable_room_shadows && H.receivers[page].panels.count>0;
     bool trace=g_ray_tracing;
     if (!g_contrast_lighting || g_disable_room_relight || !(trace || shadows)) return;
     memcpy(H.receivers[page].path_view,g_camera.view,sizeof H.receivers[page].path_view);
@@ -1319,7 +1319,7 @@ static void collect_panels(int page) {
     out->count=(float)count;
     // Recessed bulbs sit a few units behind the glowing cover.
     // Exclude the fixture itself from its shadow.
-    out->shadow_near=!g_disable_room_shadows ? 9*scale : 0;
+    out->shadow_near=g_dynamic_shadows && !g_disable_room_shadows ? 9*scale : 0;
     out->tan_half=2.5f;
     out->columns=PANEL_COLS;
     out->tile_size=PANEL_TILE;
@@ -1981,7 +1981,7 @@ static void flush_draws(void) {
     // buffer may be write-combined, so never read it back to OR in flags.
     if (has_world_3d && g_contrast_lighting && g_path_tracing)
         cache_light_cells(stage6_get_frame());
-    if (g_contrast_lighting && !g_disable_room_shadows && !g_disable_room_relight) {
+    if (g_dynamic_shadows && g_contrast_lighting && !g_disable_room_shadows && !g_disable_room_relight) {
         HwVertex *batch = H.verts;
         for (uint32_t i=0; i<H.ndraws; ++i) {
             const DrawCmd *d=H.draws+i;
@@ -2038,6 +2038,10 @@ static void flush_draws(void) {
                      (unsigned)mem_r8(0x800a4612u),g_path_tracing && H.section,
                      ray_direct, s6->has_shadow_caster);
         }
+        if (g_trace_lighting)
+            LOGI("shadow_pass", "%u %u %u %u", (unsigned)g_gpu_flip_counter,
+                 (unsigned)ray_direct, (unsigned)(!ray_direct && s6->has_shadow_caster),
+                 ray_direct ? 0u : (unsigned)s6->room_count);
         if (!ray_direct && s6->has_shadow_caster) shadow_pass(s6, at, false, clear);
         if (!ray_direct && s6->room_count) shadow_pass(s6, at, true, clear);
     }

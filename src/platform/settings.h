@@ -81,6 +81,7 @@ typedef struct Settings {
     bool color_grading;
     bool ray_tracing;
     bool path_tracing;
+    bool dynamic_shadows;    /* both flashlight and room lights, independent of tracing */
     bool path_shadows;       /* remembered preference, effective only with section PT */
     bool lens_flares;        /* blue anamorphic camera streaks */
     bool contrast_lighting;  /* stronger local lighting and material maps */

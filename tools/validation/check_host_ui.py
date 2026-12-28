@@ -2,7 +2,9 @@
 from pathlib import Path
 import json
 import re
-from check_russian_ui import strings
+from check_russian_ui import strings, main as check_source
+
+check_source()
 
 root = Path(__file__).resolve().parents[2] / "assets/localization/host_ui"
 formats = re.compile(r"%(?:%|[-+0]*\d*(?:\.\d+)?[diufs])")

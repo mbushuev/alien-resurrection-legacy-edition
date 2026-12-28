@@ -209,7 +209,8 @@ struct HostLanguage {
         loc = nullptr;
         const char *base = SDL_GetBasePath();
         if (!base || lang.size() != 2 || lang.find_first_not_of("abcdefghijklmnopqrstuvwxyz") != std::string::npos) return;
-        for (auto sub : {"localization/locales/", "localization/host_ui/"}) {
+        // A carried-over game translation may contain an older host menu.
+        for (auto sub : {"localization/host_ui/", "localization/locales/"}) {
             std::string path = std::string(base) + sub + lang + ".json";
             size_t bytes = 0;
             char *data = (char *)SDL_LoadFile(path.c_str(), &bytes);
@@ -228,6 +229,7 @@ static const char *tr(const char *text) {
     if (!text) return nullptr;
     if (host.loc) {
         const char *value = loc_ui(host.loc, text);
+        if (value == text && host.lang == "ru") return launcher_ru(text);
         // Translation files are editable. A string used as a format may
         // change its prose, but never its argument list or width.
         const char *a = text, *b = value;
@@ -1167,10 +1169,13 @@ void draw_settings(ImDrawList *dl) {
         L.tag = "Requires PGXP";
         L.tag_warn = true;
     }
-    if (toggle("Modern lighting & shadows", &c->modern_lighting,
-               "Per-pixel lighting and dynamic shadows require PGXP. Switch off to use the original vertex lighting."))
+    if (toggle("Modern lighting", &c->modern_lighting,
+               "Per-pixel lighting requires PGXP. Switch off to use the original vertex lighting."))
         mark(&c->modern_lighting);
     begin_children(c->modern_lighting);
+    if (toggle("Dynamic shadows", &c->dynamic_shadows,
+               "Cast shadows from the flashlight and room lights. Shadow Maps work without tracing."))
+        mark(&c->dynamic_shadows);
     if (toggle("Blue lens flares", &c->lens_flares,
                "Horizontal blue streaks from bright lights. Independent of high-contrast lighting."))
         mark(&c->lens_flares);
@@ -1198,14 +1203,14 @@ void draw_settings(ImDrawList *dl) {
                "Reflect nearby geometry with Ray Tracing or the loaded section, objects and particles with Path Tracing."))
         mark(&c->traced_reflections);
     end_children();
-    // Show the effective fallback without overwriting the user's PT preference.
-    bool selectable = method == 2 && c->pgxp && c->modern_lighting && c->contrast_lighting && !hw_only;
+    // Keep the PT preference while showing the effective state outside PT.
+    bool selectable = method == 2 && c->dynamic_shadows && c->pgxp &&
+                      c->modern_lighting && c->contrast_lighting && !hw_only;
     begin_children(selectable);
-    static const char *const shadows[] = {"Shadow Maps", "Path Tracing"};
-    int shadow = selectable && c->path_shadows;
-    if (choice("Shadow method", &shadow, shadows, 2,
-               "Shadow Maps use depth textures. Path Tracing tests rays to the lights. Switching shadows leaves indirect light and reflections unchanged.")) {
-        c->path_shadows = shadow != 0;
+    bool traced = selectable && c->path_shadows;
+    if (toggle("Traced shadows", &traced,
+               "Requires Dynamic shadows and Path Tracing. Off uses Shadow Maps and keeps indirect light and reflections.")) {
+        c->path_shadows = traced;
         mark(&c->path_shadows);
     }
     end_children();
