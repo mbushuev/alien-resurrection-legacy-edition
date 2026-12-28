@@ -34,6 +34,7 @@
 #include "render.h"
 #include "hd_text.h"
 #include "stage6_gpu.h"
+#include "light_cell.h"
 #include "texcache.h"
 #include "ray_scene.h"
 #include "section_scene.h"
@@ -1837,6 +1838,37 @@ static SDL_Rect resolve_bounds(void) {
     return (SDL_Rect){x0*H.S,y0*H.S,(x1-x0)*H.S,(y1-y0)*H.S};
 }
 
+// A perspective interpolant stays inside the convex hull of the three
+// receiver probes. A shared BSP leaf therefore gives the exact light mask
+// for the entire triangle. Straddling triangles retain the fragment walk.
+static void cache_light_cells(const Stage6FrameState *s) {
+    if (!s->cell_count || s->light_count<2) return;
+    for (unsigned i=0;i<H.ndraws;i++) {
+        const DrawCmd *d=H.draws+i;
+        if (!d->cached || d->layer!=LAYER_WORLD_3D || d->image || d->pass) continue;
+        for (unsigned k=d->first;k+2<d->first+d->count;k+=3) {
+            const HwVertex *v=H.verts+k;
+            float a[3][3];
+            for (int j=0;j<3;j++) {
+                const float *p=v[j].view_pos;
+                float scale=1.0f-fminf(4.0f/sqrtf(fmaxf(panel_dot(p,p),1e-8f)),0.025f);
+                for (int q=0;q<3;q++) {
+                    const float *row=s->view_to_world[q];
+                    a[j][q]=panel_dot(row,p)*scale+row[3];
+                }
+            }
+            uint32_t mask;
+            if (light_cell_mask(s->cells,s->cell_count,a,&mask)) {
+                // Cached materials do not use the PS1 texture window.
+                for (int j=0;j<3;j++) {
+                    H.verts[k+j].info[0]|=1u<<31;
+                    H.verts[k+j].info[2]=mask;
+                }
+            }
+        }
+    }
+}
+
 static void flush_draws(void) {
     if (!H.ndraws) {
         H.nverts = 0;
@@ -1846,13 +1878,26 @@ static void flush_draws(void) {
     ensure_cmd();
     remember_scene();
     H.draw_count += H.ndraws;
-    /* upload vertices */
-    uint32_t bytes = H.nverts * (uint32_t)sizeof(HwVertex), at;
-    bool cycle;
-    uint8_t *p = stage_map(H.vtb, &H.vtb_off, VTB_SIZE, bytes, 256, &at, &cycle);
-    memcpy(p, H.verts, bytes);
+    bool use_s6_any = false;
+    bool has_world_3d = false, has_weapon = false;
+    if (g_modern_lighting && H.light_ssbo && H.light_tb && H.variants[H.samples].s6_pipe[0][0]) {
+        for (uint32_t i = 0; i < H.ndraws; i++) {
+            DrawCmd *d = &H.draws[i];
+            if (!d->image && ((d->layer == LAYER_WORLD_3D) || d->layer == LAYER_VIEWMODEL_3D)) {
+                use_s6_any = true;
+                if (d->layer == LAYER_WORLD_3D) has_world_3d = true;
+                else has_weapon = true;
+            }
+        }
+        if (use_s6_any)
+            stage6_sync_camera_lights();
+    }
+    // Finish tagging the CPU copy after remember_scene. The upload
+    // buffer may be write-combined, so never read it back to OR in flags.
+    if (has_world_3d && g_contrast_lighting && g_path_tracing)
+        cache_light_cells(stage6_get_frame());
     if (g_contrast_lighting && !g_disable_room_shadows && !g_disable_room_relight) {
-        HwVertex *batch = (HwVertex *)p;
+        HwVertex *batch = H.verts;
         for (uint32_t i=0; i<H.ndraws; ++i) {
             const DrawCmd *d=H.draws+i;
             if (!shadow_caster(d) || d->sy>=240 || (unsigned)d->sx>=768) continue;
@@ -1866,37 +1911,27 @@ static void flush_draws(void) {
             }
         }
     }
+    uint32_t bytes = H.nverts * (uint32_t)sizeof(HwVertex), at;
+    bool cycle;
+    uint8_t *p = stage_map(H.vtb, &H.vtb_off, VTB_SIZE, bytes, 256, &at, &cycle);
+    memcpy(p, H.verts, bytes);
     SDL_UnmapGPUTransferBuffer(H.dev, H.vtb);
     SDL_GPUCopyPass *cp = SDL_BeginGPUCopyPass(H.cmd);
     SDL_GPUTransferBufferLocation src = {H.vtb, at};
     SDL_GPUBufferRegion dst = {H.vbuf, at, bytes};
     SDL_UploadToGPUBuffer(cp, &src, &dst, cycle);
-    bool use_s6_any = false;
-    bool has_world_3d = false, has_weapon = false;
-    if (g_modern_lighting && H.light_ssbo && H.light_tb && H.variants[H.samples].s6_pipe[0][0]) {
-        for (uint32_t i = 0; i < H.ndraws; i++) {
-            DrawCmd *d = &H.draws[i];
-            if (!d->image && ((d->layer == LAYER_WORLD_3D) || d->layer == LAYER_VIEWMODEL_3D)) {
-                use_s6_any = true;
-                if (d->layer == LAYER_WORLD_3D) has_world_3d = true;
-                else has_weapon = true;
-            }
-        }
-        if (use_s6_any) {
-            /* Sync scene lights with THIS frame's exact g_camera.view (zero 1-frame camera lag!) */
-            stage6_sync_camera_lights();
-            const Stage6FrameState *s6 = stage6_get_frame();
-            uint32_t lbytes = s6->cell_count
-                ? (uint32_t)(sizeof s6->lights + s6->cell_count * sizeof s6->cells[0])
-                : s6->light_count * (uint32_t)sizeof(Stage6GpuLight);
-            void *lp = lbytes ? SDL_MapGPUTransferBuffer(H.dev, H.light_tb, true) : NULL;
-            if (lp) {
-                memcpy(lp, s6, lbytes);
-                SDL_UnmapGPUTransferBuffer(H.dev, H.light_tb);
-                SDL_GPUTransferBufferLocation lsrc = {H.light_tb, 0};
-                SDL_GPUBufferRegion ldst = {H.light_ssbo, 0, lbytes};
-                SDL_UploadToGPUBuffer(cp, &lsrc, &ldst, true);
-            }
+    if (use_s6_any) {
+        const Stage6FrameState *s6 = stage6_get_frame();
+        uint32_t lbytes = s6->cell_count
+            ? (uint32_t)(sizeof s6->lights + s6->cell_count * sizeof s6->cells[0])
+            : s6->light_count * (uint32_t)sizeof(Stage6GpuLight);
+        void *lp = lbytes ? SDL_MapGPUTransferBuffer(H.dev, H.light_tb, true) : NULL;
+        if (lp) {
+            memcpy(lp, s6, lbytes);
+            SDL_UnmapGPUTransferBuffer(H.dev, H.light_tb);
+            SDL_GPUTransferBufferLocation lsrc = {H.light_tb, 0};
+            SDL_GPUBufferRegion ldst = {H.light_ssbo, 0, lbytes};
+            SDL_UploadToGPUBuffer(cp, &lsrc, &ldst, true);
         }
     }
     SDL_EndGPUCopyPass(cp);

@@ -17,9 +17,14 @@ typedef struct {
     unsigned repeats;
     bool large;
 } Record;
+
+// Keep the binning loop on compact metadata instead of walking the
+// 848-byte materials at every level of the dynamic tree.
+typedef struct { float lo[3], hi[3]; unsigned n; } Bin;
+typedef struct { const RayFace *face; float center[3]; Bin box; } Item;
 static struct {
     Record cache[SETS][WAYS];
-    Record *active[RAY_LIMIT];
+    Item *active[RAY_LIMIT], items[RAY_LIMIT];
     unsigned count;
     struct { float lo[3], hi[3]; } doors[96];
     unsigned door_count;
@@ -136,15 +141,22 @@ static bool in_door(const float p[3]) {
 typedef struct {
     RayNode *node;
     RayFace *face;
-    Record **active;
+    Item **active;
     unsigned used;
     bool immutable;
 } Builder;
 
-// The static level is built only once. Prefer separating walls and
-// floors to cutting through long thin corridors at their midpoint.
-// Dynamic geometry keeps the cheap linear partition.
-typedef struct { float lo[3], hi[3]; unsigned n; } Bin;
+static Item *item(Item *r, const RayFace *f) {
+    r->face=f;
+    r->box.n=1;
+    for (int j=0;j<3;j++) {
+        float a=f->a[j], b=a+f->ab[j], c=a+f->ac[j];
+        r->center[j]=a+(f->ab[j]+f->ac[j])/3;
+        r->box.lo[j]=fminf(a,fminf(b,c));
+        r->box.hi[j]=fmaxf(a,fmaxf(b,c));
+    }
+    return r;
+}
 static void merge(Bin *b, const Bin *a) {
     if (!a->n) return;
     if (!b->n) { *b=*a; return; }
@@ -158,7 +170,7 @@ static float cost(const Bin *b) {
     float x=b->hi[0]-b->lo[0], y=b->hi[1]-b->lo[1], z=b->hi[2]-b->lo[2];
     return (x*y+x*z+y*z)*b->n;
 }
-static void partition_plane(Record **r,unsigned n,const float *lo,const float *hi,
+static void partition_plane(Item **r,unsigned n,const float *lo,const float *hi,
                             int *axis, float *pivot) {
     enum { BINS=8 };
     Bin bins[3][BINS]={0};
@@ -166,16 +178,9 @@ static void partition_plane(Record **r,unsigned n,const float *lo,const float *h
     for (int j=0;j<3;j++)
         scale[j]=hi[j]>lo[j] ? BINS/(hi[j]-lo[j]) : 0;
     for (unsigned i=0;i<n;i++) {
-        const RayFace *f=&r[i]->face;
-        Bin box={.n=1};
-        for (int j=0;j<3;j++) {
-            float a=f->a[j], b=a+f->ab[j], c=a+f->ac[j];
-            box.lo[j]=fminf(a,fminf(b,c));
-            box.hi[j]=fmaxf(a,fmaxf(b,c));
-        }
         for (int j=0;j<3;j++) {
             unsigned k=(unsigned)((r[i]->center[j]-lo[j])*scale[j]);
-            merge(&bins[j][k<BINS ? k : BINS-1],&box);
+            merge(&bins[j][k<BINS ? k : BINS-1],&r[i]->box);
         }
     }
     for (int j=0;j<3;j++) {
@@ -205,7 +210,7 @@ static unsigned split(Builder *dst, unsigned first, unsigned end, unsigned depth
     if (end-first<=3) {
         uint32_t opaque=UINT32_MAX;
         for (unsigned i=first;i<end;++i) {
-            const RayFace *f=&dst->active[i]->face;
+            const RayFace *f=dst->active[i]->face;
             dst->face[i]=*f;
             for (int k=0;k<128;k++) opaque&=f->cut[k];
             for (int j=0;j<3;++j) {
@@ -231,10 +236,10 @@ static unsigned split(Builder *dst, unsigned first, unsigned end, unsigned depth
     for (int j=1;j<3;++j) if (hi[j]-lo[j]>hi[axis]-lo[axis]) axis=j;
     unsigned mid=first;
     float pivot=0.5f*(lo[axis]+hi[axis]);
-    if (dst->immutable && end-first>=8)
+    if (end-first>=(dst->immutable ? 8u : 12u))
         partition_plane(dst->active+first,end-first,lo,hi,&axis,&pivot);
     for (unsigned i=first;i<end;++i) {
-        Record *r=dst->active[i];
+        Item *r=dst->active[i];
         if (r->center[axis]<pivot) { dst->active[i]=dst->active[mid]; dst->active[mid++]=r; }
     }
     if (mid==first || mid==end || depth>=22) mid=(first+end)/2;
@@ -252,24 +257,23 @@ static unsigned split(Builder *dst, unsigned first, unsigned end, unsigned depth
 unsigned ray_scene_index(RayNode *nodes, RayFace *dst, const RayFace *faces, unsigned count, bool immutable) {
     if (!count || count > SECTION_LIMIT) return 0;
     // Keep hot per-frame work out of the system allocator.
-    static Record moving[RAY_LIMIT];
+    static RayFace moving[RAY_LIMIT];
     if (!immutable && count>RAY_LIMIT) return 0;
-    Record *records=immutable ? malloc(count*sizeof *records) : moving;
-    Record **active=immutable ? malloc(count*sizeof *active) : R.active;
-    if (immutable && (!records || !active)) {
-        free(records);
+    RayFace *source=immutable ? malloc(count*sizeof *source) : moving;
+    Item *items=immutable ? malloc(count*sizeof *items) : R.items;
+    Item **active=immutable ? malloc(count*sizeof *active) : R.active;
+    if (immutable && (!source || !items || !active)) {
+        free(source);
+        free(items);
         free(active);
         return 0;
     }
-    for (unsigned i=0;i<count;++i) {
-        active[i]=records+i;
-        records[i].face=faces[i];
-        for (int j=0;j<3;++j)
-            records[i].center[j]=faces[i].a[j]+(faces[i].ab[j]+faces[i].ac[j])/3;
-    }
+    // The section builder uses the same array for input and output.
+    memcpy(source,faces,count*sizeof *source);
+    for (unsigned i=0;i<count;++i) active[i]=item(items+i,source+i);
     Builder builder={nodes,dst,active,0,immutable};
     split(&builder,0,count,0);
-    if (immutable) { free(records); free(active); }
+    if (immutable) { free(source); free(items); free(active); }
     return builder.used;
 }
 
@@ -279,7 +283,10 @@ size_t ray_scene_build(RayTree *dst, unsigned *nodes, unsigned *retained) {
     for (unsigned i=0; i<SETS; ++i)
         for (unsigned j=0; j<WAYS; ++j) {
             Record *p=&R.cache[i][j];
-            if (p->repeats && p->seen==R.frame) R.active[count++]=p;
+            if (p->repeats && p->seen==R.frame) {
+                R.active[count]=item(R.items+count,&p->face);
+                count++;
+            }
         }
     for (unsigned i=0; i<SETS && count<RAY_LIMIT; ++i)
         for (unsigned j=0; j<WAYS && count<RAY_LIMIT; ++j) {
@@ -289,8 +296,10 @@ size_t ray_scene_build(RayTree *dst, unsigned *nodes, unsigned *retained) {
             for (int k=0;k<3;++k) {
                 float d=R.eye[k]-p->center[k]; d2+=d*d;
             }
-            if (d2<1400*1400 && !in_door(p->center) && ((unsigned)p->face.a[3]>>24)!=2)
-                R.active[count++]=p;
+            if (d2<1400*1400 && !in_door(p->center) && ((unsigned)p->face.a[3]>>24)!=2) {
+                R.active[count]=item(R.items+count,&p->face);
+                count++;
+            }
         }
     if (count) split(&builder,0,count,0);
     *nodes=builder.used;

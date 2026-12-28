@@ -650,7 +650,7 @@ void main() {
             if (face_cos <= 0.0) continue;
             if (!beam && L.mask != 0u && u.cell_count != 0u) {
                 if (!have_cell) {
-                    cell_lights = room_light_set(v_world_pos);
+                    cell_lights = (v_info.x & (1u<<31)) != 0u ? v_info.z : room_light_set(v_world_pos);
                     have_cell = true;
                 }
                 if ((cell_lights & L.mask) == 0u) continue;

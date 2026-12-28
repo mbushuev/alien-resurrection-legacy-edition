@@ -67,6 +67,9 @@ void main() {
     vec4 residual=abs(depths-z);
     bool edge=paired && max(max(residual.x,residual.y),max(residual.z,residual.w))>0.04*z;
     int lensCount=edge ? 4 : samples;
+    // Small isolated receivers also have too little same-plane support
+    // for the two ambient rays. Complete the other two azimuths there.
+    int ambientCount=edge ? 4 : samples;
     bool contact=false;
     float shadowTravel=0.0, exposure=0.0;
     // Keep the centroid on the emitter when moving. Independent radii
@@ -76,9 +79,11 @@ void main() {
     if (u.reuse.y>0.0) {
         vec3 a=normalize(cross(N,abs(N.z)<0.95 ? vec3(0,0,1) : vec3(0,1,0)));
         vec3 b=cross(N,a);
-        for(int k=0;k<samples;k++) {
-            vec2 t=k==0 ? uv : other;
-            vec3 ray=N*sqrt(k==0 ? 1.0-xi.x : xi.x)+a*t.x+b*t.y;
+        for(int k=0;k<ambientCount;k++) {
+            float r=k<2 ? xi.x : fract(xi.x+0.5);
+            vec2 t=(k&1)==0 ? uv : other;
+            if(k>=2) t=disk(vec2(k==2 ? r : 1.0-r,xi.y+(k==2 ? 0.25 : 0.75)));
+            vec3 ray=N*sqrt((k&1)==0 ? 1.0-r : r)+a*t.x+b*t.y;
             if(blocker(start,ray,64.0)>0.0) ao|=1u<<k;
         }
     }
@@ -137,7 +142,7 @@ void main() {
     // cycle has been seen a stationary surface gives the same answer
     // every frame. Still trace both tests, so doors and actors can move.
     uvec2 bits=uvec2(torch,ao);
-    uvec2 added=uvec2(uint(lensCount),uint(samples));
+    uvec2 added=uvec2(uint(lensCount),uint(ambientCount));
     uvec2 counts=added;
     // Each half stores an exact integer up to 2047. Keep three bits
     // above each byte for the receiver normal in world space.
@@ -166,7 +171,7 @@ void main() {
             keep.x*=1.0-smoothstep(0.20,1.15,max(shadowTravel,exposure/lensRadius));
             counts+=min(min(age,uvec2(round(keep))),uvec2(8u)-added);
             bits|=(uvec2(last.xy)<<added)&((uvec2(1u)<<counts)-1u);
-        } else if (paired && u.reuse.y>0.0) {
+        } else if (paired && !edge && u.reuse.y>0.0) {
             // At the leading screen edge no previous hemisphere is
             // available. Complete two more strata here instead of
             // carrying a noisy first estimate across the whole wall.

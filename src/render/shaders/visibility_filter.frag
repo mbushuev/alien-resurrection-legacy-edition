@@ -52,6 +52,7 @@ void main() {
     // Signed depth encodes subpixel blocker separation without losing
     // any depth precision or using an additional render target.
     bool closeBlocker=raw.w<0.0;
+    float nearWeight=closeBlocker ? 1.0 : 0.0;
     float contact=smoothstep(3.0,8.0,c.z)*abs(2.0*c.x-1.0);
     for(int y=-3;y<=3;y++) for(int x=-3;x<=3;x++) {
         int d=x*x+y*y;
@@ -69,6 +70,7 @@ void main() {
         // An isolated binary sample does not establish a contact edge.
         // Count agreement on this plane before trusting a hard centre.
         disk+=vec2(tap.x,1.0)*w.y;
+        if(v.w<0.0) nearWeight+=w.y;
         agreement+=w.x*(1.0-smoothstep(0.06,0.36,abs(c.x-tap.x)));
         w.x*=1.0-0.85*smoothstep(0.48,0.94,abs(c.x-tap.x))*smoothstep(1.0,8.0,c.z);
         w.x*=1.0-0.74*contact*smoothstep(0.06,0.46,abs(c.x-tap.x));
@@ -88,7 +90,13 @@ void main() {
     // matching surfaces, using the previous spatially integrated result.
     if (moving) {
         float hard=smoothstep(1.75,4.50,agreement)*smoothstep(0.35,0.93,abs(2.0*c.x-1.0));
-        result.x=mix(disk.x/disk.y,result.x,closeBlocker ? 1.0 : hard);
+        // A hit on a close blocker stays sharp. On the lit side of a
+        // narrow silhouette, keep some of that kernel while its same-plane
+        // neighbours still see the blocker. This avoids jumping straight
+        // to the wide disk when the last ray clears a rung.
+        float nearSupport=smoothstep(0.025,0.26,nearWeight/disk.y);
+        float contactWeight=closeBlocker ? mix(0.75,1.0,nearSupport) : 0.86*nearSupport;
+        result.x=mix(disk.x/disk.y,result.x,max(contactWeight,hard));
         vec4 v=vec4(eye*c.w,1);
         vec4 world=vec4(dot(u.world[0],v),dot(u.world[1],v),dot(u.world[2],v),1);
         vec3 q=vec3(dot(u.old_view[0],world),dot(u.old_view[1],world),dot(u.old_view[2],world));
@@ -142,7 +150,7 @@ void main() {
             // to distinguish that expansion from a lateral sweep.
             float travel=abs(dot(u.old_view[2],vec4(u.world[0].w,u.world[1].w,u.world[2].w,1)));
             float advance=smoothstep(8.0,48.0,travel);
-            float history=mix(mix(0.985,0.91,pan),0.985,advance);
+            float history=mix(mix(0.985,0.84,pan),0.995,advance);
             float motion=smoothstep(0.6,4.3,u.old_rect.w);
             vec2 keep=vec2(mix(0.96,0.20,motion)*u.path.w,history)*
                 (1.0-smoothstep(vec2(0.25,0.18),vec2(0.50,0.36),diff));
