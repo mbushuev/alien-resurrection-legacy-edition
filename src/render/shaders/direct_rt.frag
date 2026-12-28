@@ -9,9 +9,10 @@ layout(location=0) in vec2 v_uv;
 layout(location=0) out vec4 o_soft;
 layout(location=1) out vec4 o_room;
 
-bool occluded(vec3 p,vec3 d,float t) {
-    if (u.options.x>0.0 && blocked_local(p,d,t)) return true;
-    return u.path.x>0.0 && blocked_section(p,d,t);
+float blocker(vec3 p,vec3 d,float t) {
+    float hit=u.options.x>0.0 ? blocked_local(p,d,t) : 0.0;
+    if (hit>0.0 || u.path.x<=0.0) return hit;
+    return blocked_section(p,d,t);
 }
 vec2 disk(vec2 xi) {
     float a=6.2831853*xi.y;
@@ -26,7 +27,7 @@ void main() {
     o_room=vec4(0);
     vec2 shift;
     vec4 s=receiver_tap(v_uv*vec2(384,240),u.cam.zw,shift);
-    if (s.w<=0.0 || length(s.xyz)<0.1) return;
+    if (s.w<=0.0 || length(s.xyz)<0.04) return;
     vec3 eye=vec3((v_uv*vec2(384,240)-u.cam.xy)/u.cam.zw,1);
     vec3 n=normalize(s.xyz);
     if(dot(n,eye)>0.0) n=-n;
@@ -58,13 +59,21 @@ void main() {
     vec2 other=disk(vec2(1.0-xi.x,xi.y+0.5));
     uint ao=0u;
     uint torch=0u;
+    // A rung or a vent may have very few neighbours on its own plane.
+    // Integrate a second diameter there instead of blurring across it.
+    vec4 depths=textureGather(surface,v_uv,3);
+    vec4 residual=abs(depths-z);
+    bool edge=paired && max(max(residual.x,residual.y),max(residual.z,residual.w))>0.04*z;
+    int lensCount=edge ? 4 : samples;
+    bool contact=false;
+    const float lensRadius=2.15; // world units
     if (u.reuse.y>0.0) {
         vec3 a=normalize(cross(N,abs(N.z)<0.95 ? vec3(0,0,1) : vec3(0,1,0)));
         vec3 b=cross(N,a);
         for(int k=0;k<samples;k++) {
             vec2 t=k==0 ? uv : other;
             vec3 ray=N*sqrt(k==0 ? 1.0-xi.x : xi.x)+a*t.x+b*t.y;
-            if(occluded(start,ray,64.0)) ao|=1u<<k;
+            if(blocker(start,ray,64.0)>0.0) ao|=1u<<k;
         }
     }
     uvec3 mask=uvec3(0);
@@ -82,15 +91,23 @@ void main() {
         // too, or a wall beyond the diffuse radius becomes transparent.
         if(d2<1.0 || d2>=(beam ? 1.0 : u.grid.z)*l.pos.w*l.pos.w || dot(delta,N)<0.0) continue;
         if(beam && dot(-delta,l.axis.xyz)<l.axis.w*sqrt(d2)) continue;
-        for(int k=0;k<(beam ? samples : 1);k++) {
+        for(int k=0;k<(beam ? lensCount : 1);k++) {
             vec3 v=delta;
             if(beam) {
-                vec2 t=k==0 ? uv : other;
-                v+=4.5*(normalize(m[0])*t.x+normalize(m[1])*t.y);
+                vec2 t=(k&1)==0 ? uv : other;
+                if(k>=2) t=vec2(-t.y,t.x);
+                v+=lensRadius*(normalize(m[0])*t.x+normalize(m[1])*t.y);
             }
             float d=length(v);
-            if(!occluded(start,v/d,d-0.55)) continue;
-            if (beam) torch|=1u<<k;
+            float gap=blocker(start,v/d,d-0.55);
+            if(gap<=0.0) continue;
+            if (beam) {
+                torch|=1u<<k;
+                // Similar triangles give R * gap / (d-gap) at the receiver.
+                // Keep subpixel penumbrae sharp. The actual coverage still
+                // comes from the disk rays, even across a floor/wall seam.
+                contact=contact || lensRadius*gap*(1.5*u.cam.w)<range*(d-gap);
+            }
             // Keep constant channel indices for FXC.
             else if (i<22) mask.x|=1u<<i;
             else if (i<44) mask.y|=1u<<(i-22);
@@ -101,7 +118,7 @@ void main() {
     // cycle has been seen a stationary surface gives the same answer
     // every frame. Still trace both tests, so doors and actors can move.
     uvec2 bits=uvec2(torch,ao);
-    uvec2 added=uvec2(uint(samples));
+    uvec2 added=uvec2(uint(lensCount),uint(samples));
     uvec2 counts=added;
     // Each half stores an exact integer up to 2047. Keep three bits
     // above each byte for the receiver normal in world space.
@@ -120,17 +137,30 @@ void main() {
             float scale=1.0;
             if (u.grid.w==0.0)
                 scale+=dot(old_slope(N,q),((vec2(prev)+0.5)/grid-st)*vec2(384,240));
-            float match=1.0-smoothstep(0.003,0.022,abs(last.w*scale-q.z)/q.z);
+            float match=1.0-smoothstep(0.003,0.022,abs(abs(last.w)*scale-q.z)/q.z);
             float turn=smoothstep(0.004,0.050,length(st-v_uv));
             vec3 gap=floor(last.xyz/256.0)-surfaceCode;
             match*=1.0-smoothstep(2.0,7.0,dot(gap,gap));
             uint previous=uint(last.z)&255u;
             uvec2 age=uvec2(previous&15u,previous>>4u);
-            vec2 keep=match*vec2(u.path.w,1.0)*mix(vec2(7.0),vec2(1.0,4.0),turn);
+            vec2 keep=match*vec2(u.path.w,1.0)*mix(vec2(7.0),vec2(4.0,6.0),turn);
             counts+=min(min(age,uvec2(round(keep))),uvec2(8u)-added);
             bits|=(uvec2(last.xy)<<added)&((uvec2(1u)<<counts)-1u);
+        } else if (paired && u.reuse.y>0.0) {
+            // At the leading screen edge no previous hemisphere is
+            // available. Complete two more strata here instead of
+            // carrying a noisy first estimate across the whole wall.
+            vec3 a=normalize(cross(N,abs(N.z)<0.95 ? vec3(0,0,1) : vec3(0,1,0)));
+            vec3 b=cross(N,a);
+            float r=fract(xi.x+0.5);
+            for (int j=0;j<2;j++) {
+                vec2 t=disk(vec2(r,xi.y+0.25+float(j)*0.5));
+                if (blocker(start,N*sqrt(1.0-r)+a*t.x+b*t.y,64.0)>0.0) bits.y|=4u<<j;
+                r=1.0-r;
+            }
+            counts.y=4u;
         }
     }
-    o_soft=vec4(vec3(vec2(bits),float(counts.x+counts.y*16u))+256.0*surfaceCode,z);
+    o_soft=vec4(vec3(vec2(bits),float(counts.x+counts.y*16u))+256.0*surfaceCode,contact ? -z : z);
     o_room=vec4(vec3(mask),z);
 }

@@ -51,7 +51,7 @@ vec3 direct_sample(vec3 x,vec3 n,float r,vec3 wo,vec3 pigment,bool character) {
     }
     if (total<=0.0) return vec3(0);
     float limit=distance_to_light-1.0;
-    if ((u.options.x>0.0 && blocked_local(x,toward,limit)) || blocked_section(x,toward,limit)) return vec3(0);
+    if ((u.options.x>0.0 && blocked_local(x,toward,limit)>0.0) || blocked_section(x,toward,limit)>0.0) return vec3(0);
     vec3 response=pigment*pigment*0.72;
     if (character) {
         // A character in the reflected view still catches the lamp

@@ -50,8 +50,8 @@ void main() {
     float neutral = 1.0 - smoothstep(0.08, 0.32, high-low);
     float metal = mix(0.065, 1.0, smoothstep(0.0, 0.42, low)) * neutral;
     if ((flags & 3u) != 1u) metal = 0.0;
-    // Thin overlapping painted strips cannot resolve a reliable
-    // normal at this scale. Keep their depth for occlusion only.
+    // Keep the receiver plane on thin painted strips for direct shadows.
+    // The short vector stays below the indirect and glossy cutoff.
     bool marking = (flags & (1024u | 2048u)) != 0u;
-    o_col = vec4(marking ? vec3(0) : v_normal * (0.25 + 0.75 * metal * finish_scale), v_depth);
+    o_col = vec4(v_normal * (marking ? 0.0625 : 0.25 + 0.75 * metal * finish_scale), v_depth);
 }

@@ -520,6 +520,9 @@ void stage6_sync_camera_lights(void) {
 
     S6.light_count = 0;
     S6.has_shadow_caster = false;
+    S6.metric_y = 1.0f;
+    S6.eye_z = 0;
+    bool valid = g_camera.view_valid && camera_inverse(g_camera.view, wscale);
 
     /* Keep a fixed light frustum through the entire warm-up. Offset
      * the source just below the eye to reveal contact and parallax. */
@@ -532,6 +535,16 @@ void stage6_sync_camera_lights(void) {
         L->dir[0] = -0.020f;
         L->dir[1] = -0.015f;
         L->dir[2] = 1.0f;
+        if (g_contrast_lighting && valid) {
+            /* The projection origin is behind the player's head. Place the
+             * lens near the shoulder in world units, then aim it back at
+             * the sight line. The Y row of the game view contains aspect. */
+            L->pos[0] = 22.0f * wscale;
+            L->pos[1] = 21.0f * wscale / S6.metric_y;
+            L->pos[2] = S6.eye_z;
+            L->dir[0] = -L->pos[0] / (580.0f * wscale);
+            L->dir[1] = -L->pos[1] / (580.0f * wscale);
+        }
         vec3_norm(L->dir);
         L->radius = STAGE6_LAMP_RANGE * wscale;
         /* Match the cool bias of the native 154/174/181 light. */
@@ -542,16 +555,14 @@ void stage6_sync_camera_lights(void) {
          * tick. Keep the range and shadow map stable through the fade. */
         L->intensity = 1.46f * (charge * (1.35f - 0.35f*charge));
         L->cos_inner = 0.981f;
-        L->cos_outer = 0.864f;
+        L->cos_outer = g_contrast_lighting ? 0.817f : 0.864f;
         L->flags = STAGE6_LIGHT_ACTIVE | STAGE6_LIGHT_SPOT | STAGE6_LIGHT_CAST_SHADOW;
         stage6_build_spot_matrix(S6.light_view_proj, L->pos, L->dir,
                                  STAGE6_LAMP_FOV, STAGE6_LAMP_NEAR * wscale, L->radius);
         S6.has_shadow_caster = !g_disable_lamp_shadows;
     }
 
-    S6.metric_y = 1.0f;
-    S6.eye_z = 0;
-    if (g_camera.view_valid && camera_inverse(g_camera.view, wscale) && !g_disable_room_relight) {
+    if (valid && !g_disable_room_relight) {
         const float (*m)[4] = g_camera.view;
         if (g_region==REGION_USA && g_contrast_lighting && !g_disable_room_shadows) {
             float eye[3];

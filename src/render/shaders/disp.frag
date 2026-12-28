@@ -43,6 +43,20 @@ float kernel(float x, uint mode) {
     return sin(a)*sin(a*0.5)*2.0/(a*a);
 }
 
+// Consecutive Lanczos-2 taps share a sine and a quadrature pair.
+// Evaluate the nearer end first to avoid cancellation at f close to 1.
+vec4 taps(float f, uint mode) {
+    if (mode == 2u)
+        return vec4(kernel(-1.0-f,mode),kernel(-f,mode),kernel(1.0-f,mode),kernel(2.0-f,mode));
+    float t = min(f, 1.0-f);
+    float a = t*3.14159265;
+    vec2 h = vec2(cos(0.5*a),sin(0.5*a));
+    vec4 x = vec4(1.0+t,t,1.0-t,2.0-t)*3.14159265;
+    vec4 w = (2.0*sin(a))*vec4(-h.x,h.y,h.x,-h.y)/max(x*x,vec4(1e-10));
+    if (t < 0.0001) w.y = 1.0;
+    return f <= 0.5 ? w : w.wzyx;
+}
+
 void resolve_scene() {
     vec2 size = u.rect.zw*(u.rgb24 != 0u ? 1.0 : u.scale);
     ivec2 extent = ivec2(size);
@@ -71,25 +85,24 @@ void resolve_scene() {
     pos -= 0.5;
     ivec2 base = ivec2(floor(pos));
     vec2 f = fract(pos);
-    // A fixed 4x4 footprint for 1:1 and magnification. Keep the same
-    // kernel, clamp and accumulation order without dynamic array indexing
-    // or the packed video branch in the inner loop.
+    // Factor the two adjacent positive lobes into one linear tap.
+    // The two negative weights stay separate. All 16 source pixels
+    // retain their weights, including at a clamped PSX page edge.
     if (!down && mode >= 2u && u.rgb24 == 0u) {
-        ivec2 origin = ivec2(u.rect.xy * u.scale);
-        ivec4 columns = origin.x + clamp(base.x + ivec4(-1,0,1,2), 0, extent.x-1);
-        vec4 weights = vec4(kernel(-1.0-f.x,mode),kernel(-f.x,mode),
-                            kernel(1.0-f.x,mode),kernel(2.0-f.x,mode));
-        vec3 s = vec3(0);
-        float norm = 0.0;
-        for (int i=-1; i<=2; ++i) {
-            int row = origin.y + clamp(base.y+i, 0, extent.y-1);
-            vec4 w = weights * kernel(float(i)-f.y, mode);
-            s += texelFetch(vram,ivec2(columns.x,row),0).rgb*w.x; norm += w.x;
-            s += texelFetch(vram,ivec2(columns.y,row),0).rgb*w.y; norm += w.y;
-            s += texelFetch(vram,ivec2(columns.z,row),0).rgb*w.z; norm += w.z;
-            s += texelFetch(vram,ivec2(columns.w,row),0).rgb*w.w; norm += w.w;
-        }
-        o_col = vec4(clamp(s/max(norm,0.00001),0.0,1.0),1.0);
+        vec4 x=taps(f.x,mode), y=taps(f.y,mode);
+        vec3 wx=vec3(x.x,x.y+x.z,x.w);
+        vec3 wy=vec3(y.x,y.y+y.z,y.w);
+        vec2 mid=vec2(x.z/wx.y,y.z/wy.y);
+        vec2 origin=u.rect.xy*u.scale+0.5;
+        vec2 scale=1.0/vec2(textureSize(vram,0));
+        vec3 px=(origin.x+clamp(vec3(-1,mid.x,2)+base.x,0.0,size.x-1.0))*scale.x;
+        vec3 py=(origin.y+clamp(vec3(-1,mid.y,2)+base.y,0.0,size.y-1.0))*scale.y;
+        vec3 s=vec3(0);
+        for (int j=0;j<3;j++)
+            for (int i=0;i<3;i++)
+                s+=textureLod(vram,vec2(px[i],py[j]),0).rgb*(wx[i]*wy[j]);
+        float norm=dot(wx,vec3(1))*dot(wy,vec3(1));
+        o_col=vec4(clamp(s/max(norm,0.00001),0.0,1.0),1.0);
         return;
     }
     float wx[12];

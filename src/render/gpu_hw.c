@@ -184,6 +184,8 @@ static struct {
     SDL_GPUGraphicsPipeline *trace_pipe, *probe_pipe, *room_pipe;
     SDL_GPUBuffer *section, *section_storage; /* section is NULL until a valid upload */
     uint32_t section_capacity;
+    SDL_GPUGraphicsPipeline *region_pipe;
+    bool region_resolve;
     SDL_GPUGraphicsPipeline *path_pipe, *section_pipe, *resolve_pipe;
     SDL_GPUTexture *history[2], *soft[2], *direct, *path_samples;
     SDL_GPUGraphicsPipeline *direct_pipe, *visibility_pipe;
@@ -482,9 +484,9 @@ static SDL_GPUGraphicsPipeline *make_display_pipeline(SDL_GPUTextureFormat fmt, 
     bool pair=direct || fragment==&k_path_trace_frag ||
               fragment==&k_reflection_filter_frag;
     int samplers = pair ? 2 : fragment == &k_disp_frag ? 6 :
-                   fragment == &k_room_probe_frag ? 1 :
+                   (fragment == &k_room_probe_frag || fragment == &k_region_frag) ? 1 :
                    fragment == &k_optics_frag || fragment == &k_reflection_frag ? 4 : 3;
-    int uniforms = 1;
+    int uniforms = fragment == &k_region_frag ? 0 : 1;
     bool tracing = fragment == &k_room_trace_frag || fragment == &k_room_probe_frag;
     SDL_GPUShader *fs = make_shader_ex(fragment, SDL_GPU_SHADERSTAGE_FRAGMENT, samplers, direct || fragment == &k_path_trace_frag ? 2 : tracing, uniforms);
     SDL_GPUColorTargetDescription ctd[2] = {{.format=fmt},{.format=SDL_GPU_TEXTUREFORMAT_R32G32B32A32_FLOAT}};
@@ -1800,6 +1802,23 @@ static void front_opaque(void) {
         LOGI("front","%u %u %u %u",(unsigned)g_gpu_flip_counter,H.ndraws,moved,distance);
 }
 
+// Every draw in this pass sets its own scissor. Resolving their union
+// is sufficient, even if a polygon extends beyond the current page.
+// The authoritative MSAA image must survive for subsequent blending.
+static SDL_Rect resolve_bounds(void) {
+    SDL_Rect empty={0};
+    if (!H.region_resolve) return empty;
+    int x0=VRAM_W, y0=VRAM_H, x1=0, y1=0;
+    for (unsigned i=0;i<H.ndraws;i++) {
+        const DrawCmd *d=H.draws+i;
+        x0=SDL_min(x0,d->sx); y0=SDL_min(y0,d->sy);
+        x1=SDL_max(x1,d->sx+d->sw); y1=SDL_max(y1,d->sy+d->sh);
+    }
+    if (x0<0 || y0<0 || x1>VRAM_W || y1>VRAM_H || x1<=x0 || y1<=y0 ||
+        (x1-x0)*(y1-y0)>VRAM_W*VRAM_H/2) return empty;
+    return (SDL_Rect){x0*H.S,y0*H.S,(x1-x0)*H.S,(y1-y0)*H.S};
+}
+
 static void flush_draws(void) {
     if (!H.ndraws) {
         H.nverts = 0;
@@ -1890,6 +1909,11 @@ static void flush_draws(void) {
     if (has_world_3d && H.direct_page>=0 && g_path_tracing && H.section && H.ndraws>40) front_opaque();
 
     SDL_GPUColorTargetInfo ct = vram_target();
+    SDL_Rect region=resolve_bounds();
+    if (region.w) {
+        ct.store_op=SDL_GPU_STOREOP_STORE;
+        ct.resolve_texture=NULL;
+    }
     SDL_GPUDepthStencilTargetInfo dt = {
         .texture = H.depth, .clear_depth = 0.0f,
         .load_op = H.depth_clear ? SDL_GPU_LOADOP_CLEAR : SDL_GPU_LOADOP_LOAD,
@@ -2083,6 +2107,17 @@ static void flush_draws(void) {
         SDL_DrawGPUPrimitives(rp, d->count, 1, d->first, 0);
     }
     SDL_EndGPURenderPass(rp);
+    if (region.w) {
+        SDL_GPUColorTargetInfo out={.texture=H.vram,.load_op=SDL_GPU_LOADOP_LOAD,
+                                    .store_op=SDL_GPU_STOREOP_STORE};
+        rp=SDL_BeginGPURenderPass(H.cmd,&out,1,NULL);
+        SDL_BindGPUGraphicsPipeline(rp,H.region_pipe);
+        SDL_SetGPUScissor(rp,&region);
+        SDL_GPUTextureSamplerBinding source={H.msaa,H.nearest};
+        SDL_BindGPUFragmentSamplers(rp,0,&source,1);
+        SDL_DrawGPUPrimitives(rp,3,1,0,0);
+        SDL_EndGPURenderPass(rp);
+    }
     H.ndraws = 0;
     H.nverts = 0;
 }
@@ -3630,7 +3665,7 @@ static void display_pass(SDL_GPUTexture *target, SDL_GPUGraphicsPipeline *pipe,
         SDL_SetGPUViewport(rp, &vp);
         SDL_BindGPUGraphicsPipeline(rp, pipe);
         SDL_GPUTextureSamplerBinding ts[] = {
-            {H.vram, H.cfg.smooth ? H.linear : H.nearest},
+            {H.vram, H.linear},
             {glow ? H.glow[1] : H.vram, H.linear},
             {glow ? H.glow[3] : H.vram, H.linear},
             {glow ? H.optics : H.vram, H.linear},
@@ -3979,6 +4014,7 @@ static bool replace_targets(int scale, int requested) {
     SDL_GPUTexture *color = SDL_CreateGPUTexture(H.dev, &ci);
     SDL_GPUTexture *read = SDL_CreateGPUTexture(H.dev, &ci);
     SDL_GPUTexture *depth = NULL, *multi = NULL;
+    bool region = false;
     if (!color || !read) goto fail;
     if (!H.cfg.software) {
         for (int power = 3; power >= 1; power--) {
@@ -3992,8 +4028,13 @@ static bool replace_targets(int scale, int requested) {
         }
         ci.sample_count = samples;
         if (samples != SDL_GPU_SAMPLECOUNT_1) {
+            if (samples == SDL_GPU_SAMPLECOUNT_4 &&
+                !SDL_strcmp(SDL_GetGPUDeviceDriver(H.dev), "vulkan")) {
+                multi = SDL_CreateGPUTexture(H.dev, &ci);
+                region = multi != NULL;
+            }
             ci.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
-            multi = SDL_CreateGPUTexture(H.dev, &ci);
+            if (!multi) multi = SDL_CreateGPUTexture(H.dev, &ci);
             if (!multi) goto fail;
         }
         ci.format = SDL_GPU_TEXTUREFORMAT_D32_FLOAT;
@@ -4011,6 +4052,9 @@ static bool replace_targets(int scale, int requested) {
     H.vram = color;
     H.vram_read = read;
     H.msaa = multi;
+    H.region_resolve = region;
+    if (region && !H.region_pipe)
+        H.region_pipe = make_display_pipeline(SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM,&k_region_frag);
     H.depth = depth;
     H.depth_clear = depth != NULL;
     H.path_count=0;
@@ -4018,6 +4062,7 @@ static bool replace_targets(int scale, int requested) {
     H.S = scale;
     H.samples = samples;
     LOGI("render", "MSAA %dx requested %dx", 1 << H.samples, requested > 0 ? requested : 1);
+    if (region) LOGI("render","Vulkan scissored 4x resolve available");
     return true;
 fail:
     LOGW("render", "Target allocation failed at %dx: %s", scale, SDL_GetError());
@@ -4269,6 +4314,7 @@ void render_shutdown(void) {
     if (H.direct) SDL_ReleaseGPUTexture(H.dev,H.direct);
     for (int i=0;i<2;i++) if (H.soft[i]) SDL_ReleaseGPUTexture(H.dev,H.soft[i]);
     if (H.path_samples) SDL_ReleaseGPUTexture(H.dev,H.path_samples);
+    if (H.region_pipe) SDL_ReleaseGPUGraphicsPipeline(H.dev,H.region_pipe);
     if (H.resolve_pipe) SDL_ReleaseGPUGraphicsPipeline(H.dev,H.resolve_pipe);
     if (H.path_pipe) SDL_ReleaseGPUGraphicsPipeline(H.dev,H.path_pipe);
     if (H.room_pipe) SDL_ReleaseGPUGraphicsPipeline(H.dev,H.room_pipe);

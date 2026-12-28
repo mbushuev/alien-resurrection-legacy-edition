@@ -19,7 +19,7 @@ vec4 decode(vec4 r) {
     uint age=uint(r.z)&255u;
     vec2 n=max(vec2(1),vec2(age&15u,age>>4u));
     vec2 vis=1.0-vec2(bitCount(uvec2(r.xy)&255u))*vec2(1.0,0.54)/n;
-    return vec4(vis,n.x,r.w);
+    return vec4(vis,n.x,abs(r.w));
 }
 
 void main() {
@@ -49,17 +49,23 @@ void main() {
     bool moving=u.path.x>0.0 && u.path.z>0.0 && u.grid.w==0.0;
     vec2 disk=vec2(c.x,1.0);
     float agreement=0.0;
+    // Signed depth encodes subpixel blocker separation without losing
+    // any depth precision or using an additional render target.
+    bool closeBlocker=raw.w<0.0;
     float contact=smoothstep(3.0,8.0,c.z)*abs(2.0*c.x-1.0);
-    for(int y=-2;y<=2;y++) for(int x=-2;x<=2;x++) {
+    for(int y=-3;y<=3;y++) for(int x=-3;x<=3;x++) {
         int d=x*x+y*y;
-        if(d==0 || d>5) continue;
+        if(d==0 || d>10) continue;
         vec4 v=texelFetch(visibility,clamp(p+ivec2(x,y),ivec2(0),size-1),0);
         vec3 delta=floor(v.xyz/256.0)-key;
-        float err=abs(v.w*(1.0+dot(slope,vec2(x,y)))-c.w)/c.w;
+        float err=abs(abs(v.w)*(1.0+dot(slope,vec2(x,y)))-c.w)/c.w;
         float valid=(1.0-smoothstep(0.002,0.012,err))*(1.0-smoothstep(2.0,7.0,dot(delta,delta)));
         if(d<=2 && valid<0.7) edge=1.0;
         vec4 tap=decode(v);
-        vec2 w=valid*exp2(-float(d)*vec2(0.51,0.19));
+        vec2 w=valid*exp2(-float(d)*vec2(0.51,0.105));
+        // The extra ring gathers AO on the same plane. It cannot
+        // spread a hard contact or a depth boundary into the beam.
+        if (d>5) w.x=0.0;
         // An isolated binary sample does not establish a contact edge.
         // Count agreement on this plane before trusting a hard centre.
         disk+=vec2(tap.x,1.0)*w.y;
@@ -81,8 +87,8 @@ void main() {
     // history jumps between different disk patterns. Stabilise only
     // matching surfaces, using the previous spatially integrated result.
     if (moving) {
-        float hard=smoothstep(1.0,3.8,agreement)*smoothstep(0.35,0.93,abs(2.0*c.x-1.0));
-        result.x=mix(disk.x/disk.y,result.x,hard);
+        float hard=smoothstep(1.75,4.50,agreement)*smoothstep(0.35,0.93,abs(2.0*c.x-1.0));
+        result.x=mix(disk.x/disk.y,result.x,closeBlocker ? 1.0 : hard);
         vec4 v=vec4(eye*c.w,1);
         vec4 world=vec4(dot(u.world[0],v),dot(u.world[1],v),dot(u.world[2],v),1);
         vec3 q=vec3(dot(u.old_view[0],world),dot(u.old_view[1],world),dot(u.old_view[2],world));
@@ -136,13 +142,13 @@ void main() {
             // to distinguish that expansion from a lateral sweep.
             float travel=abs(dot(u.old_view[2],vec4(u.world[0].w,u.world[1].w,u.world[2].w,1)));
             float advance=smoothstep(8.0,48.0,travel);
-            float history=mix(mix(0.985,0.77,pan),0.985,advance);
+            float history=mix(mix(0.985,0.76,pan),0.985,advance);
             vec2 keep=vec2(0.96*u.path.w,history)*
-                (1.0-smoothstep(vec2(0.19,0.18),vec2(0.40,0.36),diff));
+                (1.0-smoothstep(vec2(0.25,0.18),vec2(0.50,0.36),diff));
             // Single-bit neighbours understate the variance on bright
             // surfaces. Allow sub-sample AO differences to converge,
             // but never broaden the interval of the moving beam.
-            float margin=0.54/7.0;
+            float margin=0.54/6.0;
             vec2 eps=vec2(0.0,margin);
             result=mix(result,clamp(last.xy,lo-eps,hi+eps),confidence*keep);
         }

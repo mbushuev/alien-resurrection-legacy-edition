@@ -628,9 +628,10 @@ void main() {
                 to_light += L.dir * t;
             }
             bool beam = (L.flags & LIGHT_CAST_SHADOW) != 0u;
-            // Keep the spotlight in the same basis as its shadow projection.
-            // Evaluate room attenuation and angles in uniform world units.
-            vec3 incident = beam ? to_light : to_light * metric;
+            // Match the physical cone and surface normal used in the BVH.
+            // Only the depth lookup itself uses the stretched projection.
+            bool projected = beam && (!contrast || weapon);
+            vec3 incident = projected ? to_light : to_light * metric;
             float d2 = dot(incident, incident);
             bool area_light = contrast && (LIGHT_FLAGS & F_REFLECTIONS) != 0u &&
                               !beam && !weapon && textured && !semi && !marking;
@@ -644,6 +645,9 @@ void main() {
                 air += L.color * (0.070 * LAB_SHAFTS * L.intensity * transmittance *
                                  beam_air(v_shadow_coord, cam_dist / L.radius));
             }
+            vec3 ldir = incident * inversesqrt(d2);
+            float face_cos = clamp(dot(projected ? Ng : surface_n, ldir), 0.0, 1.0);
+            if (face_cos <= 0.0) continue;
             if (!beam && L.mask != 0u && u.cell_count != 0u) {
                 if (!have_cell) {
                     cell_lights = room_light_set(v_world_pos);
@@ -652,11 +656,8 @@ void main() {
                 if ((cell_lights & L.mask) == 0u) continue;
             }
 
-            vec3 ldir = incident * inversesqrt(d2);
-            float face_cos = clamp(dot(beam ? Ng : surface_n, ldir), 0.0, 1.0);
-            if (face_cos <= 0.0) continue;
             float horizon = smoothstep(0.0, 0.12, face_cos);
-            float ndotl = clamp(dot(beam ? N : material_n, ldir), 0.0, 1.0) * horizon;
+            float ndotl = clamp(dot(projected ? N : material_n, ldir), 0.0, 1.0) * horizon;
             float r2 = d2 / (L.radius * L.radius);
             float window = 1.0 - r2;
             float atten = window * window / (1.0 + (beam ? 1.55 : 2.4) * r2);
@@ -667,18 +668,30 @@ void main() {
             if (beam) {
                 // Broad reflector spill with a soft, slightly warmer core.
                 // Keep the entire footprint inside the shadow projection.
-                float cosine = dot(-ldir, L.dir);
+                float cosine = dot(-ldir, projected ? L.dir : normalize(L.dir * metric));
                 if (cosine <= L.cos_outer) continue;
                 float spill = smoothstep(L.cos_outer, L.cos_inner, cosine);
                 float core = smoothstep(0.915, 0.999, cosine);
                 if (contrast && !weapon) {
-                    // Focused centre, short shoulder, retaining a dim spill.
-                    float lens = smoothstep(0.937, 0.994, cosine);
-                    // Keep the original colour response on safety paint.
-                    // Reduce the broad near-field wash and keep throw at range.
+                    // Wide, short range reflector and a collimated centre.
+                    // Both are shadowed by the same lens. Fade the reflector
+                    // with distance without adding unoccluded room fill.
                     float reach = smoothstep(0.04, 0.42, cam_dist / L.radius);
-                    atten *= spill * (0.105 + 0.95 * lens) * mix(0.94,1.50,reach);
+                    float lens = smoothstep(0.933, 0.994, cosine);
+                    float skirt = smoothstep(L.cos_outer, 0.925, cosine);
                     float existing = max(room_base.r, max(room_base.g,room_base.b));
+                    // A wall square to the hot spot already gets the full
+                    // cosine response. Reserve some headroom on bright
+                    // face-on panels without starving the tunnel sides.
+                    float side = 1.0-smoothstep(0.48,0.96,face_cos);
+                    float flood = mix(0.35+0.27*side, 0.16, reach);
+                    float peak = mix(0.98+0.22*side,1.58,reach);
+                    // Preserve the central hot spot. Keep a wider pool
+                    // in the short, unlit part of a corridor.
+                    float shade = 1.0-smoothstep(0.06,0.32,dot(albedo*room_base,luma_weights));
+                    float fill = (0.50+0.90*side)*(1.0-reach)*shade;
+                    flood = min(flood*(1.0+fill),0.90*peak);
+                    atten *= skirt * mix(flood,peak,lens);
                     // A little more throw on unlit walls without lifting
                     // the ambient floor, safety lamps or first-person mesh.
                     atten *= 1.0 + (0.15 + 0.30*reach)*(1.0-smoothstep(0.16,1.05,existing));
@@ -782,7 +795,7 @@ void main() {
             }
             if ((LIGHT_FLAGS & F_ENABLE_SPECULAR) != 0u && atten > 0.0) {
                 vec3 response = eval_ggx_specular(material_n, eye_dir,
-                                                  beam ? normalize(ldir*metric) : ldir, roughness, F0);
+                                                  projected ? normalize(ldir*metric) : ldir, roughness, F0);
                 if (contrast) response *= LAB_SPECULAR*1.50;
                 lit_spec += tint * response * (reflectance * L.intensity * atten * horizon);
             }

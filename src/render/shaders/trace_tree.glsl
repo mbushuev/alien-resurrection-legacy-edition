@@ -19,16 +19,22 @@ vec3 cast_tree(vec3 origin, vec3 dir, inout float range, out vec3 hit_normal, ou
     int end=int(NODE_COUNT);
     int node=0;
     while (node<end) {
-        Box b=tree.nodes[node++];
-        vec3 t0=(b.lo.xyz-origin)*inv;
-        vec3 t1=(b.hi.xyz-origin)*inv;
-        vec3 lo=min(t0,t1), hi=max(t0,t1);
-        float near_t=max(0.35,max(lo.x,max(lo.y,lo.z)));
-        float far_t=min(range,min(hi.x,min(hi.y,hi.z)));
-        if (near_t>far_t) {
-            if (b.lo.w>0.0) node=int(b.lo.w);
-            continue;
-        }
+        // Advance each active ray to its next intersected leaf before
+        // entering the triangle loop. Internal nodes need only slab tests.
+        Box b;
+        do {
+            b=tree.nodes[node++];
+            vec3 t0=(b.lo.xyz-origin)*inv;
+            vec3 t1=(b.hi.xyz-origin)*inv;
+            vec3 lo=min(t0,t1), hi=max(t0,t1);
+            float near_t=max(0.35,max(lo.x,max(lo.y,lo.z)));
+            float far_t=min(range,min(hi.x,min(hi.y,hi.z)));
+            if (near_t>far_t) {
+                if (b.lo.w>0.0) node=int(b.lo.w);
+                b.lo.w=0.0;
+            } else if (b.lo.w<0.0) break;
+        } while (node<end);
+        if (b.lo.w>=0.0) break;
         int count=int(-b.lo.w);
         for (int j=0;j<count;++j) {
             int k=int(b.hi.w)-1+j;
@@ -84,19 +90,26 @@ vec3 cast_tree(vec3 origin, vec3 dir, inout float range, out vec3 hit_normal, ou
     return colour*colour;
 }
 
-// Early binary visibility. Use the same triangle tests for local and
-// section meshes and preserve the opening in punched metal at 64x64.
-bool blocked_tree(vec3 origin,vec3 dir,float reach) {
+// Any-hit visibility. The accepted intersection is also a footprint
+// estimate for the lens filter, not necessarily the nearest blocker.
+// Preserve the opening in punched metal at 64x64.
+float blocked_tree(vec3 origin,vec3 dir,float reach) {
     vec3 inv=1.0/mix(vec3(1e-7),dir,greaterThan(abs(dir),vec3(1e-7)));
     int end=int(NODE_COUNT), node=0;
     while(node<end) {
-        Box b=tree.nodes[node++];
-        vec3 a=(b.lo.xyz-origin)*inv, h=(b.hi.xyz-origin)*inv;
-        vec3 l=min(a,h), r=max(a,h);
-        if (max(0.18,max(l.x,max(l.y,l.z)))>min(reach,min(r.x,min(r.y,r.z)))) {
-            if (b.lo.w>0.0) node=int(b.lo.w);
-            continue;
-        }
+        // Advance each active ray to its next intersected leaf before
+        // entering the triangle loop. Internal nodes need only slab tests.
+        Box b;
+        do {
+            b=tree.nodes[node++];
+            vec3 a=(b.lo.xyz-origin)*inv, h=(b.hi.xyz-origin)*inv;
+            vec3 l=min(a,h), r=max(a,h);
+            if (max(0.18,max(l.x,max(l.y,l.z)))>min(reach,min(r.x,min(r.y,r.z)))) {
+                if (b.lo.w>0.0) node=int(b.lo.w);
+                b.lo.w=0.0;
+            } else if (b.lo.w<0.0) break;
+        } while (node<end);
+        if (b.lo.w>=0.0) break;
         int count=int(-b.lo.w);
         for(int j=0;j<count;++j) {
             int k=int(b.hi.w)-1+j;
@@ -113,14 +126,14 @@ bool blocked_tree(vec3 origin,vec3 dir,float reach) {
                uvt.z<=0.18*scale || uvt.z>=reach*scale) continue;
             // The fractional tag is present only if all triangles
             // in this leaf have full coverage at every cutout texel.
-            if(fract(b.hi.w)>0.0) return true;
+            if(fract(b.hi.w)>0.0) return uvt.z/scale;
             float x=uvt.x/scale, y=uvt.y/scale;
             vec4 st=GEO(k).uv01;
             vec2 uv=st.xy*(1.0-x-y)+st.zw*x+DETAIL(k).uv2.xy*y;
             ivec2 ij=ivec2(clamp(uv*64.0,0.0,63.99));
             int bit=ij.y*64+ij.x;
-            if((DETAIL(k).cut[bit>>7][(bit>>5)&3]&(1u<<(bit&31)))!=0u) return true;
+            if((DETAIL(k).cut[bit>>7][(bit>>5)&3]&(1u<<(bit&31)))!=0u) return uvt.z/scale;
         }
     }
-    return false;
+    return 0.0;
 }
