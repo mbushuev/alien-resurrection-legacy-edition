@@ -36,9 +36,9 @@ Choose **Play mode** in the launcher to switch. Existing profiles keep their set
 
 On first launch the PC build copies the previous `AlienResurrectionLE` profile, including its memory card, snapshots and configuration, if `AlienResurrectionReborn` does not exist. The two profiles then remain independent.
 
-Use **Settings → Text language** in the launcher or F2 for English, Russian, German, French, Spanish or Italian. Both menus switch immediately, including in Vanilla. The host translations ship independently of the HD pack.
+Use **Settings → Text language** in the launcher or F2 for English, Russian, German, French, Spanish or Italian. Both menus switch immediately, including in Vanilla. The Windows local-link installer includes these languages for the launcher, F2 and the game.
 
-The [HD text, translated screens, HUD and wheels](docs/LEGACY_FEATURES.md) need a separate presentation pack. Without it, the original text and HUD remain. [Modern lighting](docs/GRAPHICS.md) requires hardware rendering and PGXP. Only Graphics API and Skip intro movies require a restart. Resolution, MSAA and texture sampling apply when you close F2. See [live graphics settings](docs/GRAPHICS.md) and [sound and optional local movies](docs/REBORN_MEDIA.md).
+RebornSetup includes [HD text, translated screens, HUD and wheels](docs/LEGACY_FEATURES.md). Builds without these assets keep the original text and HUD. [Modern lighting](docs/GRAPHICS.md) requires hardware rendering and PGXP. Only Graphics API and Skip intro movies require a restart. Resolution, MSAA and texture sampling apply when you close F2. See [live graphics settings](docs/GRAPHICS.md) and [sound and optional local movies](docs/REBORN_MEDIA.md).
 
 This preview has known [combat and timing differences](docs/STAGE3.md). The [60 FPS target and optional balance changes](docs/LEGACY.md) are separate settings. Full campaign and PAL parity are still under review. See the [roadmap](docs/PROJECT.md) and [validation plan](docs/VANILLA.md).
 
@@ -49,7 +49,7 @@ This preview has known [combat and timing differences](docs/STAGE3.md). The [60 
 | Move and look | WASD and mouse | Sticks or WASD and arrows |
 | Interact / reload | E / R | F for the original action |
 | Flashlight / use selected item | F after pickup / G | Select an item and press E to use it |
-| Choose weapon / item | Hold Q / Tab with the HD pack | Original inventory |
+| Choose weapon / item | Hold Q / Tab with the HD interface | Original inventory |
 | Host menu / fullscreen | F2 or hold Select + Start / F11 | Same |
 
 See [controls and interface](docs/LEGACY_FEATURES.md) for wheel behavior and **Controls** in the launcher for bindings. The original game contains flashing lights. **Settings → Extras → Enable experimental modifiers → Limit flashing lights** limits some level lights. Other effects, demos and movies are unaffected.

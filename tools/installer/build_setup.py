@@ -6,13 +6,12 @@ import os
 from pathlib import Path
 import re
 import subprocess
-import sys
 import urllib.request
 from zipfile import ZipFile, ZIP_DEFLATED
 
+from media_pack import reviewed_media
+
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "tools"))
-from install_legacy_assets import FILES
 
 PYTHON = "https://www.python.org/ftp/python/3.14.11/python-3.14.11-embed-amd64.zip"
 PY_HASH = "52b9775fe08eb7344068fb2ea161482cd78fdccbbe921603271cd60aaaec5964"
@@ -24,7 +23,7 @@ GENERATOR = [
 ]
 
 
-def build(host, sdk, python, payload):
+def build(host, sdk, python, payload, media):
     if not python.is_file():
         with urllib.request.urlopen(PYTHON, timeout=60) as response:
             data = response.read(16000000)
@@ -65,7 +64,7 @@ def build(host, sdk, python, payload):
         base[name] = ROOT / "assets" / name
     inputs = {k: hashlib.sha256((ROOT / k).read_bytes()).hexdigest() for k in GENERATOR}
     meta = dict(version=version + " (" + revision + ")", base=list(base),
-                media=FILES+["ui_design/chrome/tracker_slim.png"], inputs=inputs)
+                media={k: hashlib.sha256(data).hexdigest() for k, data in media.items()}, inputs=inputs)
     with ZipFile(payload, "w", compression=ZIP_DEFLATED, compresslevel=6) as z:
         with ZipFile(python) as embed:
             for name in embed.namelist():
@@ -82,17 +81,22 @@ def build(host, sdk, python, payload):
         z.write(sdk / "lib/libSDL3.dll.a", "kit/libSDL3.dll.a")
         for k, p in base.items():
             z.write(p, "base/"+k)
+        for name, data in media.items():
+            z.writestr("base/"+name, data)
         z.writestr("build.json", json.dumps(meta, sort_keys=True))
-    print(meta["version"], len(objects), "host objects")
+    print(meta["version"], len(objects), "host objects,", len(media), "bundled presentation files")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--sdk", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--media-source", type=Path, required=True,
+                        help="Folder containing the reviewed localization and ui_design directories")
     parser.add_argument("--python-zip", type=Path)
     parser.add_argument("--jobs", default="6")
     args = parser.parse_args()
+    media = reviewed_media(args.media_source)
     out, sdk = args.out.resolve(), args.sdk.resolve()
     out.mkdir(exist_ok=True, parents=True)
     host = out / "host"
@@ -101,7 +105,7 @@ def main():
                     f"-DCMAKE_PREFIX_PATH={sdk}"], check=True)
     subprocess.run(["cmake", "--build", host, "--parallel", args.jobs], check=True)
     payload = out / "payload.zip"
-    build(host, sdk, args.python_zip or out/"python.zip", payload)
+    build(host, sdk, args.python_zip or out/"python.zip", payload, media)
     csc = Path(os.environ["WINDIR"]) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
     setup = out / "RebornSetup.exe"
     subprocess.run([csc, "/nologo", "/target:winexe", "/platform:x64", "/optimize+", "/codepage:65001",

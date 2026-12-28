@@ -84,7 +84,7 @@ sealed class Setup : Form {
         return 0;
     }
 
-    TextBox target, disc, media;
+    TextBox target, disc;
     CheckBox download;
     Button install, rollback;
     ProgressBar progress;
@@ -142,7 +142,10 @@ sealed class Setup : Form {
         target.Text = File.Exists(Path.Combine(Here, "AlienResurrectionReborn.exe")) ? Here :
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "AlienResurrectionReborn");
         disc = Field(T("Свой диск USA · SLUS-00633 — CUE или BIN первой дорожки", "Your USA disc · SLUS-00633 — CUE or Track 1 BIN"), 197, true);
-        media = Field(T("Папка с HD-интерфейсом и переводами, если есть", "Optional folder with HD interface and translations"), 278, false);
+        var included = Caption(T("В КОМПЛЕКТЕ", "INCLUDED"), 282, 24);
+        included.ForeColor = mint;
+        Caption(T("HD-интерфейс, экраны загрузки и переводы на 6 языков",
+                  "HD interface, loading screens and translations in 6 languages"), 309, 32);
         download = new CheckBox { Text = T("Скачать компилятор w64devkit с GitHub, если его нет (60 МБ)",
             "Download w64devkit from GitHub if missing (60 MB)"), Checked = true,
             Location = new Point(32, 358), Size = new Size(636, 28) };
@@ -165,6 +168,7 @@ sealed class Setup : Form {
         if (text.StartsWith("Downloading ")) return "Загрузка компилятора";
         if (text.StartsWith("Extracting ")) return "Распаковка компилятора";
         if (text.StartsWith("Checking USA")) return "Проверка диска USA";
+        if (text.StartsWith("Checking HD")) return "Проверка HD-интерфейса и переводов";
         if (text.StartsWith("Checking installation")) return "Проверка установленной версии";
         if (text.StartsWith("Translating ")) return "Перевод программ с диска в исходный код";
         if (text.StartsWith("Reusing ")) return "Повторное использование проверенного кода игры";
@@ -182,7 +186,6 @@ sealed class Setup : Form {
         if (undo) args.Add("--rollback");
         else {
             if (disc.Text.Trim().Length > 0) { args.Add("--disc"); args.Add(disc.Text.Trim()); }
-            if (media.Text.Trim().Length > 0) { args.Add("--media"); args.Add(media.Text.Trim()); }
             if (download.Checked) args.Add("--download");
         }
         busy = true;

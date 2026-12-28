@@ -58,12 +58,15 @@ modern controls disabled.
 
 ## Presentation files
 
-For a personal Windows build, add `-LegacyAssets <folder>` to
+RebornSetup includes 25 presentation files, including the slim tracker and
+the font licenses. A fresh installation and an upgrade both install the HD
+interface and all six languages. The launcher retains your existing mode.
+
+For a separate Windows development build, add `-LegacyAssets <folder>` to
 `tools/build_windows.ps1`. The folder contains `localization` and
 `ui_design`. Alternatively run
 `python -B tools/install_legacy_assets.py <folder> <fresh-package>`.
-The installer checks the full list of 24 local files before copying.
-It includes the fonts' license notices. No presentation pack, disc,
+That script checks 24 required files and copies the slim tracker when available. No presentation pack, disc,
 save, generated game code or executable is added to the source repository.
 
 HD text uses English, Russian, German, French, Spanish or Italian

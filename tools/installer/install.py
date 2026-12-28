@@ -178,28 +178,29 @@ def main():
             raise ValueError("Select the original USA CUE or Track 1 BIN")
         status(4, "Checking USA SLUS-00633")
         programs = read_disc(disc)
-        # Import only known data files. No executables from an old package.
+        status(6, "Checking HD interface and translations")
+        for name, digest in meta["media"].items():
+            src = safe_path(ROOT / "base", name)
+            if sha(src) != digest:
+                raise ValueError(f"Damaged bundled media: {name}")
+            files[name] = src
+        # Older command lines can still supply explicit overrides. Missing
+        # entries always come from the complete package, even on first run.
         if opts.media:
-            media = opts.media.absolute()
+            imported = False
             for name in meta["media"]:
-                src = safe_path(media, name)
-                if src.is_file():
-                    files[name] = src
-            if not any(k in files for k in meta["media"]):
+                src = safe_path(opts.media.absolute(), name)
+                if not src.is_file():
+                    continue
+                imported = True
+                if name.startswith("localization/locales/"):
+                    data = json.loads(src.read_text(encoding="utf-8-sig"))
+                    data["host_ui"] = read_json(files["localization/host_ui/" + src.name])["host_ui"]
+                    src = ROOT / src.name
+                    src.write_text(json.dumps(data, ensure_ascii=False, indent=2)+"\n", encoding="utf-8")
+                files[name] = src
+            if not imported:
                 raise ValueError("No Reborn media files in this folder")
-        # Old local packs also contain embedded host UI texts. Update just
-        # that field without replacing the game translation or other keys.
-        for lang in ("en", "ru", "fr", "it", "es", "de"):
-            name = f"localization/locales/{lang}.json"
-            src = files.get(name, safe_path(target, name))
-            if src.is_file():
-                data = json.loads(src.read_text(encoding="utf-8-sig"))
-                ui = read_json(files[f"localization/host_ui/{lang}.json"])["host_ui"]
-                if data.get("host_ui") != ui:
-                    data["host_ui"] = ui
-                    dest = ROOT / (lang + ".json")
-                    dest.write_text(json.dumps(data, ensure_ascii=False, indent=2)+"\n", encoding="utf-8")
-                    files[name] = dest
         # CPython supports the deep paths in GCC's C++ headers even on
         # .NET Framework hosts with the legacy 260 character limit.
         with tempfile.TemporaryDirectory(prefix="tool-", dir=ROOT) as temp:

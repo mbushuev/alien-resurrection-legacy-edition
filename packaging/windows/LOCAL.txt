@@ -9,4 +9,8 @@ On first launch the disc is detected from setup. Check the launcher if you moved
 For an update close the game and run a trusted newer RebornSetup.exe.
 Choose this folder. The installer verifies the disc again and reuses matching
 compiled objects. The installer can restore the previous version from backups
-in .reborn. Keep the whole directory together. Media packs are optional.
+in .reborn. Keep the whole directory together.
+
+Reborn includes the HD interface, loading screens, fonts and six languages.
+Choose Reborn in the launcher and set your text language in Settings.
+External replacement movies and their decoder remain optional.
