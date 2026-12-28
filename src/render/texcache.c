@@ -7,6 +7,14 @@
 /* A single L01S02 encounter uses more than 512 small regions. Keep
  * the payload cap independent of the number of resident keys. */
 enum { SLOTS = 2048, BUCKETS = 4096, BUDGET = 64 * 1024 * 1024, WIDTH = 1024 };
+#ifdef __linux__
+/* Menu and level data can already occupy 55 MiB on Deck. Admit a
+ * few more cold actor tiles while staying inside the same byte cap.
+ * A prefetch is bounded by 65536 upscaled pixels plus a relief map. */
+enum { PREFETCH_LIMIT = BUDGET - 3 * 1024 * 1024 };
+#else
+enum { PREFETCH_LIMIT = BUDGET - 9 * 1024 * 1024 };
+#endif
 typedef struct Entry {
     TextureKey key;
     PanelSeed panel;
@@ -431,9 +439,13 @@ miss:
 /* Use only unused slots and remaining frame budget. A prefetched entry
  * stays colder than every visible region until the first real lookup.
  * The regular VRAM and palette generation checks still apply to that hit. */
+bool texcache_variant_space(void) {
+    return cache.stats.bytes < BUDGET - 9 * 1024 * 1024;
+}
+
 bool texcache_spare(void) {
     return cache.upload && cache.paced && cache.available &&
-           cache.uploads<8 && cache.pixels<36*1024 && cache.stats.bytes<55*1024*1024;
+           cache.uploads<8 && cache.pixels<36*1024 && cache.stats.bytes<PREFETCH_LIMIT;
 }
 
 void texcache_prefetch(const uint16_t *vram, TextureKey key, CacheUpload upload_map) {

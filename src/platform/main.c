@@ -19,6 +19,9 @@
 #include <math.h>
 #include <stdlib.h>
 #include <sys/stat.h>
+#ifdef __linux__
+#include <time.h>
+#endif
 
 #include "../hw/gpu.h"
 #include "../render/render.h"
@@ -1501,6 +1504,18 @@ static void trace_actors(void) {
 static uint64_t g_vblank_ns;
 #ifdef _WIN32
 uint64_t win32_thread_time_us(void);
+#define frame_thread_time_us win32_thread_time_us
+#elif defined(__linux__) && defined(CLOCK_THREAD_CPUTIME_ID)
+/* CLOCK_THREAD_CPUTIME_ID excludes time blocked in the driver. This makes
+ * the host trace useful on Deck without changing normal frame pacing. */
+static uint64_t linux_thread_time_us(void) {
+    struct timespec t;
+    if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t) != 0) return 0;
+    return (uint64_t)t.tv_sec * 1000000 + (uint64_t)t.tv_nsec / 1000;
+}
+#define frame_thread_time_us linux_thread_time_us
+#endif
+#ifdef frame_thread_time_us
 static uint64_t g_frame_thread_us;
 #endif
 
@@ -1524,8 +1539,8 @@ static void timed_present(void) {
         cpu_budget_host_time(work_end - g_frame_end_ns);
     if (opt.trace_perf && g_frame_end_ns && g_vblank_ns >= g_frame_end_ns) {
         uint64_t cpu_us = 0;
-#ifdef _WIN32
-        uint64_t thread = win32_thread_time_us();
+#ifdef frame_thread_time_us
+        uint64_t thread = frame_thread_time_us();
         if (g_frame_thread_us && thread >= g_frame_thread_us) cpu_us = thread - g_frame_thread_us;
 #endif
         LOGI("host", "%ld %llu %llu %llu", g_frame,
@@ -1562,8 +1577,8 @@ static void timed_present(void) {
         g_next_frame_ns = now; /* fell behind: resync */
     }
     g_frame_end_ns = SDL_GetTicksNS();
-#ifdef _WIN32
-    if (opt.trace_perf) g_frame_thread_us = win32_thread_time_us();
+#ifdef frame_thread_time_us
+    if (opt.trace_perf) g_frame_thread_us = frame_thread_time_us();
 #endif
     if (opt.pace_test || opt.window_test)
         LOGI("pace", "%ld %llu %lld", g_frame, (unsigned long long)(g_frame_end_ns/1000),

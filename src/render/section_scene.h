@@ -23,7 +23,7 @@ SectionTree *section_build(const uint8_t *ram, const uint16_t *vram,
 
 // Cursor over model UVs resident in this section, before actor creation.
 typedef struct { unsigned group, face; } ModelCursor;
-bool section_next_texture(const uint8_t *ram, ModelCursor *cursor, TextureKey *key);
+bool section_next_texture(const uint8_t *ram, ModelCursor *cursor, TextureKey *key, bool variants);
 
 typedef struct {
     unsigned actors, doors, props, skipped, total, faces[96], morphs;

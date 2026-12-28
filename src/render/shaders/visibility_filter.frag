@@ -1,4 +1,10 @@
 #version 450
+#ifdef VULKAN_VISIBILITY_FAST
+#extension GL_EXT_control_flow_attributes : require
+#define FILTER_LOOP [[unroll]]
+#else
+#define FILTER_LOOP
+#endif
 #extension GL_GOOGLE_include_directive : require
 layout(set=2,binding=0) uniform sampler2D visibility;
 layout(set=2,binding=1) uniform sampler2D surface;
@@ -54,7 +60,7 @@ void main() {
     bool closeBlocker=raw.w<0.0;
     float nearWeight=closeBlocker ? 1.0 : 0.0;
     float contact=smoothstep(3.0,8.0,c.z)*abs(2.0*c.x-1.0);
-    for(int y=-3;y<=3;y++) for(int x=-3;x<=3;x++) {
+    FILTER_LOOP for(int y=-3;y<=3;y++) FILTER_LOOP for(int x=-3;x<=3;x++) {
         int d=x*x+y*y;
         if(d==0 || d>10) continue;
         vec4 v=texelFetch(visibility,clamp(p+ivec2(x,y),ivec2(0),size-1),0);

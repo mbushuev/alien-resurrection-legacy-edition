@@ -139,6 +139,20 @@ int main(void) {
     stats = texcache_shutdown();
     assert(stats.evictions && stats.peak <= 64u*1024*1024 && uploaded == released);
 
+    /* The default cold threshold still protects against speculative
+     * variants. Linux can use a little more for shared models. */
+    texcache_init(4,upload,release);
+    for (unsigned i = 0; i < 10; i++)
+        assert(get(256+i,0,0xffff0000u));
+    texcache_frame(true);
+    assert(!texcache_variant_space());
+#ifdef __linux__
+    assert(texcache_spare());
+#else
+    assert(!texcache_spare());
+#endif
+    texcache_shutdown();
+
     /* Large regions should still obey the byte cap before slots run out. */
     texcache_init(4,upload,release);
     for (unsigned i = 0; i < 12; i++)

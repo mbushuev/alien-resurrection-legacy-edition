@@ -312,6 +312,10 @@ static PgxpVtx gte_value(unsigned reg) {
 
 PgxpWord pgxp_load_word(uint32_t insn, uint32_t addr, const PgxpWord *forward) {
     unsigned op = insn >> 26, rt = (insn >> 16) & 31;
+    /* LB/LBU cannot carry a projected half coordinate. These are
+     * frequent in the recompiled packet loops, including for RAM. */
+    if (op == 0x20 || op == 0x24)
+        return (PgxpWord){0};
     if (op == 0x12 && ((insn >> 21) & 31) == 0)
         return tag(gte_value((insn >> 11) & 31));
     PgxpWord zero = {0}, *s = pgxp_mem_slot(addr);
@@ -360,7 +364,7 @@ void pgxp_store_word(uint32_t insn, uint32_t addr) {
     }
 }
 
-void pgxp_alu(uint32_t w, uint32_t a, uint32_t b, uint32_t result) {
+static void pgxp_tagged_alu(uint32_t w, uint32_t a, uint32_t b, uint32_t result) {
     unsigned op = w >> 26, fn = w & 63, rs = (w >> 21) & 31, rt = (w >> 16) & 31;
     unsigned dest = op ? rt : (w >> 11) & 31;
     if (!dest)
@@ -438,6 +442,22 @@ void pgxp_alu(uint32_t w, uint32_t a, uint32_t b, uint32_t result) {
         /* LUI and unrelated computations intentionally clear old tags. */
     }
     g_pgxp_gpr[dest] = out;
+}
+
+/* The interpreter already bypasses the full ALU for untagged inputs.
+ * Recompiled code calls this entry point directly. Immediate operations
+ * read only rs, even if the destination had tags before the write. */
+void pgxp_alu(uint32_t w, uint32_t a, uint32_t b, uint32_t result) {
+    unsigned rs = (w >> 21) & 31, rt = (w >> 16) & 31;
+    bool immediate = (w >> 26) != 0;
+    PgxpWord x = g_pgxp_gpr[rs], y = immediate ? (PgxpWord){0} : g_pgxp_gpr[rt];
+    if (!(x.byte[0] | x.byte[1] | x.byte[2] | x.byte[3] |
+          y.byte[0] | y.byte[1] | y.byte[2] | y.byte[3])) {
+        unsigned dest = immediate ? rt : (w >> 11) & 31;
+        if (dest) g_pgxp_gpr[dest] = (PgxpWord){0};
+        return;
+    }
+    pgxp_tagged_alu(w, a, b, result);
 }
 
 void pgxp_mfc2(int rt, int rd) { pgxp_commit((unsigned)rt, tag(gte_value((unsigned)rd))); }

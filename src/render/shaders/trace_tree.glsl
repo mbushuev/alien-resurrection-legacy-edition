@@ -104,10 +104,18 @@ float blocked_tree(vec3 origin,vec3 dir,float reach) {
             b=tree.nodes[node++];
             vec3 a=(b.lo.xyz-origin)*inv, h=(b.hi.xyz-origin)*inv;
             vec3 l=min(a,h), r=max(a,h);
+#ifdef VULKAN_VISIBILITY_FAST
+            // Select the escape index without branching around a leaf test.
+            bool miss=max(0.18,max(l.x,max(l.y,l.z)))>min(reach,min(r.x,min(r.y,r.z)));
+            node=(miss && b.lo.w>0.0) ? int(b.lo.w) : node;
+            b.lo.w=miss ? 0.0 : b.lo.w;
+            if (b.lo.w<0.0) break;
+#else
             if (max(0.18,max(l.x,max(l.y,l.z)))>min(reach,min(r.x,min(r.y,r.z)))) {
                 if (b.lo.w>0.0) node=int(b.lo.w);
                 b.lo.w=0.0;
             } else if (b.lo.w<0.0) break;
+#endif
         } while (node<end);
         if (b.lo.w>=0.0) break;
         int count=int(-b.lo.w);

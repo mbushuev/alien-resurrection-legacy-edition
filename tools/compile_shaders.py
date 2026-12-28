@@ -79,6 +79,11 @@ def main():
             with open(src, encoding='utf-8') as glsl:
                 source = run('glslangValidator', '-E', '-I' + SRC, *defines, src) if 'lighting_' in name else glsl.read()
                 msl = metal_samplers(source, msl)
+            # Keep loop hints and the direct visibility traversal specific to
+            # Vulkan. Do not expand the generated HLSL or MSL filter loops.
+            if name in ('visibility_filter.frag', 'direct_rt.frag'):
+                run('glslangValidator', '-V', '--target-env', 'vulkan1.0', '-I' + SRC,
+                    '-DVULKAN_VISIBILITY_FAST=1', '-o', spv, src)
             data = open(spv, 'rb').read()
             ident = 'k_' + name.replace('.', '_')
             out += ['static const unsigned char %s_spirv[] = {' % ident, c_bytes(data), '};',

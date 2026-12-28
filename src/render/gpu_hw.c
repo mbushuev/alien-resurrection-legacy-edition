@@ -3441,8 +3441,10 @@ static void hw_end_frame(void) {
     bool paced=g_legacy_60 && legacy_gameplay();
     if (paced && H.section && g_path_tracing && g_contrast_lighting && g_region==REGION_USA) {
         TextureKey key;
-        for (int j=0;j<32 && texcache_spare() && section_next_texture(g_ram,&H.warm,&key);j++)
+        for (int j=0;j<32 && texcache_spare();j++) {
+            if (!section_next_texture(g_ram,&H.warm,&key,texcache_variant_space())) break;
             texcache_prefetch(g_vram,key,upload_material);
+        }
     }
     texcache_frame(paced);
 }

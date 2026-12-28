@@ -125,6 +125,16 @@ int main(void) {
     pgxp_sw(0x128, 8);
     assert(!pgxp_lookup(0x128, 0x28000a, &p));
     pgxp_restore_gpr(saved);
+    /* Byte loads and untagged immediates must drop the old destination. */
+    pgxp_sw(0x12c, 8);
+    for (unsigned opcode = 0x20; opcode <= 0x24; opcode += 4) {
+        PgxpWord bytes = pgxp_load_word(op(opcode, 8), 0x12c, &saved[8]);
+        assert(!(bytes.byte[0] | bytes.byte[1] | bytes.byte[2] | bytes.byte[3]));
+    }
+    pgxp_alu(op(9, 8) | 10, 0, 0, 10);
+    pgxp_sw(0x128, 8);
+    assert(!pgxp_lookup(0x128, 0x28000a, &p));
+    pgxp_restore_gpr(saved);
     pgxp_commit(8, (PgxpWord){0});
     pgxp_sw(0x128, 8);
     assert(!pgxp_lookup(0x128, 0x28000a, &p));

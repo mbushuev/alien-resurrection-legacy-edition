@@ -349,12 +349,15 @@ static unsigned door_faces(RayFace *out,const uint8_t *obj,Transform root) {
 // The guest decodes a separate atlas rectangle for each animated
 // triangle, including those sharing a material. Walk the same packed
 // triangles as model_faces. Never retain a guest pointer across frames.
-bool section_next_texture(const uint8_t *ram, ModelCursor *cursor, TextureKey *key) {
-    // Warm the shared soldier mesh and weapons before the section's
-    // variants and creatures. No dependence on a room number or tick.
-    static const unsigned types[]={15,48,49,50,51,52,53,54,55,12,13,14,18,19,20,21};
-    while (cursor->group<sizeof types/sizeof types[0]) {
-        unsigned type=types[cursor->group];
+bool section_next_texture(const uint8_t *ram, ModelCursor *cursor, TextureKey *key, bool variants) {
+    // Keep room for both shared actor meshes and their weapons. Pause
+    // before speculative variants, without advancing past an unseen face.
+    static const unsigned shared[]={15,48,49,50,51,52,53,54,55,12};
+    static const unsigned extra[]={13,14,18,19,20,21};
+    const unsigned common=sizeof shared/sizeof shared[0];
+    const unsigned limit=common+(variants ? sizeof extra/sizeof extra[0] : 0);
+    while (cursor->group<limit) {
+        unsigned type=cursor->group<common ? shared[cursor->group] : extra[cursor->group-common];
         unsigned index=ram[0x990fc+24*type+15];
         if (index>=64) goto next;
         unsigned mesh=addr(ram+0xb91c8+index*4);
