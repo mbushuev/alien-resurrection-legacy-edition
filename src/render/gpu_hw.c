@@ -125,7 +125,7 @@ _Static_assert(sizeof(PanelUniform) == 80 + 64*PANEL_COUNT, "panel uniform layou
 #define TEX_TB_SIZE (8u * 1024u * 1024u)
 #define MAX_IMAGES 64
 
-enum { GRID_PLANES = 24 };
+enum { GRID_PLANES = 48 };
 typedef struct {
     double a, b, c;
     uint16_t page, clut;
@@ -193,9 +193,10 @@ static struct {
     unsigned direct_count, direct_flags;
     uint64_t direct_frame;
     uint16_t prev_travel[96];
-    float direct_view[3][4], direct_cam[4];
+    float direct_view[3][4], direct_cam[4], direct_lens[3];
     int direct_page;
     SectionStats section_stats;
+    ModelCursor warm;
     uint32_t section_epoch, map, section_id, atlas, section_generation, path_count, path_flags;
     uint64_t path_frame, retry_frame;
     unsigned steady_frames, reactive_frames;
@@ -1091,6 +1092,7 @@ static void prepare_section(const Stage6FrameState *s) {
     H.atlas=atlas;
     H.section_epoch=s->epoch;
     ++H.section_generation;
+    H.warm=(ModelCursor){0};
     H.map=map;
     H.section_id=id;
     H.static_count=0;
@@ -1351,6 +1353,22 @@ static bool direct_rays(int page) {
     // The analytical highlight reaches twice the diffuse radius.
     p.cur.grid[2]=!g_disable_reflections && !g_disable_light_specular ? 4.0f : 1.0f;
     memcpy(p.source,H.receivers[page].source,H.receivers[page].light_count*sizeof(PathLight));
+    // The direct pass does not use the reflection crop. Reuse its
+    // uniform slot for lens displacement, in world units. A stationary
+    // wall can have a moving penumbra even after perfect reprojection.
+    if (flags&2) {
+        for (unsigned i=0;i<H.receivers[page].light_count;i++) {
+            if (p.source[i].axis[3]<=0) continue;
+            for (int j=0;j<3;j++) {
+                float pos=p.source[i].pos[j];
+                if (reuse && (H.direct_flags&2))
+                    p.old_rect[j]=pos-H.direct_lens[j];
+                H.direct_lens[j]=pos;
+            }
+            p.old_rect[3]=sqrtf(panel_dot(p.old_rect,p.old_rect));
+            break;
+        }
+    }
     memcpy(p.old_view,H.direct_view,sizeof p.old_view);
     memcpy(p.old_cam,H.direct_cam,sizeof p.old_cam);
     p.path[0]=section ? (float)H.section_stats.nodes : 0;
@@ -2430,6 +2448,8 @@ static inline uint8_t clip_color(float c) {
     return (uint8_t)(c < 0.0f ? 0 : c > 255.0f ? 255 : (int)(c + 0.5f));
 }
 
+static void grid_order(HwVertex v[3], uint16_t page, uint16_t clut);
+
 /* A triangle whose vertices are all tracked GTE projections, at least one
  * of them at or behind the near plane or far off-screen. The GTE clamps
  * such vertices, so the PS1 (and the integer path below) draws them at
@@ -2438,7 +2458,7 @@ static inline uint8_t clip_color(float c) {
  * exact projection, drawn with perspective-correct texturing. */
 static void hw_triangle_clipped(const GpuState *s, const GVtx v[3],
                                 uint32_t flags, uint16_t clut, uint16_t tpage,
-                                uint32_t info0, uint32_t tw) {
+                                uint32_t info0, uint32_t tw, bool surface) {
     bool shaded = flags & PRIM_SHADED;
     ClipVtx in[3], out[4];
     for (int i = 0; i < 3; i++) {
@@ -2476,10 +2496,14 @@ static void hw_triangle_clipped(const GpuState *s, const GVtx v[3],
             o->info[3] = v->uv_rect;
         }
     }
+    if (surface && (flags & (PRIM_SEMI | PRIM_TEXTURED)) == PRIM_TEXTURED)
+        for (int k = 0; k < m; k += 3) grid_order(hv + k, tpage, clut);
     emit(hv, m, flags, tpage, s);
 }
 
-/* Two opaque GT4 grids can represent a marking and its backing wall.
+/* A GT4 and its backing can independently switch between a single quad
+ * and a subdivided grid. Keep both in the same ordering domain, even
+ * after clipping. Requiring a grid on both loses most small placards.
  * The guest draws both at exactly the same world depth. Perspective
  * interpolation on different subdivisions can reverse that tie from one
  * pixel to the next. Match the reciprocal-depth plane of the first grid
@@ -2621,7 +2645,7 @@ static void hw_triangle(const GpuState *s, const GVtx v[3], uint32_t flags,
     if (all_tracked && !all_precise) {
         if (g_trace_pgxp)
             g_pgxp_stats.clipped++;
-        hw_triangle_clipped(s, v, flags, clut, tpage, info0, tw);
+        hw_triangle_clipped(s, v, flags, clut, tpage, info0, tw, surface);
         return;
     }
     HwVertex hv[3];
@@ -2647,7 +2671,7 @@ static void hw_triangle(const GpuState *s, const GVtx v[3], uint32_t flags,
                 hv[k].info[0] |= 1u << 27; /* Painted directional sign. */
                 hv[k].w *= 1.0f - 33.0f / 65536.0f;
             }
-        } else if (tile == TILE_OTHER && v[0].grid && v[1].grid && v[2].grid) {
+        } else if (tile == TILE_OTHER && (flags & PRIM_TEXTURED)) {
             grid_order(hv, tpage, clut);
         }
         /* Mirrored 8x32 ladder strips overlap at their ends. Break
@@ -3283,7 +3307,13 @@ static void demo_field(void) {
 
 static void hw_end_frame(void) {
     demo_field();
-    texcache_frame(g_legacy_60 && legacy_gameplay());
+    bool paced=g_legacy_60 && legacy_gameplay();
+    if (paced && H.section && g_path_tracing && g_contrast_lighting && g_region==REGION_USA) {
+        TextureKey key;
+        for (int j=0;j<32 && texcache_spare() && section_next_texture(g_ram,&H.warm,&key);j++)
+            texcache_prefetch(g_vram,key,upload_material);
+    }
+    texcache_frame(paced);
 }
 
 const GpuBackend g_gpu_hw = {
@@ -3957,6 +3987,7 @@ void render_hold_display_aspect(bool hold) {
 }
 
 static void init_texture_cache(void) {
+    H.warm=(ModelCursor){0};
     SDL_GPUSamplerCreateInfo sn = {
         .min_filter = SDL_GPU_FILTER_NEAREST, .mag_filter = SDL_GPU_FILTER_NEAREST,
         .mipmap_mode = SDL_GPU_SAMPLERMIPMAPMODE_NEAREST,

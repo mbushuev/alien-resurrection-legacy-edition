@@ -17,10 +17,12 @@ layout(set = 1, binding = 0) uniform Page { vec4 rect; } u;
 void main() {
     vec2 ndc = (in_pos - u.rect.xy) / u.rect.zw * 2.0 - 1.0;
     bool weapon = (in_info.x & (4096u << 16)) != 0u;
-    float w = weapon ? in_w : max(in_view_pos.z, 1.0);
-    gl_Position = vec4(ndc.x * w, -ndc.y * w, weapon ? 0.0 : 0.5, w);
+    // Match the visible pass, including the coplanar ordering of signs.
+    // Reconstruct rays from the true face depth, never the material bias.
+    float w = in_w;
+    gl_Position = vec4(ndc.x * w, -ndc.y * w, weapon ? 0.0 : 0.5 / 64.0, w);
     if (!weapon && in_view_pos.w < 0.5) gl_Position = vec4(2.0,2.0,2.0,1.0);
-    v_depth = w;
+    v_depth = weapon ? w : max(in_view_pos.z, 1.0);
     v_normal = in_normal;
     v_color = in_col.rgb;
     v_uv = in_uv;

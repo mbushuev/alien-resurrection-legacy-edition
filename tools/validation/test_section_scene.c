@@ -249,6 +249,15 @@ int main(int argc, char **argv) {
         unsigned char *g=tag((unsigned)(m-data)+2097152,n,"GPU ");
         assert(g && g+sizeof vram<=data+n);
         memcpy(vram,g,sizeof vram);
+        ModelCursor cursor={0};
+        TextureKey key;
+        unsigned checked=0;
+        while (section_next_texture(m,&cursor,&key)) {
+            unsigned r=key.uv_rect;
+            assert((r&255)<=((r>>16)&255) && ((r>>8)&255)<=(r>>24));
+            assert(++checked<=16*RAY_LIMIT);
+        }
+        assert(!section_next_texture(m,&cursor,&key));
         lamps=0;
         SectionStats s;
         SectionTree *tree=section_build(m,vram,&s,emitter);

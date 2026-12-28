@@ -56,6 +56,8 @@ void main() {
     // the same format. Both lobes use the very same emitter disk.
     bool paired=u.path.z>0.0 && u.grid.w==0.0;
     int samples=paired ? 2 : 1;
+    // Opposite azimuths stratify the cosine hemisphere. Vary the
+    // radius pair across the eight-frame cycle independently of the lens.
     vec2 other=disk(vec2(1.0-xi.x,xi.y+0.5));
     uint ao=0u;
     uint torch=0u;
@@ -66,6 +68,10 @@ void main() {
     bool edge=paired && max(max(residual.x,residual.y),max(residual.z,residual.w))>0.04*z;
     int lensCount=edge ? 4 : samples;
     bool contact=false;
+    float shadowTravel=0.0, exposure=0.0;
+    // Keep the centroid on the emitter when moving. Independent radii
+    // on opposite sides made thin cast shadows wobble between frames.
+    vec2 diameter=uv*inversesqrt(max(1e-8,dot(uv,uv)))*sqrt(0.35+0.30*xi.x);
     const float lensRadius=2.15; // world units
     if (u.reuse.y>0.0) {
         vec3 a=normalize(cross(N,abs(N.z)<0.95 ? vec3(0,0,1) : vec3(0,1,0)));
@@ -91,22 +97,35 @@ void main() {
         // too, or a wall beyond the diffuse radius becomes transparent.
         if(d2<1.0 || d2>=(beam ? 1.0 : u.grid.z)*l.pos.w*l.pos.w || dot(delta,N)<0.0) continue;
         if(beam && dot(-delta,l.axis.xyz)<l.axis.w*sqrt(d2)) continue;
+        // A newly exposed point has no blocker from which to compute
+        // travel. Still reject old occlusion when the lens has shifted
+        // across the segment. Forward travel along the ray is harmless.
+        if (beam && paired) exposure=length(cross(u.old_rect.xyz,delta*inversesqrt(d2)));
         for(int k=0;k<(beam ? lensCount : 1);k++) {
             vec3 v=delta;
             if(beam) {
-                vec2 t=(k&1)==0 ? uv : other;
+                vec2 t=paired ? ((k&1)==0 ? diameter : -diameter) : uv;
                 if(k>=2) t=vec2(-t.y,t.x);
                 v+=lensRadius*(normalize(m[0])*t.x+normalize(m[1])*t.y);
             }
             float d=length(v);
             float gap=blocker(start,v/d,d-0.55);
+            if (beam && paired && k==1 && ((gap>0.0)!=(torch!=0u)))
+                lensCount=4;
             if(gap<=0.0) continue;
             if (beam) {
                 torch|=1u<<k;
                 // Similar triangles give R * gap / (d-gap) at the receiver.
                 // Keep subpixel penumbrae sharp. The actual coverage still
                 // comes from the disk rays, even across a floor/wall seam.
-                contact=contact || lensRadius*gap*(1.5*u.cam.w)<range*(d-gap);
+                float projection=(1.5*u.cam.w)*gap/(range*(d-gap));
+                contact=contact || lensRadius*projection<1.0;
+                // Component transverse to the ray, projected past this
+                // blocker onto the actual receiver. Units are shadow texels.
+                vec3 ray=v/d;
+                vec3 shift=u.old_rect.xyz-ray*(dot(u.old_rect.xyz,N)/max(0.10,dot(ray,N)));
+                float lateral=length(shift);
+                shadowTravel=max(shadowTravel,projection*lateral);
             }
             // Keep constant channel indices for FXC.
             else if (i<22) mask.x|=1u<<i;
@@ -144,6 +163,7 @@ void main() {
             uint previous=uint(last.z)&255u;
             uvec2 age=uvec2(previous&15u,previous>>4u);
             vec2 keep=match*vec2(u.path.w,1.0)*mix(vec2(7.0),vec2(4.0,6.0),turn);
+            keep.x*=1.0-smoothstep(0.20,1.15,max(shadowTravel,exposure/lensRadius));
             counts+=min(min(age,uvec2(round(keep))),uvec2(8u)-added);
             bits|=(uvec2(last.xy)<<added)&((uvec2(1u)<<counts)-1u);
         } else if (paired && u.reuse.y>0.0) {

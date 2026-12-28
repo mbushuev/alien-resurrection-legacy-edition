@@ -21,6 +21,10 @@ typedef void (*SectionEmitter)(const RayFace *face, const PanelSeed *light, int 
 SectionTree *section_build(const uint8_t *ram, const uint16_t *vram,
                            SectionStats *stats, SectionEmitter emit);
 
+// Cursor over model UVs resident in this section, before actor creation.
+typedef struct { unsigned group, face; } ModelCursor;
+bool section_next_texture(const uint8_t *ram, ModelCursor *cursor, TextureKey *key);
+
 typedef struct {
     unsigned actors, doors, props, skipped, total, faces[96], morphs;
     uint16_t travel[96];

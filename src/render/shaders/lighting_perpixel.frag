@@ -712,7 +712,7 @@ void main() {
 #endif
                 // Deepen only the partially covered part of the footprint.
                 // Keep fully lit texels and ambient light outside it intact.
-                if (contrast) visibility*=mix(0.64,1.0,visibility);
+                if (contrast) visibility*=mix(0.47,1.0,visibility);
                 atten *= visibility;
                 lit_diff += tint * (L.intensity * atten * ndotl * cavity * cavity) * (vec3(1.0) - F0);
             } else {
@@ -741,7 +741,7 @@ void main() {
                     // The guest already mixed the diffuse light into the
                     // vertices. Remove only a bounded estimate in the
                     // source's colour channels. Never darken the torch.
-                    float removal = contrast ? 1.14 : 0.50;
+                    float removal = contrast ? 1.23 : 0.50;
                     blocked_room += tint * (removal * L.intensity * atten * ndotl * (1.0 - vis));
                     visibility_room = vis;
                     atten *= vis;

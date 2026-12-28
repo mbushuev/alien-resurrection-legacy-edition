@@ -346,6 +346,50 @@ static unsigned door_faces(RayFace *out,const uint8_t *obj,Transform root) {
     return count;
 }
 
+// The guest decodes a separate atlas rectangle for each animated
+// triangle, including those sharing a material. Walk the same packed
+// triangles as model_faces. Never retain a guest pointer across frames.
+bool section_next_texture(const uint8_t *ram, ModelCursor *cursor, TextureKey *key) {
+    // Warm the shared soldier mesh and weapons before the section's
+    // variants and creatures. No dependence on a room number or tick.
+    static const unsigned types[]={15,48,49,50,51,52,53,54,55,12,13,14,18,19,20,21};
+    while (cursor->group<sizeof types/sizeof types[0]) {
+        unsigned type=types[cursor->group];
+        unsigned index=ram[0x990fc+24*type+15];
+        if (index>=64) goto next;
+        unsigned mesh=addr(ram+0xb91c8+index*4);
+        if (!valid(mesh,1,24)) goto next;
+        const uint8_t *h=ram+mesh;
+        unsigned faces=addr(h+12), total=word(h+20), first=word(ram+0xb92c8+2*type);
+        if (!word(h+16) || word(h+16)>32 || !word(h+18) || word(h+18)>128 ||
+            !h[22] || first+h[22]>MATERIALS || total>RAY_LIMIT || !valid(faces,total,20) ||
+            cursor->face>=total) goto next;
+        const uint8_t *t=ram+faces+20*cursor->face++;
+        unsigned offset=word(t+6);
+        *key=(TextureKey){0};
+        // A malformed triangle consumes one unit of the caller's scan budget.
+        if (offset%16 || offset/16>=h[22]) return true;
+        const uint8_t *uv=ram+0xb94c8+first*16+offset;
+        unsigned l=255,r=0,a=255,b=0;
+        for (int j=0;j<3;j++) {
+            unsigned x=uv[0]+t[8+j*4], y=uv[1]+t[9+j*4];
+            if (x>255 || y>255) return true;
+            if (x<l) l=x;
+            if (x>r) r=x;
+            if (y<a) a=y;
+            if (y>b) b=y;
+        }
+        key->uv_rect=l|(a<<8)|(r<<16)|(b<<24);
+        key->tpage=word(uv+6);
+        key->clut=word(uv+2);
+        return true;
+next:
+        cursor->group++;
+        cursor->face=0;
+    }
+    return false;
+}
+
 static unsigned model_faces(RayFace *out,unsigned capacity,const uint8_t *obj,
                             unsigned type,Transform root,bool *morph) {
     const uint8_t *ram=cache.ram;

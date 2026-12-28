@@ -62,7 +62,7 @@ void main() {
         float valid=(1.0-smoothstep(0.002,0.012,err))*(1.0-smoothstep(2.0,7.0,dot(delta,delta)));
         if(d<=2 && valid<0.7) edge=1.0;
         vec4 tap=decode(v);
-        vec2 w=valid*exp2(-float(d)*vec2(0.51,0.105));
+        vec2 w=valid*exp2(-float(d)*vec2(0.51,0.076));
         // The extra ring gathers AO on the same plane. It cannot
         // spread a hard contact or a depth boundary into the beam.
         if (d>5) w.x=0.0;
@@ -142,13 +142,14 @@ void main() {
             // to distinguish that expansion from a lateral sweep.
             float travel=abs(dot(u.old_view[2],vec4(u.world[0].w,u.world[1].w,u.world[2].w,1)));
             float advance=smoothstep(8.0,48.0,travel);
-            float history=mix(mix(0.985,0.76,pan),0.985,advance);
-            vec2 keep=vec2(0.96*u.path.w,history)*
+            float history=mix(mix(0.985,0.91,pan),0.985,advance);
+            float motion=smoothstep(0.6,4.3,u.old_rect.w);
+            vec2 keep=vec2(mix(0.96,0.20,motion)*u.path.w,history)*
                 (1.0-smoothstep(vec2(0.25,0.18),vec2(0.50,0.36),diff));
             // Single-bit neighbours understate the variance on bright
             // surfaces. Allow sub-sample AO differences to converge,
             // but never broaden the interval of the moving beam.
-            float margin=0.54/6.0;
+            float margin=0.54/4.0;
             vec2 eps=vec2(0.0,margin);
             result=mix(result,clamp(last.xy,lo-eps,hi+eps),confidence*keep);
         }

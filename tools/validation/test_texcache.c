@@ -40,8 +40,41 @@ static void test_passes(void) {
     assert(uploaded == released);
 }
 
+static void test_prefetch(void) {
+    TextureKey key={.tpage=256, .uv_rect=0x07000000u}; // one column
+    texcache_init(1,upload,release);
+    texcache_prefetch(ram,key,NULL);
+    assert(!texcache_stats().uploads);
+    texcache_frame(true);
+    texcache_prefetch(ram,key,NULL);
+    texcache_prefetch(ram,key,NULL);
+    assert(texcache_stats().uploads==1);
+    SDL_GPUTexture *a=get(256,0,key.uv_rect);
+    assert(a && texcache_stats().uploads==1);
+    ram[0]^=123;
+    texcache_write(0,0,1,1,false);
+    assert(get(256,0,key.uv_rect)!=a && decoded[0]==ram[0]);
+    texcache_shutdown();
+
+    texcache_init(1,upload,release);
+    texcache_frame(true);
+    a=get(256,0,0);
+    for (unsigned i=1;i<=12;i++) {
+        key.uv_rect=i|(i<<16);
+        texcache_prefetch(ram,key,NULL);
+    }
+    assert(texcache_stats().uploads==8 && !texcache_spare());
+    texcache_frame(false);
+    for (unsigned i=8;i<=2048;i++) assert(get(256,0,i|(i<<16)));
+    assert(texcache_stats().evictions==1 && get(256,0,0)==a);
+    assert(texcache_stats().evictions==1);
+    texcache_shutdown();
+    assert(uploaded==released);
+}
+
 int main(void) {
     test_passes();
+    test_prefetch();
     texcache_init(1, upload, release);
     ram[0] = 0x3210;
     ram[1025] = 0x8000;

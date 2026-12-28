@@ -427,3 +427,33 @@ miss:
     cache.stats.fallback++;
     return NULL;
 }
+
+/* Use only unused slots and remaining frame budget. A prefetched entry
+ * stays colder than every visible region until the first real lookup.
+ * The regular VRAM and palette generation checks still apply to that hit. */
+bool texcache_spare(void) {
+    return cache.upload && cache.paced && cache.available &&
+           cache.uploads<8 && cache.pixels<36*1024 && cache.stats.bytes<55*1024*1024;
+}
+
+void texcache_prefetch(const uint16_t *vram, TextureKey key, CacheUpload upload_map) {
+    unsigned w=((key.uv_rect>>16)&255)+1-(key.uv_rect&255);
+    unsigned h=(key.uv_rect>>24)+1-((key.uv_rect>>8)&255);
+    if (!texcache_spare() || !key.uv_rect || !w || !h || w>128 || h>128 ||
+        w*h*cache.scale*cache.scale>65536 || (key.tpage&0x180)==0x180) return;
+    uint16_t page=key.tpage&0x19f, clut=(page&0x100) ? 0 : key.clut&0x7fff;
+    for (Entry *e=*bucket(page,clut,key.uv_rect); e; e=e->next)
+        if (e->key.tpage==page && e->key.clut==clut && e->key.uv_rect==key.uv_rect)
+            return;
+    SDL_GPUTexture *map;
+    if (!texcache_surface(vram,page,clut,key.uv_rect,false,NULL,upload_map,&map)) return;
+    Entry *cold=cache.newest;
+    cold->used=0;
+    if (cold!=cache.oldest) {
+        unlink_entry(cold);
+        cold->newer=cache.oldest;
+        cold->older=NULL;
+        cache.oldest->older=cold;
+        cache.oldest=cold;
+    }
+}
