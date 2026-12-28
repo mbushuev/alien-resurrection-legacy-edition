@@ -933,6 +933,7 @@ static void apply_legacy_features(const Settings *c, bool live) {
     g_crosshair = c->crosshair;
     g_modern_lighting = want_lighting;
     g_disable_reflections = !c->reflections;
+    g_disable_traced_reflections = !c->traced_reflections;
     g_color_grading = want_lighting && c->color_grading;
     bool advanced = want_lighting && c->contrast_lighting;
     g_path_tracing = advanced && c->path_tracing;
@@ -981,7 +982,7 @@ static void apply_live(void) {
     if (c->hd_text != a->hd_text || strcmp(c->loc_lang, a->loc_lang) != 0 ||
         c->prompt_style != a->prompt_style || c->modern_controls != a->modern_controls ||
         c->modern_hud != a->modern_hud || c->crosshair != a->crosshair || c->pgxp != a->pgxp || c->modern_lighting != a->modern_lighting ||
-        c->reflections != a->reflections || c->color_grading != a->color_grading || c->ray_tracing != a->ray_tracing ||
+        c->reflections != a->reflections || c->traced_reflections != a->traced_reflections || c->color_grading != a->color_grading || c->ray_tracing != a->ray_tracing ||
         c->path_tracing != a->path_tracing || c->path_shadows != a->path_shadows ||
         c->contrast_lighting != a->contrast_lighting || c->lens_flares != a->lens_flares) {
         apply_legacy_features(c, true);
@@ -1867,7 +1868,7 @@ static void parse_args(int argc, char **argv) {
                    "  --prompt-style pc|ps|xbox|switch  action icons\n"
                    "  --modern-controls, --modern-hud, --modern-lighting (requires PGXP)\n"
                    "  --lens-flares, --no-lens-flares (with modern lighting)\n"
-                   "  --[no-]reflections, --[no-]color-grading, --[no-]ray-tracing, --[no-]path-tracing\n"
+                   "  --[no-]reflections, --no-traced-reflections, --no-source-reflections, --[no-]color-grading, --[no-]ray-tracing, --[no-]path-tracing\n"
                    "  --contrast-lighting, --no-contrast-lighting (with modern lighting)\n"
                    "  --no-modern-controls, --classic-hud, --no-hd-text, --no-modern-lighting\n"
                    "  --no-room-relight, --no-room-masks, --no-room-shadows, --no-light-bounce, --no-light-specular  lighting diagnostics\n"
@@ -2208,8 +2209,12 @@ static void parse_args(int argc, char **argv) {
         } else if (!strcmp(a, "--no-light-specular")) {
             g_disable_light_specular = true;
         } else if (!strcmp(a, "--reflections")) {
-            g_cfg.reflections = true;
+            g_cfg.reflections = g_cfg.traced_reflections = true;
         } else if (!strcmp(a, "--no-reflections")) {
+            g_cfg.reflections = g_cfg.traced_reflections = false;
+        } else if (!strcmp(a, "--no-traced-reflections")) {
+            g_cfg.traced_reflections = false;
+        } else if (!strcmp(a, "--no-source-reflections")) {
             g_cfg.reflections = false;
         } else if (!strcmp(a, "--color-grading")) {
             g_cfg.color_grading = true;
@@ -2223,6 +2228,8 @@ static void parse_args(int argc, char **argv) {
             g_disable_dynamic_rear |= 64;
         } else if (!strcmp(a, "--no-path-glass")) {
             g_disable_dynamic_rear |= 8;
+        } else if (!strcmp(a, "--no-path-strips")) {
+            g_disable_dynamic_rear |= 128;
         } else if (!strcmp(a, "--no-path-particles")) {
             g_disable_dynamic_rear |= 16;
         } else if (!strcmp(a, "--no-actor-rear")) {

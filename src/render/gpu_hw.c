@@ -853,14 +853,14 @@ static void track_panel(const HwVertex *v, const PanelSeed *seed, int reverse) {
         float db=reverse<0 ? panel_dot(row,e2) : e2[j];
         panel.tangent[j]=(da*by-db*ay)/det;
         panel.bitangent[j]=(db*ax-da*bx)/det;
-        panel.rgb[j]=col[j]*fminf(1, fmaxf(0,(peak-0.73f)*3.2f));
+        panel.rgb[j]=col[j]*fminf(1, fmaxf(0,(peak-0.62f)*2.65f));
     }
     float wu=panel_unit(panel.tangent);
     float skew=panel_dot(panel.tangent,panel.bitangent);
     for (int j=0; j<3; ++j) panel.bitangent[j]-=panel.tangent[j]*skew;
     float wv=panel_unit(panel.bitangent);
     panel.size=sqrtf(seed->texels*wu*wv);
-    if (panel.size<10 || panel.size>380) return;
+    if (panel.size<7 || panel.size>380) return;
     float floor_var=reverse<0 ? 0.08f : 1e-6f;
     float aspect=wu*sqrtf(fmaxf(floor_var,seed->variance_u)) /
                  (wv*sqrtf(fmaxf(floor_var,seed->variance_v)));
@@ -874,8 +874,8 @@ static void track_panel(const HwVertex *v, const PanelSeed *seed, int reverse) {
     if (reverse<0 ? panel_dot(dir,from_eye)>0 : ((det<0)!=reverse))
         for (int j=0; j<3; ++j) panel.bitangent[j]=-panel.bitangent[j];
     panel.weight=1;
-    if (reverse<0) remember_panel(&panel,peak>=0.85f);
-    else if (peak>=0.85f && H.static_count<SDL_arraysize(H.static_lamps))
+    if (reverse<0) remember_panel(&panel,peak>=0.69f);
+    else if (peak>=0.69f && H.static_count<SDL_arraysize(H.static_lamps))
         H.static_lamps[H.static_count++]=panel;
 }
 
@@ -899,15 +899,15 @@ static void panel_to_view(PanelLight *light, const Stage6FrameState *s, const Pa
     light->half_height=p->half_height*s->world_to_gte_scale;
 }
 
-static void trace_triangle(const HwVertex *v, const PanelSeed *seed, const Stage6FrameState *s) {
+static bool trace_triangle(RayFace *dst, const HwVertex *v, const PanelSeed *seed, const Stage6FrameState *s) {
     RayFace f;
     uint32_t rect=v->info[3];
     int u0=rect&255, v0=(rect>>8)&255;
     int w=((rect>>16)&255)-u0+1, h=(rect>>24)-v0+1;
-    if (w<=0 || h<=0) return;
+    if (w<=0 || h<=0) return false;
     float *out[3]={f.a,f.ab,f.ac};
     for (int i=0;i<3;++i) {
-        if (v[i].view_pos[3]<0.5f) return;
+        if (v[i].view_pos[3]<0.5f) return false;
         for (int j=0;j<3;++j) {
             const float *row=s->view_to_world[j];
             out[i][j]=row[3]+panel_dot(row,v[i].view_pos);
@@ -923,7 +923,33 @@ static void trace_triangle(const HwVertex *v, const PanelSeed *seed, const Stage
     for (unsigned j=0;j<64;++j)
         if ((seed->tile[j]>>24)>114) f.mask[j>>5]|=1u<<(j&31);
     memcpy(f.texel,seed->tile,sizeof f.texel);
-    ray_scene_add(&f);
+    *dst=f;
+    return true;
+}
+
+
+// A beam can be a strip of additive world triangles rather than an
+// entry in the sprite pool. Keep their PGXP endpoints and the actual
+// animated texels. Never duplicate a flat view-aligned billboard, an
+// opaque pass, a projected HUD line or a first-person weapon.
+static unsigned trace_strips(RayFace *out, unsigned room, int page, const Stage6FrameState *s) {
+    unsigned used=0;
+    for (uint32_t i=0;i<H.ndraws && used<room;i++) {
+        const DrawCmd *d=H.draws+i;
+        if (d->layer!=LAYER_TRANSPARENT_3D || !d->cached || d->pass!=2 ||
+            (d->blend!=1 && d->blend!=3) || d->sx/384!=page || d->sy>=240) continue;
+        const HwVertex *v=H.verts+d->first;
+        for (uint32_t j=0;j+2<d->count && used<room;j+=3,v+=3) {
+            if (fabsf(v->view_pos[2]-v[1].view_pos[2])<0.5f &&
+                fabsf(v->view_pos[2]-v[2].view_pos[2])<0.5f) continue;
+            const PanelSeed *seed=texcache_panel((uint16_t)v->info[0],(uint16_t)v->info[1],v->info[3],d->cached);
+            if (!seed || !trace_triangle(out+used,v,seed,s)) continue;
+            out[used].mask[0]=(unsigned)d->blend;
+            out[used].mask[1]=2;
+            ++used;
+        }
+    }
+    return used;
 }
 
 // Match FaceBlock in room_mesh.glsl. Most probes reject the face
@@ -1001,8 +1027,15 @@ static void collect_room(int page) {
     if (g_path_tracing && H.section) {
         DynamicStats live;
         nodes=dynamic_scene(g_ram,g_vram,H.tree,eye,H.section_generation,&live);
-        LayerStats layer=section_layers(H.tree,nodes,live.total,H.section_stats.translucent);
-        extra=layer.glass+layer.sprites;
+        unsigned room=RAY_LIMIT-live.total;
+        unsigned reserved=H.section_stats.translucent+256u; // all guest particle slots
+        unsigned strips=room>reserved && !g_disable_traced_reflections &&
+                        !(g_disable_dynamic_rear & (16u|128u)) ?
+            trace_strips(H.tree->face+live.total,room-reserved,page,s) : 0;
+        LayerStats layer=section_layers(H.tree,nodes,live.total,H.section_stats.translucent,strips);
+        extra=layer.glass+layer.sprites+strips;
+        if (g_trace_lighting && strips)
+            LOGI("strips","%u %u",(unsigned)g_gpu_flip_counter,strips);
         // The extra tree is excluded from solid shadow and AO tests.
         layer_nodes=layer.nodes;
         memcpy(H.receivers[page].travel,live.travel,sizeof live.travel);
@@ -1025,7 +1058,8 @@ static void collect_room(int page) {
             for (uint32_t j=0;j+2<d->count;j+=3,v+=3) {
                 if ((v->info[0]>>16)&(2u|4u|1024u|2048u|4096u)) continue;
                 const PanelSeed *seed=texcache_panel((uint16_t)v->info[0],(uint16_t)v->info[1],v->info[3],d->cached);
-                if (seed) trace_triangle(v,seed,s);
+                RayFace f;
+                if (seed && trace_triangle(&f,v,seed,s)) ray_scene_add(&f);
             }
         }
         bytes=ray_scene_build(H.tree,&nodes,&retained);
@@ -1167,8 +1201,9 @@ static void collect_panels(int page) {
     if (H.section) for (unsigned i=0;i<H.static_count;i++) {
         const PanelLight *p=H.static_lamps+i;
         float delta[3];
-        for (int j=0;j<3;j++) delta[j]=p->center[j]-s->view_to_world[j][3];
-        if (panel_dot(delta,delta)<2250*2250 && stage6_light_reachable(p->center))
+        for (int j=0;j<3;j++)
+            delta[j]=p->center[j]-s->view_to_world[j][3]-s->eye_z*s->view_to_world[j][2];
+        if (panel_dot(delta,delta)<3000*3000 && stage6_light_reachable(p->center))
             remember_panel(p,true);
     }
     for (uint32_t i = 0; i < H.ndraws; i++) {
@@ -1203,7 +1238,7 @@ static void collect_panels(int page) {
             *r=(PanelRecord){0};
             continue;
         }
-        float fade=fminf(1, fmaxf(0,(2250*2250-dist2)/(2250*2250-1750*1750)));
+        float fade=fminf(1, fmaxf(0,(3000*3000-dist2)/(3000*3000-2020*2020)));
         if (r->confirmations<4) fade*=1.0f-(float)missed/20;
         // First discovery of a painted light can happen mid-turn. Bring
         // it in once. A return to a known lamp never starts a new ramp.
@@ -2396,8 +2431,15 @@ static void emit(const HwVertex *v, int n, uint32_t flags, uint16_t tpage,
             face_normal(H.verts + first + t);
     }
     if (cached) {
+        // Use the pre-light texture classification. The beam cannot turn
+        // a white wall into a light or feed back into its own highlights.
+        const PanelSeed *source = g_contrast_lighting && layer==LAYER_WORLD_3D
+            ? texcache_panel(tpage,(uint16_t)v->info[1],v->info[3],cached) : NULL;
+        // TPage only occupies bits 0..8. Bits 29..31 already belong
+        // to the panel atlas page masks and flashlight casters.
+        uint32_t panel = source && source->texels ? 1u<<15 : 0;
         for (int i = 0; i < n; i++)
-            H.verts[first + (uint32_t)i].info[0] |= 1u << 23 | (material ? 1u << 25 : 0u) |
+            H.verts[first + (uint32_t)i].info[0] |= panel | 1u << 23 | (material ? 1u << 25 : 0u) |
                 (H.cfg.video.texture_filter == TEX_JINC ? 1u << 24 : 0u);
     }
     /* Full depth extends world depth to more primitives. It still
@@ -3514,7 +3556,7 @@ static SDL_GPUTexture *trace_room(int page, const float *params) {
     bool section=g_path_tracing && H.section &&
                  H.section_generation==H.receivers[page].section_generation;
     if (!section && !v->options[0]) return NULL;
-    bool glossy=!g_disable_reflections && !g_disable_light_specular;
+    bool glossy=!g_disable_traced_reflections && !g_disable_light_specular;
     if (!glossy && g_disable_light_bounce) return NULL;
     memcpy(v->rect,params,sizeof v->rect);
     memcpy(v->cam,params+4,sizeof v->cam);

@@ -31,7 +31,7 @@ extern bool g_disable_light_specular;
 extern bool g_disable_path_rear;
 extern bool g_test_pt_phase, g_test_shadow_phase;
 extern unsigned g_disable_dynamic_rear;
-extern bool g_disable_reflections, g_color_grading, g_ray_tracing, g_path_tracing, g_path_shadows;
+extern bool g_disable_reflections, g_disable_traced_reflections, g_color_grading, g_ray_tracing, g_path_tracing, g_path_shadows;
 bool stage6_light_reachable(const float p[3]);
 bool stage6_is_lamp(uint32_t p);
 void stage6_reset_history(void);

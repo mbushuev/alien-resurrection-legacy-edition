@@ -76,7 +76,8 @@ typedef struct Settings {
     bool modern_controls;    /* split E/R/F, radial wheels, stamina sprint, mouse wheel */
     int audio_mode;          /* 0 = classic, 1 = enhanced, 2 = binaural */
     bool modern_hud;         /* compact HD USM Auriga HUD (off = original PS1 HUD) */
-    bool reflections;
+    bool reflections;      /* fixture and local emitter response */
+    bool traced_reflections; /* glossy geometry in RT and PT */
     bool color_grading;
     bool ray_tracing;
     bool path_tracing;

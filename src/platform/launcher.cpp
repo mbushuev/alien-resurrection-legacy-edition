@@ -1181,18 +1181,23 @@ void draw_settings(ImDrawList *dl) {
     if (toggle("Color grading and contrast", &c->color_grading,
                "Apply the OLED tone curve, shadow tint, grain and vignette without changing room lighting."))
         mark(&c->color_grading);
-    if (toggle("Reflections", &c->reflections,
-               "Reflect light sources and surrounding surfaces on suitable materials. Diffuse lighting stays on."))
+    if (toggle("Light source reflections", &c->reflections,
+               "Reflect lamps and local light sources on surfaces. Works without ray tracing."))
         mark(&c->reflections);
     static const char *const methods[] = {"Off", "Ray Tracing", "Path Tracing"};
     int method = c->path_tracing ? 2 : c->ray_tracing ? 1 : 0;
-    if (choice("Indirect lighting", &method, methods, 3,
-               "Ray Tracing covers nearby geometry. Path Tracing includes the whole loaded section and unlocks traced shadows. Off keeps direct lights and Shadow Maps.")) {
+    if (choice("Tracing method", &method, methods, 3,
+               "Ray Tracing uses nearby surfaces for indirect lighting. Path Tracing covers the loaded section and also supports traced shadows.")) {
         c->path_tracing = method == 2;
         c->ray_tracing = method != 0;
         mark(&c->path_tracing);
         mark(&c->ray_tracing);
     }
+    begin_children(method != 0);
+    if (toggle("Environment reflections", &c->traced_reflections,
+               "Reflect nearby geometry with Ray Tracing or the loaded section, objects and particles with Path Tracing."))
+        mark(&c->traced_reflections);
+    end_children();
     // Show the effective fallback without overwriting the user's PT preference.
     bool selectable = method == 2 && c->pgxp && c->modern_lighting && c->contrast_lighting && !hw_only;
     begin_children(selectable);

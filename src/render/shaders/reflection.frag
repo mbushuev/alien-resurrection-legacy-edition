@@ -191,7 +191,7 @@ void main() {
     float nv = -dot(eye,n) / length(eye);
     float coat = smoothstep(0.255,0.64,finish);
     float range = s.w * length(eye) * u.inv_fade;
-    float valid = (1.0 - smoothstep(1.9,5.1,range)) * smoothstep(0.015,0.06,nv);
+    float valid = (1.0 - smoothstep(2.4,6.1,range)) * smoothstep(0.015,0.06,nv);
     if (valid <= 0.0) return;
 
     float z = s.w * (1.0 + clamp(dot(n.xy,offset) / dot(n,eye), -0.05, 0.05));
@@ -291,6 +291,9 @@ void main() {
         // Concentrate the extra energy at the image of the lamp.
         // Leave the rough, weak skirt alone to keep unlit decking matte.
         float response = glossy * LAB_REFLECTION * (2.04 + 1.72*smoothstep(0.04,0.38,lobe));
+        // A small luminous strip has little diffuse footprint but can
+        // remain visible at grazing angles well beyond the near field.
+        response *= 1.0 + 0.42*smoothstep(0.70,2.4,range)*smoothstep(0.05,0.42,spec);
         if (weight*max(response,irradiance) < 0.00015) continue;
         vec3 local_n = vec3(dot(T,n),dot(B,n),dot(D,n));
         float vis = visibility(i,local,local_n,extent);

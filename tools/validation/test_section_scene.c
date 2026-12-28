@@ -270,15 +270,27 @@ int main(int argc, char **argv) {
         unsigned nodes=dynamic_scene(m,vram,live,eye,i,&moving);
         assert(nodes && moving.total<=RAY_LIMIT);
         exercise(m,live,nodes,&moving,i);
-        LayerStats layer=section_layers(live,nodes,moving.total,s.translucent);
+        LayerStats layer=section_layers(live,nodes,moving.total,s.translucent,0);
         assert(layer.glass==s.translucent && layer.sprites<=256);
         assert(layer.nodes+nodes<=RAY_NODES);
         assert(layer.glass+layer.sprites+moving.total<=RAY_LIMIT);
         unsigned char enabled[32];
         memcpy(enabled,m+0xa9018,32);
         memset(m+0xa9018,0,32);
-        LayerStats clear=section_layers(live,nodes,moving.total,s.translucent);
+        LayerStats clear=section_layers(live,nodes,moving.total,s.translucent,0);
         assert(!clear.sprites && layer.glass==clear.glass);
+        if (moving.total+clear.glass<RAY_LIMIT) {
+            RayFace *strip=live->face+moving.total;
+            memset(strip,0,sizeof *strip);
+            strip->ab[0]=strip->ac[1]=1;
+            strip->mask[0]=1;
+            strip->mask[1]=2;
+            LayerStats fx=section_layers(live,nodes,moving.total,s.translucent,1);
+            assert(fx.nodes && fx.glass==clear.glass && !fx.sprites);
+            unsigned matches=0;
+            for (unsigned j=0;j<=fx.glass;j++) matches+=strip[j].mask[1]==2;
+            assert(matches==1);
+        }
         memcpy(m+0xa9018,enabled,32);
         morph_test(m,i);
         printf("%d,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u\n",i-1,s.rooms,s.triangles,s.quads,s.faces,s.nodes,s.materials,lamps,

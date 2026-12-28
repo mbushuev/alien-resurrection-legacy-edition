@@ -27,6 +27,7 @@ bool g_disable_light_specular = false;
 unsigned g_disable_dynamic_rear = 0;
 bool g_disable_path_rear = false;
 bool g_test_pt_phase = false, g_test_shadow_phase = false;
+bool g_disable_traced_reflections = false;
 bool g_disable_reflections = false, g_color_grading = true, g_ray_tracing = false, g_path_tracing = false;
 bool g_path_shadows = false;
 
@@ -500,6 +501,57 @@ bool stage6_light_reachable(const float p[3]) {
     return section_light_reachable(&light_rooms,p);
 }
 
+// The guest can represent a pulsing fixture by a stack of lights with
+// identical centres and different radii. Its interpolated vertex colour
+// already includes the stack. Budget the extra per-pixel energy once,
+// retaining each radius, colour, BSP bit and visibility test.
+static void balance_emitters(void) {
+    for (unsigned i=0;i<S6.light_count;i++) {
+        Stage6GpuLight *l=&S6.lights[i];
+        if (l->flags & (STAGE6_LIGHT_SPOT|STAGE6_LIGHT_SEGMENT)) continue;
+        unsigned copies=0;
+        for (unsigned j=0;j<S6.light_count;j++) {
+            const Stage6GpuLight *v=&S6.lights[j];
+            if (v->flags & (STAGE6_LIGHT_SPOT|STAGE6_LIGHT_SEGMENT)) continue;
+            if (l->pos[0]==v->pos[0] && l->pos[1]==v->pos[1] && l->pos[2]==v->pos[2]) ++copies;
+        }
+        if (copies>1) l->intensity/=1.0f+1.35f*(copies-1);
+    }
+}
+
+// Anchor the mount to the actor. Looking down should rotate the axis,
+// not swing the housing through the floor. In the crawl stance the eye
+// is only about 25 units above the floor, versus 96 standing.
+static void shoulder_lens(float pos[3], float scale) {
+    if (g_region!=REGION_USA || g_camera.flyby) return;
+    unsigned obj=mem_r32(0x800a49e8u)&0x1fffffffu;
+    if (obj<0x10000 || obj>0x1ffe00) return;
+    float base[3], right[3], delta[3];
+    for (int j=0;j<3;j++) {
+        const float *row=S6.view_to_world[j];
+        base[j]=(float)(int32_t)mem_r32(obj+0x30+4*j)/4096;
+        delta[j]=row[3]+S6.eye_z*row[2]-base[j];
+        right[j]=row[0];
+    }
+    if (delta[1]<12 || delta[1]>128 || delta[0]*delta[0]+delta[2]*delta[2]>24*24) return;
+    right[1]=0;
+    if (vec3_dot(right,right)<1e-8f) return;
+    vec3_norm(right);
+    float h=fminf(1,delta[1]/84.0f);
+    // Retain a little of the camera's lateral motion. Clamp the offset
+    // inside the collision radius. Express the resulting single lens
+    // position in the common basis used by shadow maps and world rays.
+    float mount[3];
+    for (int j=0;j<3;j++) mount[j]=(16.0f+6.0f*h)*right[j]-0.75f*delta[j];
+    mount[1]=-21.0f*h;
+    for (int j=0;j<3;j++)
+        pos[j]=vec3_dot(g_camera.view[j],mount)+(j==2 ? S6.eye_z : 0);
+    if (g_trace_lighting)
+        LOGI("lens","%u %.3f %.3f %.3f %.3f %.3f %.3f",(unsigned)g_gpu_flip_counter,
+             base[0]+delta[0]+mount[0],base[1]+delta[1]+mount[1],base[2]+delta[2]+mount[2],
+             pos[0]/scale,pos[1]/scale,pos[2]/scale);
+}
+
 void stage6_sync_camera_lights(void) {
     light_rooms.reachable=0;
     float charge = g_stage6_force_flashlight ? 1.0f : lamp_level;
@@ -542,8 +594,10 @@ void stage6_sync_camera_lights(void) {
             L->pos[0] = 22.0f * wscale;
             L->pos[1] = 21.0f * wscale / S6.metric_y;
             L->pos[2] = S6.eye_z;
-            L->dir[0] = -L->pos[0] / (580.0f * wscale);
-            L->dir[1] = -L->pos[1] / (580.0f * wscale);
+            shoulder_lens(L->pos, wscale);
+            float focus = 580.0f*wscale-L->pos[2];
+            L->dir[0] = -L->pos[0] / focus;
+            L->dir[1] = -L->pos[1] / focus;
         }
         vec3_norm(L->dir);
         L->radius = STAGE6_LAMP_RANGE * wscale;
@@ -596,7 +650,9 @@ void stage6_sync_camera_lights(void) {
             }
             float z = L->pos[2], end = z + L->dir[2];
             L->radius = rl->radius_world * wscale;
-            if (fmaxf(z, end) < -L->radius || fminf(z, end) > 3000 * wscale + L->radius)
+            // The specular lobe is also evaluated outside diffuse reach.
+            float reach=(g_contrast_lighting && !g_disable_reflections ? 2 : 1)*L->radius;
+            if (fmaxf(z, end) < -reach || fminf(z, end) > 3000 * wscale + reach)
                 continue;
             L->intensity = rl->intensity;
             L->flags = STAGE6_LIGHT_ACTIVE | (rl->segment ? STAGE6_LIGHT_SEGMENT : 0);
@@ -609,6 +665,7 @@ void stage6_sync_camera_lights(void) {
         }
     }
 
+    if (g_contrast_lighting) balance_emitters();
     select_room_shadows();
     if (g_trace_lighting)
         LOGI("light", "%u %u %u %u %u", (unsigned)g_gpu_flip_counter,

@@ -22,6 +22,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path)
     parser.add_argument("package", type=Path)
+    parser.add_argument("--weapon-atlas", type=Path)
     args = parser.parse_args()
     files = FILES.copy()
     rim = "ui_design/chrome/tracker_slim.png"
@@ -30,6 +31,8 @@ def main():
     splash = "ui_design/screens_16x9/ready/splash_dark.png"
     override = args.source / "ui_design/screens_16x9/ready/splash_reborn.png"
     sources = {name: args.source / name for name in files}
+    if args.weapon_atlas:
+        sources["ui_design/chrome/weapons_2k_atlas.png"] = args.weapon_atlas
     if override.is_file():
         sources[splash] = override
     for name in files:

@@ -2,7 +2,8 @@
 // are relative to the end of the solid nodes and faces. These surfaces
 // never claim a primary depth or an opaque shadow. Evaluate a billboard
 // in the reflected frame, including when its centre is behind the eye.
-vec3 layers(vec3 origin,vec3 dir,float reach,vec3 rgb) {
+vec3 layers(vec3 origin,vec3 dir,float reach,vec3 rgb,out vec3 emission) {
+    emission=vec3(0);
     vec3 inv=1.0/mix(vec3(1e-7),dir,greaterThan(abs(dir),vec3(1e-7)));
     vec3 right=normalize(cross(abs(dir.y)<0.999 ? vec3(0,1,0) : vec3(0,0,1),dir));
     vec3 down=cross(dir,right);
@@ -22,8 +23,9 @@ vec3 layers(vec3 origin,vec3 dir,float reach,vec3 rgb) {
             int k=int(u.grid.y)+int(b.hi.w)-1+j;
             vec3 off=origin-GEO(k).a.xyz;
             uvec2 flags=DETAIL(k).mask;
-            bool sprite=flags.y!=0u;
-            if((uint(u.reuse.y)&(sprite ? 16u : 8u))!=0u) continue;
+            bool sprite=flags.y==1u;
+            bool effect=flags.y!=0u;
+            if((uint(u.reuse.y)&(effect ? 16u : 8u))!=0u) continue;
             vec4 st=GEO(k).uv01;
             vec2 uv;
             vec3 tint=modulation(GEO(k).a.w);
@@ -60,10 +62,19 @@ vec3 layers(vec3 origin,vec3 dir,float reach,vec3 rgb) {
             // contributions independently of BVH visitation order.
             float alpha=sprite ? c.a : 1.0;
             float gain=flags.x==3u ? 0.25 : flags.x==2u ? -1.0 : flags.x==0u ? 0.5 : 1.0;
-            delta+=c.rgb*tint*(alpha*gain);
+            vec3 radiance=c.rgb*tint*(alpha*gain);
+            delta+=radiance;
+            // Keep the colour of additive sparks and flame independently
+            // of diffuse radiance compression. Smoke and darkening modes
+            // do not emit. The same ray already bounds this by opaque hits.
+            // Thin strips cover a small fraction of a rough reflection
+            // footprint. Lift the core before applying the shared shoulder.
+            if (effect && (flags.x==1u || flags.x==3u))
+                emission+=radiance*(sprite ? 1.0 : 3.25);
             if(flags.x==0u) trans*=1.0-0.5*alpha;
         }
     }
+    emission*=trans;
     if(trans==1.0 && all(equal(delta,vec3(0)))) return rgb;
     vec3 value=clamp(sqrt(max(rgb,vec3(0)))*trans+delta,0.0,1.26);
     return value*value;

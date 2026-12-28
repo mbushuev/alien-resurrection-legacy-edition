@@ -162,6 +162,7 @@ void settings_defaults(Settings *s) {
     s->modern_lighting = false;
     s->contrast_lighting = true;
     s->reflections = true;
+    s->traced_reflections = true;
     s->color_grading = true;
     s->ray_tracing = true;
     s->path_tracing = false;
@@ -208,6 +209,7 @@ void settings_preset(Settings *s, int preset) {
     s->modern_lighting = (preset == PRESET_LEGACY);
     s->contrast_lighting = true;
     s->reflections = true;
+    s->traced_reflections = true;
     s->color_grading = true;
     s->ray_tracing = true;
     s->path_tracing = false;
@@ -237,7 +239,7 @@ int settings_profile(const Settings *s) {
         s->legacy_60 != expected.legacy_60 || s->legacy_balance ||
         s->hd_text != expected.hd_text || s->modern_controls != expected.modern_controls ||
         (s->modern_lighting && (!s->contrast_lighting || !s->lens_flares ||
-                                !s->reflections || !s->color_grading || !s->ray_tracing || s->path_tracing)) ||
+                                !s->reflections || !s->traced_reflections || !s->color_grading || !s->ray_tracing || s->path_tracing)) ||
         s->modern_hud != expected.modern_hud || s->modern_lighting != expected.modern_lighting ||
         s->internal_scale != expected.internal_scale || s->pgxp_cpu != expected.pgxp_cpu ||
         s->pgxp_cull != expected.pgxp_cull || memcmp(&s->video,&expected.video,sizeof s->video))
@@ -421,7 +423,7 @@ bool settings_load(Settings *s, const char *path) {
     FILE *f = fopen(path, "r");
     if (!f)
         return false;
-    bool audio_set = false;
+    bool audio_set = false, traced_set = false;
     char line[1300], sect[32] = "";
     while (fgets(line, sizeof line, f)) {
         trim(line);
@@ -504,6 +506,10 @@ bool settings_load(Settings *s, const char *path) {
             else if (!strcmp(k, "crosshair")) s->crosshair = clampi(atoi(v), 0, 5);
             else if (!strcmp(k, "modern_hud")) s->modern_hud = parse_bool(v);
             else if (!strcmp(k, "reflections")) s->reflections = parse_bool(v);
+            else if (!strcmp(k, "traced_reflections")) {
+                s->traced_reflections = parse_bool(v);
+                traced_set = true;
+            }
             else if (!strcmp(k, "color_grading")) s->color_grading = parse_bool(v);
             else if (!strcmp(k, "ray_tracing")) s->ray_tracing = parse_bool(v);
             else if (!strcmp(k, "path_tracing")) s->path_tracing = parse_bool(v);
@@ -561,6 +567,8 @@ bool settings_load(Settings *s, const char *path) {
         }
     }
     fclose(f);
+    // Old profiles used one switch for both terms.
+    if (!traced_set) s->traced_reflections = s->reflections;
     if (!audio_set) s->audio_mode = s->legacy_60 ? 1 : 0;
     if (s->mouse_sens < 0.5f) s->mouse_sens = 0.5f;
     if (s->mouse_sens > 30.0f) s->mouse_sens = 30.0f;
@@ -600,10 +608,10 @@ bool settings_save(const Settings *s, const char *path) {
     int ps = (s->prompt_style >= 0 && s->prompt_style < 4) ? s->prompt_style : 0;
     fprintf(f, "[legacy]\nhd_text = %s\nloc_lang = %s\nprompt_style = %s\n"
                "audio_mode = %d\nmodern_controls = %s\nmodern_hud = %s\ncrosshair = %d\nmodern_lighting = %s\ncontrast_lighting = %s\nlens_flares = %s\n"
-               "reflections = %s\ncolor_grading = %s\nray_tracing = %s\npath_tracing = %s\npath_shadows = %s\n\n",
+               "reflections = %s\ntraced_reflections = %s\ncolor_grading = %s\nray_tracing = %s\npath_tracing = %s\npath_shadows = %s\n\n",
             tf[s->hd_text], s->loc_lang[0] ? s->loc_lang : "en", prompt_names[ps],
             s->audio_mode, tf[s->modern_controls], tf[s->modern_hud], s->crosshair, tf[s->modern_lighting], tf[s->contrast_lighting], tf[s->lens_flares],
-            tf[s->reflections], tf[s->color_grading], tf[s->ray_tracing], tf[s->path_tracing], tf[s->path_shadows]);
+            tf[s->reflections], tf[s->traced_reflections], tf[s->color_grading], tf[s->ray_tracing], tf[s->path_tracing], tf[s->path_shadows]);
     fprintf(f, "[gameplay]\nquick_save = %s\nlegacy_60 = %s\nlegacy_balance = %s\n\n",
             tf[s->quick_save], tf[s->legacy_60], tf[s->legacy_balance]);
     fprintf(f, "# Noncanonical upstream modifiers can affect stability and balance.\n"

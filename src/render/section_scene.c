@@ -633,15 +633,16 @@ static bool sprite_face(RayFace *f,const uint8_t *p) {
     return true;
 }
 
-LayerStats section_layers(RayTree *dst,unsigned first_node,unsigned first_face,unsigned glass) {
+LayerStats section_layers(RayTree *dst,unsigned first_node,unsigned first_face,unsigned glass,unsigned strips) {
     LayerStats result={0};
     if (!cache.valid || first_face>=RAY_LIMIT || first_node>2*first_face ||
         glass>sizeof thin/sizeof *thin) return result;
     RayFace *out=dst->face+first_face;
     unsigned room=RAY_LIMIT-first_face;
-    result.glass=glass<room ? glass : room;
-    memcpy(out,thin,result.glass*sizeof *out);
-    unsigned count=result.glass;
+    if (strips>room) return result;
+    result.glass=glass<room-strips ? glass : room-strips;
+    memcpy(out+strips,thin,result.glass*sizeof *out);
+    unsigned count=strips+result.glass;
     memset(cells,0,sizeof cells);
     for (unsigned j=0;j<8 && count<room;j++) {
         uint32_t used;
@@ -652,7 +653,7 @@ LayerStats section_layers(RayTree *dst,unsigned first_node,unsigned first_face,u
             if (p[76] && sprite_face(out+count,p)) count++;
         }
     }
-    result.sprites=count-result.glass;
+    result.sprites=count-result.glass-strips;
     result.nodes=ray_scene_index(dst->node+first_node,out,out,count,false);
     return result;
 }

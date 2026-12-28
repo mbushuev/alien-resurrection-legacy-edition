@@ -581,6 +581,13 @@ void main() {
                                      : mix(0.52, 1.08, smoothstep(0.18, 0.90, peak));
             lit_diff *= mix(indirect, 1.0, smoothstep(0.09,0.36,chroma)) * cavity;
         }
+        // Estimate emission from the unlit artwork and the native light
+        // alone. Do not feed reflected or flashlight energy into a lamp.
+        vec3 painted=albedo*baked;
+        float natural=max(painted.r,max(painted.g,painted.b));
+        bool fixture=contrast && !weapon && !semi && !marking && (v_info.x&0x8000u)!=0u;
+        float self_lit=fixture ? smoothstep(0.13,0.53,natural) :
+                         (contrast && !weapon ? smoothstep(0.55,0.91,natural) : 0.0);
         vec3 room_base = lit_diff;
         vec3 lit_spec = vec3(0.0);
         vec3 emitters = vec3(0);
@@ -695,7 +702,7 @@ void main() {
                     // A little more throw on unlit walls without lifting
                     // the ambient floor, safety lamps or first-person mesh.
                     atten *= 1.0 + (0.15 + 0.30*reach)*(1.0-smoothstep(0.16,1.05,existing));
-                    atten /= 1.0 + 0.60*existing;
+                    atten *= (1.0-0.98*self_lit)/(1.0+0.60*existing);
                     reflectance *= marking ? 0.85 : 1.08;
                 } else {
                     atten *= spill * (0.34 + 0.66 * core);
@@ -786,12 +793,16 @@ void main() {
                 float width = L.radius * 0.205 + forward * 0.088;
                 float q = dot(miss, miss) / (width * width);
                 float lobe = mix(1.0 / ((1.0+local)*(1.0+local)),
-                                 1.0 / ((1.0+q)*(1.0+q)), 0.64);
+                                 1.0 / ((1.0+q)*(1.0+q)), 0.74);
                 float coat = mix(0.40, 1.0, finish) * (1.0 - 0.25 * edge);
                 float reach = (1.0 - smoothstep(0.42, 4.0, r2)) * visibility_room;
                 float core = smoothstep(0.04,0.38,lobe);
                 float gain = LAB_REFLECTION * (1.58+0.53*core) * lobe * coat * horizon * L.intensity * reach;
-                emitters += tint * gain;
+                // Increase the image of the source itself. A more distant
+                // glint should not raise the whole brushed-metal floor.
+                float gleam = 1.0/(1.0+q);
+                float boost = ((L.flags & LIGHT_SEGMENT)!=0u ? 1.46 : 0.68);
+                emitters += tint * (gain * (1.0 + boost * gleam));
             }
             if ((LIGHT_FLAGS & F_ENABLE_SPECULAR) != 0u && atten > 0.0) {
                 vec3 response = eval_ggx_specular(material_n, eye_dir,
@@ -810,8 +821,7 @@ void main() {
         if (contrast) lit_spec *= cavity * cavity;
         // Derive emission before adding the flashlight and highlights.
         // Only a bright, already luminous texel can qualify.
-        vec3 painted=albedo*baked;
-        float radiant=contrast && !weapon ? smoothstep(0.66,1.0,max(painted.r,max(painted.g,painted.b))) : 0.0;
+        float radiant=contrast && !weapon ? smoothstep(0.66,1.0,natural) : 0.0;
         vec3 diffuse = albedo * lit_diff+painted*(radiant*radiant*0.25*LAB_EMISSIVE);
         vec3 floor_rgb = diffuse + 0.075;
         float limit = contrast && !weapon && !marking ? 0.32 : 0.060;

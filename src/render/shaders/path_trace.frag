@@ -67,7 +67,8 @@ vec3 direct_sample(vec3 x,vec3 n,float r,vec3 wo,vec3 pigment,bool character) {
 // The guest's baked vertex irradiance and luminous textures provide
 // outgoing radiance along the path. Light transport is in approximate
 // linear RGB. Always intersect the section, even for an off-camera ray.
-vec3 transport(vec3 org, vec3 dir, vec2 xi, bool glossy, out bool actor) {
+vec3 transport(vec3 org, vec3 dir, vec2 xi, bool glossy, out bool actor, out vec3 emission) {
+    emission=vec3(0);
     actor=false;
     vec3 energy=vec3(0), throughput=vec3(1);
     for (int bounce=0;bounce<3;bounce++) {
@@ -111,7 +112,7 @@ vec3 transport(vec3 org, vec3 dir, vec2 xi, bool glossy, out bool actor) {
             vec3 x=org+dir*t+n*0.65;
             incoming+=direct_sample(x,n,fract(xi.x*3.0+xi.y*7.0),-dir,pigment,actor && kind==1u);
         }
-        if (thin) incoming=layers(org,dir,t,incoming);
+        if (thin) incoming=layers(org,dir,t,incoming,emission);
         if (missed) { energy+=incoming; break; }
         float fog=1.0/(1.0+t*t*(1.0/11000000.0));
         energy+=throughput*fog*min(incoming,vec3(glossy && bounce==0 ? 1.6 : 0.69));
@@ -159,8 +160,9 @@ void main() {
     float pigment=clamp(base.a*2.0-1.0,0.0,1.0);
     vec3 radiance=vec3(0);
     bool actor=false;
+    vec3 emission;
     if (u.options.w>0 && pigment>0.015) {
-        vec3 li=transport(start,hemisphere(N,xi),xi,false,actor);
+        vec3 li=transport(start,hemisphere(N,xi),xi,false,actor,emission);
         vec3 low=base.rgb+0.095;
         radiance=sqrt(low*low+li*pigment*0.78)-low;
     }
@@ -182,8 +184,14 @@ void main() {
         vec3 h=normalize(N+spread*(cos(phi)*tangent+sin(phi)*cross(N,tangent)));
         vec3 ray=reflect(dir,h);
         if(dot(ray,N)<0.02) ray=reflect(dir,N);
-        vec3 li=transport(start,ray,fract(xi+0.5),true,actor);
+        vec3 li=transport(start,ray,fract(xi+0.5),true,actor,emission);
         radiance+=weight*(1.0+0.26*polish)*smoothstep(0.004,0.008,weight)*li/(mix(0.188,0.092,polish)+li);
+        // The conventional glossy shoulder maps even a bright flash to
+        // the same range as painted walls. Restore the emitter core in
+        // proportion to surface finish, preserving hue on overlapping hits.
+        float peak=max(emission.r,max(emission.g,emission.b));
+        float highlight=min(0.34,weight*1.6)*smoothstep(0.01,0.11,peak);
+        radiance+=highlight*emission/(0.38+peak);
     }
     // Only the intermediate texture uses signed depth. The receiver
     // still lies on the wall even while the reflected actor moves.
