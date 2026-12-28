@@ -118,7 +118,7 @@ def frames(raw, args, indices):
 
 
 @contextmanager
-def encode_intro(tool, src, out, clean, sr, sigma=None):
+def encode_intro(tool, src, out, clean, sr, sigma=None, *, pixel_format="rgb24"):
     width, height, count, fields, samples = CLIPS[2]
     rate = FIELD_HZ / fields
     audio = pcm(tool, src)
@@ -132,7 +132,7 @@ def encode_intro(tool, src, out, clean, sr, sigma=None):
         raise ValueError(f"Supply a fresh .mkv path: {out}")
     vf = f"setsar=1,tpad=start_mode=clone:start={lead}:stop_mode=clone:stop={tail}"
     cmd = [tool, "-nostdin", "-v", "error", "-xerror", "-n", "-f", "rawvideo",
-           "-pix_fmt", "rgb24", "-video_size", f"{4*width}x{4*height}", "-framerate", str(rate),
+           "-pix_fmt", pixel_format, "-video_size", f"{4*width}x{4*height}", "-framerate", str(rate),
            "-i", "pipe:0", "-i", src, "-map", "0:v:0", "-map", "1:a:0", "-vf", vf,
            "-fps_mode", "passthrough", "-enc_time_base:v", "filter", "-c:v", "libx264",
            "-threads", "6", "-preset", "fast", "-crf", "13", "-pix_fmt", "yuv420p",
