@@ -1,0 +1,12 @@
+Alien Resurrection: Reborn  |  Personal Windows build
+
+This executable was linked locally using your USA SLUS-00633 disc.
+Keep this installation, .reborn archives and backups private.
+Keep the original CUE and BIN files together. Open AlienResurrectionReborn.exe.
+On first launch the disc is detected from setup. Check the launcher if you moved it. Settings and saved games remain in
+%APPDATA%\AlienResurrectionReborn.
+
+For an update close the game and run a trusted newer RebornSetup.exe.
+Choose this folder. The installer verifies the disc again and reuses matching
+compiled objects. The installer can restore the previous version from backups
+in .reborn. Keep the whole directory together. Media packs are optional.

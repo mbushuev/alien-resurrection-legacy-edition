@@ -31,6 +31,11 @@
 
 #define STATE_MAGIC "AR-STATE"
 #define STATE_FORMAT 1
+/* Version of the serialized machine and safe-point contract. Preserve
+ * the original field bytes across compatible product releases, including
+ * rollback to pre-installer builds. Bump on incompatible state changes. */
+#define STATE_COMPAT "0.1.0-dev"
+
 #define MAX_FRAMES 128
 
 /* ------------------------------------------------------------------ */
@@ -338,7 +343,7 @@ static bool try_save(CPU *c) {
     }
     memcpy(h.magic, STATE_MAGIC, 8);
     h.format = STATE_FORMAT;
-    snprintf(h.version, sizeof h.version, "%s", PORT_VERSION);
+    snprintf(h.version, sizeof h.version, "%s", STATE_COMPAT);
     h.interpreted = g_interp_only;
     /* The menu runs in the interpreter even in a local build. At the
      * verified display call the interpreter can unwind the saved guest
@@ -414,7 +419,7 @@ static const char *check_header(const Header *h, size_t file_size) {
     static char msg[96];
     if (file_size < sizeof *h || memcmp(h->magic, STATE_MAGIC, 8))
         return "not a quick save file";
-    if (h->format != STATE_FORMAT || strncmp(h->version, PORT_VERSION, sizeof h->version)) {
+    if (h->format != STATE_FORMAT || strncmp(h->version, STATE_COMPAT, sizeof h->version)) {
         snprintf(msg, sizeof msg, "made with version %.15s of the port", h->version);
         return msg;
     }

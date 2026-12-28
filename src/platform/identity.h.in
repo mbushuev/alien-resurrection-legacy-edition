@@ -3,6 +3,6 @@
 #define ARLE_ID "@PROJECT_NAME@"
 #define ARLE_PREVIOUS_ID "AlienResurrectionLE"
 #define ARLE_COMMIT "@ARLE_COMMIT@"
-/* Keep the compact semantic version in the existing save-state field. */
+/* Product version. State compatibility is tracked in savestate.c. */
 #define PORT_VERSION "@ARLE_VERSION@"
 #define ARLE_BUILD "v" PORT_VERSION " (" ARLE_COMMIT ")"

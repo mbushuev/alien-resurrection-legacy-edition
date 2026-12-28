@@ -2462,7 +2462,18 @@ int main(int argc, char **argv) {
         const char *base = SDL_GetBasePath();
         char sibling[1100], cue[1024];
         snprintf(sibling, sizeof sibling, "%s../ISO", base ? base : "");
-        if (disc_resolve("ISO", cue, sizeof cue) ||
+        /* First start after setup. An existing profile or explicit --disc
+         * always wins. The hint is local, never part of a release. */
+        char hint_file[1100], hint[1024] = {0};
+        snprintf(hint_file, sizeof hint_file, "%s.reborn/disc.txt", base ? base : "");
+        SDL_IOStream *file = base ? SDL_IOFromFile(hint_file, "rb") : NULL;
+        if (file) {
+            size_t bytes = SDL_ReadIO(file, hint, sizeof hint);
+            SDL_CloseIO(file);
+            if (bytes == sizeof hint) hint[0] = 0;
+        }
+        if ((hint[0] && disc_resolve(hint, cue, sizeof cue)) ||
+            disc_resolve("ISO", cue, sizeof cue) ||
             (base && disc_resolve(sibling, cue, sizeof cue)) ||
             disc_resolve("AlienResurrectionBinary", cue, sizeof cue))
             snprintf(g_cfg.disc, sizeof g_cfg.disc, "%s", cue);

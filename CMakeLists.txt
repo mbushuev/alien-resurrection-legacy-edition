@@ -55,9 +55,18 @@ endif()
 #   interpreted  no game code in the binary: the executables are read from the
 #                player's disc at run time and interpreted. Used for releases,
 #                which can be built without a disc image.
+#   installer    Windows object-only kit for local static linking.
 #   auto         recompiled if src/gen exists, otherwise interpreted.
-set(GAME_CODE auto CACHE STRING "Game code: auto, recompiled or interpreted")
-set_property(CACHE GAME_CODE PROPERTY STRINGS auto recompiled interpreted)
+set(GAME_CODE auto CACHE STRING "Game code: auto, recompiled, interpreted or installer")
+set_property(CACHE GAME_CODE PROPERTY STRINGS auto recompiled interpreted installer)
+# Explicit object-only build. Never inspect a developer's generated sources
+# for an installer, even if a private build lives in the same checkout.
+if(GAME_CODE STREQUAL "installer" AND NOT (WIN32 AND MINGW))
+  message(FATAL_ERROR "The local-link installer requires Windows MinGW")
+endif()
+if(NOT GAME_CODE MATCHES "^(auto|interpreted|recompiled|installer)$")
+  message(FATAL_ERROR "Unknown GAME_CODE")
+endif()
 set(GAME_CODE_MODE ${GAME_CODE})
 set(GAME_GEN_DIR "${CMAKE_SOURCE_DIR}/src/gen" CACHE PATH "Private sources from tools/generate_local.py")
 if(GAME_CODE_MODE STREQUAL "auto")
@@ -80,7 +89,7 @@ if(GAME_CODE_MODE STREQUAL "recompiled")
   target_include_directories(game_code PRIVATE src/runtime)
   target_compile_options(game_code PRIVATE -O2 -fno-strict-aliasing
     -Wno-unused-label -Wno-unused-variable -Wno-unused-but-set-variable)
-else()
+elseif(GAME_CODE_MODE STREQUAL "interpreted")
   add_library(game_code STATIC src/runtime/nogen.c)
   target_include_directories(game_code PRIVATE src/runtime)
 endif()
@@ -153,14 +162,41 @@ set(RUNTIME_SRC
   src/platform/png.c
 )
 
-add_executable(AlienResurrectionReborn ${RUNTIME_SRC} ${CMAKE_BINARY_DIR}/overrides_table.c)
+if(GAME_CODE_MODE STREQUAL "installer")
+  add_library(AlienResurrectionReborn OBJECT ${RUNTIME_SRC} ${CMAKE_BINARY_DIR}/overrides_table.c)
+  file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/host-objects.txt"
+       CONTENT "$<JOIN:$<TARGET_OBJECTS:AlienResurrectionReborn>,\n>\n")
+else()
+  add_executable(AlienResurrectionReborn ${RUNTIME_SRC} ${CMAKE_BINARY_DIR}/overrides_table.c)
+  target_link_libraries(AlienResurrectionReborn PRIVATE game_code)
+endif()
 if(GAME_CODE_MODE STREQUAL "interpreted")
   target_compile_definitions(AlienResurrectionReborn PRIVATE GAME_CODE_INTERPRETED)
 endif()
 target_include_directories(AlienResurrectionReborn PRIVATE src/runtime src/hw "${PROJECT_BINARY_DIR}")
 target_compile_options(AlienResurrectionReborn PRIVATE -Wall -Wextra -Wno-unused-parameter
   -fno-strict-aliasing)
-target_link_libraries(AlienResurrectionReborn PRIVATE game_code imgui SDL3::SDL3 m)
+target_link_libraries(AlienResurrectionReborn PRIVATE imgui SDL3::SDL3 m)
+
+if(WIN32)
+  # Windows: GUI program (SDL provides WinMain), manifest and version info,
+  # MinGW runtime linked statically so only SDL3.dll ships next to the exe,
+  # and a 16 MB stack for deep guest call chains (the default is 1 MB).
+  enable_language(RC)
+  if(MINGW AND CMAKE_HOST_WIN32 AND CMAKE_RC_COMPILER MATCHES "windres")
+    # Native windres splits paths containing spaces while invoking cpp.
+    # This single resource uses SDK headers only and lives in the build root.
+    get_filename_component(_cpp "${CMAKE_C_COMPILER}" NAME)
+    set(CMAKE_RC_COMPILE_OBJECT
+        "<CMAKE_RC_COMPILER> -O coff --preprocessor=${_cpp} --preprocessor-arg=-E --preprocessor-arg=-xc --preprocessor-arg=-DRC_INVOKED AlienResurrectionReborn.rc <OBJECT>")
+  endif()
+  configure_file(src/platform/win32/alien.manifest.in ${CMAKE_BINARY_DIR}/AlienResurrectionReborn.manifest @ONLY)
+  configure_file(src/platform/win32/alien.rc.in ${CMAKE_BINARY_DIR}/AlienResurrectionReborn.rc @ONLY)
+  target_sources(AlienResurrectionReborn PRIVATE src/platform/win32.c ${CMAKE_BINARY_DIR}/AlienResurrectionReborn.rc)
+endif()
+if(GAME_CODE_MODE STREQUAL "installer")
+  return()
+endif()
 
 # Optional local integration test, never part of packages.
 add_executable(legacy_guest_test EXCLUDE_FROM_ALL ${RUNTIME_SRC}
@@ -212,20 +248,6 @@ if(UNIX AND NOT APPLE)
 endif()
 
 if(WIN32)
-  # Windows: GUI program (SDL provides WinMain), manifest and version info,
-  # MinGW runtime linked statically so only SDL3.dll ships next to the exe,
-  # and a 16 MB stack for deep guest call chains (the default is 1 MB).
-  enable_language(RC)
-  if(MINGW AND CMAKE_HOST_WIN32 AND CMAKE_RC_COMPILER MATCHES "windres")
-    # Native windres splits paths containing spaces while invoking cpp.
-    # This single resource uses SDK headers only and lives in the build root.
-    get_filename_component(_cpp "${CMAKE_C_COMPILER}" NAME)
-    set(CMAKE_RC_COMPILE_OBJECT
-        "<CMAKE_RC_COMPILER> -O coff --preprocessor=${_cpp} --preprocessor-arg=-E --preprocessor-arg=-xc --preprocessor-arg=-DRC_INVOKED AlienResurrectionReborn.rc <OBJECT>")
-  endif()
-  configure_file(src/platform/win32/alien.manifest.in ${CMAKE_BINARY_DIR}/AlienResurrectionReborn.manifest @ONLY)
-  configure_file(src/platform/win32/alien.rc.in ${CMAKE_BINARY_DIR}/AlienResurrectionReborn.rc @ONLY)
-  target_sources(AlienResurrectionReborn PRIVATE src/platform/win32.c ${CMAKE_BINARY_DIR}/AlienResurrectionReborn.rc)
   set_target_properties(AlienResurrectionReborn PROPERTIES WIN32_EXECUTABLE TRUE)
   target_link_options(AlienResurrectionReborn PRIVATE -static -Wl,--stack,16777216)
 endif()

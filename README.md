@@ -15,6 +15,8 @@ This independent, open-source fan port builds on [Diego de Dios’ AlienReRecomp
 
 ## Start playing
 
+Windows x64 also supports [local installation and upgrades](docs/LOCAL_SETUP.md) from your own USA disc. RebornSetup builds a private executable on your PC. Keep the installation directory and its backups private.
+
 1. Keep the original `.cue` and all its `.bin` tracks together. Testing focuses on the USA disc (`SLUS-00633`). The European path (`SLES-02913`) currently uses NTSC timing.
 2. Open `AlienResurrectionReborn.exe` on Windows, `./AlienResurrectionReborn` on Linux or `Alien Resurrection Reborn.app` on macOS. See [build instructions](docs/BUILDING.md). No external emulator or BIOS is required to play.
 3. On a fresh profile, choose a mode. Choose **Select disc image** if the launcher did not find the CUE, then **Start game**. Windows also checks an `ISO` folder next to the unpacked package.
