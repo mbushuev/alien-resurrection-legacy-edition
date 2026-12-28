@@ -146,8 +146,18 @@ vec3 environment_light(float z, float coat, vec2 slope) {
             vec2 p=floor(st+0.5)+vec2(i,j);
             vec4 r=textureLod(environment,(p+0.5)/grid,0.0);
             vec2 d=p-st;
-            float w=exp2(-dot(d,d)*mix(0.7,1.3,coat))*
-                    (1.0-smoothstep(0.015,0.055,abs(abs(r.w)-z)/z));
+            // Compare depths on the receiving plane as for section PT.
+            // Raw Z would discard one side of a sloping floor every time
+            // the local reflection footprint crossed a grid row.
+            float err=abs(abs(r.w)*(1.0+dot(slope/grid,d))-z)/z;
+            // Quadratic B-spline weights approach zero smoothly at the
+            // boundary of the 3x3 neighbourhood, including on grid changes.
+            vec2 a=abs(d);
+            vec2 edge=max(vec2(0),vec2(1.5)-a);
+            vec2 basis=mix(0.75-a*a,0.5*edge*edge,greaterThan(a,vec2(0.5)));
+            // Retain a narrower highlight on polished receivers.
+            float w=basis.x*basis.y*exp2(-0.6*coat*dot(d,d))*
+                    (1.0-smoothstep(0.015,0.055,err));
             sum+=r.rgb*w;
             total+=w;
         }
