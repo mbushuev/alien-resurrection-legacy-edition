@@ -1,6 +1,6 @@
 # Building Alien Resurrection: Reborn
 
-The standard packages use interpreted execution. For Windows local linking see [RebornSetup](LOCAL_SETUP.md). Local static recompilation requires your own disc. The working tree version comes from `VERSION`, independent of upstream releases.
+The standard packages use interpreted execution. For local linking see [Windows setup](LOCAL_SETUP.md) and [Linux and Steam Deck setup](LINUX_SETUP.md). Local static recompilation requires your own disc. The working tree version comes from `VERSION`, independent of upstream releases.
 
 ## Contents
 
@@ -17,8 +17,9 @@ The standard packages use interpreted execution. For Windows local linking see [
 
 The CMake option `GAME_CODE` selects the output.
 
-* `installer` builds the Windows host objects without a game program or
-  interpreted stubs. Use `tools/installer/build_setup.py` to package them.
+* `installer` builds the Windows or Linux host objects without a game program or
+  interpreted stubs. The entry points are `tools/installer/build_setup.py` for Windows
+  and `tools/installer/build_linux_setup.py` for Linux x86_64.
 
 * `recompiled` (the default when `src/gen` exists): the C that
   `tools/generate_local.py` or `tools/regen.sh` translated from your disc is

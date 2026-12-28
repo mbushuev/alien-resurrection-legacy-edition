@@ -15,7 +15,7 @@ This independent, open-source fan port builds on [Diego de Dios’ AlienReRecomp
 
 ## Start playing
 
-Windows x64 also supports [local installation and upgrades](docs/LOCAL_SETUP.md) from your own USA disc. RebornSetup builds a private executable on your PC. Keep the installation directory and its backups private.
+RebornSetup builds a private executable from your own USA disc. See [Windows x64](docs/LOCAL_SETUP.md) or [Linux x86_64 and Steam Deck](docs/LINUX_SETUP.md) for installation, updates and rollback. Keep the installation directory and its backups private.
 
 1. Keep the original `.cue` and all its `.bin` tracks together. Testing focuses on the USA disc (`SLUS-00633`). The European path (`SLES-02913`) currently uses NTSC timing.
 2. Open `AlienResurrectionReborn.exe` on Windows, `./AlienResurrectionReborn` on Linux or `Alien Resurrection Reborn.app` on macOS. See [build instructions](docs/BUILDING.md). No external emulator or BIOS is required to play.
@@ -36,7 +36,7 @@ Choose **Play mode** in the launcher to switch. Existing profiles keep their set
 
 On first launch the PC build copies the previous `AlienResurrectionLE` profile, including its memory card, snapshots and configuration, if `AlienResurrectionReborn` does not exist. The two profiles then remain independent.
 
-Use **Settings → Text language** in the launcher or F2 for English, Russian, German, French, Spanish or Italian. Both menus switch immediately, including in Vanilla. The Windows local-link installer includes these languages for the launcher, F2 and the game.
+Use **Settings → Text language** in the launcher or F2 for English, Russian, German, French, Spanish or Italian. Both menus switch immediately, including in Vanilla. The Windows and Linux local-link installers include these languages for the launcher, F2 and the game.
 
 RebornSetup includes [HD text, translated screens, HUD and wheels](docs/LEGACY_FEATURES.md). Builds without these assets keep the original text and HUD. [Modern lighting](docs/GRAPHICS.md) requires hardware rendering and PGXP. Only Graphics API and Skip intro movies require a restart. Resolution, MSAA and texture sampling apply when you close F2. See [live graphics settings](docs/GRAPHICS.md) and [sound and optional local movies](docs/REBORN_MEDIA.md).
 
