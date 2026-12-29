@@ -9,9 +9,13 @@
 #define tile_uv section_uv
 #define testCoverage acceptsMap
 #define shadeHit shadeMap
+#define hit_rgb section_rgb
+#define MAP_PAINT
 #include "rq_hit.glsl"
 #undef testCoverage
 #undef shadeHit
+#undef MAP_PAINT
+#undef hit_rgb
 #undef tile_uv
 #undef face_texel
 #undef tree

@@ -71,20 +71,20 @@ if (beam) {
         // Both are shadowed by the same lens. Fade the reflector
         // with distance without adding unoccluded room fill.
         float reach = smoothstep(0.04, 0.42, cam_dist / L.radius);
-        float lens = smoothstep(0.933, 0.994, cosine);
-        float skirt = smoothstep(L.cos_outer, 0.925, cosine);
+        float lens = smoothstep(0.952, 0.995, cosine);
+        float skirt = smoothstep(L.cos_outer, 0.950, cosine);
         float existing = max(room_base.r, max(room_base.g,room_base.b));
         // A wall square to the hot spot already gets the full
         // cosine response. Reserve some headroom on bright
         // face-on panels without starving the tunnel sides.
         float side = 1.0-smoothstep(0.48,0.96,face_cos);
-        float flood = mix(0.35+0.27*side, 0.16, reach);
-        float peak = mix(0.98+0.22*side,1.58,reach);
+        float flood = mix(0.25+0.20*side, 0.115, reach);
+        float peak = mix(1.035+0.22*side,1.62,reach);
         // Preserve the central hot spot. Keep a wider pool
         // in the short, unlit part of a corridor.
         float shade = 1.0-smoothstep(0.06,0.32,dot(albedo*room_base,luma_weights));
-        float fill = (0.50+0.90*side)*(1.0-reach)*shade;
-        flood = min(flood*(1.0+fill),0.90*peak);
+        float fill = (0.45+0.67*side)*(1.0-reach)*shade;
+        flood = min(flood*(1.0+fill),0.64*peak);
         atten *= skirt * mix(flood,peak,lens);
         // A little more throw on unlit walls without lifting
         // the ambient floor, safety lamps or first-person mesh.

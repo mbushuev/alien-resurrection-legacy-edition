@@ -226,6 +226,71 @@ static void test_cached_door(void) {
     free(tree);
 }
 
+static SDL_GPUTexture *no_upload(const uint16_t *v,int w,int h) {
+    (void)v; (void)w; (void)h;
+    assert(0);
+    return NULL;
+}
+
+static void test_paint(uint8_t *ram,const SectionTree *tree,const SectionStats *s) {
+    SectionUpdate update;
+    const SectionPaint *p=section_update(ram,vram,&update);
+    assert(!update.colors && !update.changes && update.vertices);
+    for (unsigned i=0;i<s->faces;i++) {
+        const uint32_t *id=tree->face[i].texel;
+        assert(id[0]<SECTION_MATERIALS);
+        for(unsigned k=1;k<4;k++) assert(id[k]<update.vertices);
+    }
+    unsigned start;
+    memcpy(&start,ram+0xa4758,4);
+    uint8_t *v=ram+(start&0x1fffffff)+64;
+    uint32_t original=p->rgb[0];
+    assert(original==(v[8] | v[9]<<8 | (uint32_t)v[10]<<16));
+    v[8]^=31;
+    section_update(ram,vram,&update);
+    assert(update.colors && !update.changes && p->rgb[0]==(original^31));
+    v[8]^=31;
+    section_update(ram,vram,&update);
+    assert(update.colors && p->rgb[0]==original);
+
+    // Switch a live atlas cell and then switch back without touching
+    // the BVH or paging in any raster texture. Only mutate this copy.
+    unsigned index=tree->face[0].texel[0];
+    unsigned base=0xb94c8+16*(ram[0xa474c]+256*ram[0xa474d]);
+    uint8_t *record=ram+base+16*index;
+    uint8_t old[12];
+    memcpy(old,record,12);
+    for (unsigned i=1;i<s->faces;i++) {
+        unsigned other=tree->face[i].texel[0];
+        if (!memcmp(p->tile[other],p->tile[index],sizeof p->tile[0])) continue;
+        memcpy(record,ram+base+16*other,12);
+        section_update(ram,vram,&update);
+        assert(!update.colors && update.changes==1 && update.changed[0]==index);
+        for (unsigned k=0;k<SECTION_SIDE*SECTION_SIDE;k++) {
+            assert(((p->tile[other][k]^p->tile[index][k])&0xffffff)==0);
+            assert(p->tile[index][k]>>24);
+        }
+        memcpy(record,old,12);
+        section_update(ram,vram,&update);
+        assert(update.changes==1);
+        for (unsigned k=0;k<SECTION_SIDE*SECTION_SIDE;k++)
+            assert(((p->tile[index][k]^tree->paint.tile[index][k])&0xffffff)==0);
+        break;
+    }
+    texcache_init(1,no_upload,NULL);
+    unsigned page=old[6]+256*old[7],clut=old[2]+256*old[3];
+    if (((page>>7)&3)<2) {
+        texcache_write((clut&63)*16,(clut>>6)&511,1,1,false);
+        section_update(ram,vram,&update);
+        bool found=false;
+        for (unsigned k=0;k<update.changes;++k) found|=update.changed[k]==index;
+        assert(found);
+        section_update(ram,vram,&update);
+        assert(!update.changes);
+    }
+    texcache_shutdown();
+}
+
 int main(int argc, char **argv) {
     // A one-texel diagonal crosses both 32-bit words on every row,
     // including the last bit. Neither coarse colour nor STP can fill it.
@@ -268,6 +333,7 @@ int main(int argc, char **argv) {
         SectionStats s;
         SectionTree *tree=section_build(m,vram,&s,emitter);
         assert(tree && s.faces==s.triangles+2*s.quads);
+        test_paint(m,tree,&s);
         assert(s.materials && s.materials<=SECTION_MATERIALS);
         for (unsigned j=0;j<s.materials;j++) {
             uint32_t r=s.surface[j].uv_rect;

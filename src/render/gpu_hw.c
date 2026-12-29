@@ -183,11 +183,18 @@ typedef struct {
 } DrawCmd;
 
 enum { PANEL_COLS = 6, PANEL_ROWS = 4, PANEL_TILE = 256,
-       PANEL_COUNT = PANEL_COLS*PANEL_ROWS, PANEL_CACHE = 96 };
+       PANEL_COUNT = PANEL_COLS*PANEL_ROWS, PANEL_CACHE = 256 };
 
 
 typedef struct {
+    float rect[4];
+    uint32_t texel[64];
+} PanelImage;
+
+typedef struct {
     PanelLight light;
+    PanelImage image;
+    uint32_t mount;
     uint64_t seen, first_seen;
     unsigned confirmations;
     float score;
@@ -216,9 +223,10 @@ typedef struct {
     float shadow_near, tan_half, columns, tile_size;
     float specular, traced, reserved[2];
     PanelLight lights[PANEL_COUNT];
+    PanelImage image[PANEL_COUNT];
 } PanelUniform;
 
-_Static_assert(sizeof(PanelUniform) == 80 + 64*PANEL_COUNT, "panel uniform layout");
+_Static_assert(sizeof(PanelUniform) == 80 + (64+272)*PANEL_COUNT, "panel uniform layout");
 
 #define MAX_VERTS 65536
 #define MAX_DRAWS 8192
@@ -310,7 +318,11 @@ static struct {
     unsigned steady_frames, reactive_frames;
     bool had_beam;
     float prev_view[3][4], prev_rect[4], prev_cam[4];
+    SDL_GPUTransferBuffer *paint_transfer;
+    bool paint_retry;
     PanelLight static_lamps[512];
+    PanelImage static_image[512];
+    uint32_t static_id[512];
     unsigned static_count;
     PanelRecord panels[PANEL_CACHE];
     uint64_t panel_frame;
@@ -552,7 +564,8 @@ static SDL_GPUGraphicsPipeline *make_shadow_pipeline(SurfacePass pass) {
     SDL_GPUShader *vs = world ? make_shader_ex(pass == SHADOW_SECTION ? &k_section_shadow_vert : &k_room_shadow_vert, SDL_GPU_SHADERSTAGE_VERTEX, 0, 1, 1) :
                        make_shader(coverage || pass == RECEIVER ? &k_receiver_vert :
                                      pass == SHADOW_PANEL ? &k_panel_shadow_vert : &k_flashlight_shadow_vert, SDL_GPU_SHADERSTAGE_VERTEX, 0, 1);
-    SDL_GPUShader *fs = world ? make_shader(&k_room_shadow_frag,SDL_GPU_SHADERSTAGE_FRAGMENT,0,0) :
+    SDL_GPUShader *fs = pass==SHADOW_SECTION ? make_shader_ex(&k_section_shadow_frag,SDL_GPU_SHADERSTAGE_FRAGMENT,0,1,0) :
+                        world ? make_shader(&k_room_shadow_frag,SDL_GPU_SHADERSTAGE_FRAGMENT,0,0) :
                        make_shader(coverage ? &k_coverage_frag : pass == RECEIVER ? &k_receiver_frag :
                                     reflective ? &k_flashlight_flux_frag : &k_flashlight_shadow_frag, SDL_GPU_SHADERSTAGE_FRAGMENT, pass==RECEIVER ? 2 : 1, 1);
     SDL_GPUVertexBufferDescription vbd = {
@@ -939,7 +952,7 @@ static float panel_unit(float a[3]) {
 /* Static emitters survive a long look away. Only repeated observations
  * in the same world location qualify. Transient patches expire quickly
  * and a dark observation can turn an existing lamp off. */
-static void remember_panel(const PanelLight *p, bool bright) {
+static void remember_panel(const PanelLight *p,const PanelImage *image,uint32_t mount,bool bright) {
     PanelRecord *match=NULL, *victim=NULL;
     float best=6*6;
     for (int i=0; i<PANEL_CACHE; ++i) {
@@ -948,16 +961,38 @@ static void remember_panel(const PanelLight *p, bool bright) {
             if (!victim || victim->confirmations) victim=r;
             continue;
         }
+        if (mount && r->mount==mount) { match=r; break; }
         float d[3];
         for (int j=0; j<3; ++j) d[j]=p->center[j]-r->light.center[j];
+        // A live draw may use only a subrectangle of the MAP texture.
+        // Ignore its moving bright centroid if it lies on the same
+        // mounted display. Do not suppress nearby parallel walls.
+        if (!mount && r->mount && r->image.rect[2]<0 && r->seen==g_gpu_flip_counter) {
+            const PanelLight *q=&r->light;
+            float normal[3],other[3];
+            panel_cross(normal,q->tangent,q->bitangent);
+            if (fabsf(panel_dot(d,normal))<2.5f &&
+                fabsf(panel_dot(d,q->tangent))<1.2f*q->half_width &&
+                fabsf(panel_dot(d,q->bitangent))<1.2f*q->half_height) {
+                panel_cross(other,p->tangent,p->bitangent);
+                if (fabsf(panel_dot(normal,other))>0.97f) return;
+            }
+        }
         float d2=panel_dot(d,d);
         if (d2<best) { best=d2; match=r; }
         if (!r->resident && (!victim || (victim->confirmations && r->seen<victim->seen)))
             victim=r;
     }
     if (match) {
-        if (match->seen==g_gpu_flip_counter) return;
+        if (match->seen==g_gpu_flip_counter || (match->mount && !mount)) return;
         match->seen=g_gpu_flip_counter;
+        if (mount) {
+            match->mount=mount;
+            match->light=*p;
+            match->image=*image;
+            match->confirmations=8;
+            return;
+        }
         if (best<2.25f) {
             if (match->confirmations<8) ++match->confirmations;
         } else {
@@ -970,7 +1005,9 @@ static void remember_panel(const PanelLight *p, bool bright) {
             *v+=0.24f*(p->rgb[j]-*v);
         }
     } else if (bright && victim && (!victim->confirmations || victim->seen!=g_gpu_flip_counter)) {
-        *victim=(PanelRecord){.light=*p,.seen=g_gpu_flip_counter,.first_seen=g_gpu_flip_counter,.confirmations=1};
+        *victim=(PanelRecord){.light=*p,.mount=mount,.seen=g_gpu_flip_counter,
+            .first_seen=g_gpu_flip_counter,.confirmations=mount ? 8 : 1};
+        if (image) victim->image=*image;
     }
 }
 
@@ -1017,8 +1054,8 @@ static void track_panel(const HwVertex *v, const PanelSeed *seed, int reverse) {
     // palette. Do not infer an emitter from the tint alone.
     float low=fminf(col[0],fminf(col[1],col[2]));
     bool tinted=peak>0 && low<0.63f*peak;
-    float knee=(seed->accent || tinted) ? 0.39f : 0.62f;
-    bool lit=peak>=knee+0.07f;
+    float knee=seed->screen ? 0.205f : (seed->accent || tinted) ? 0.39f : 0.62f;
+    bool lit=peak>=knee+(seed->screen ? 0.015f : 0.07f);
     float emission=fminf(1, fmaxf(0,(peak-knee)*((seed->accent || tinted) ? 4.25f : 2.65f)));
     for (int j=0; j<3; ++j) {
         const float *row=s->view_to_world[j];
@@ -1055,12 +1092,20 @@ static void track_panel(const HwVertex *v, const PanelSeed *seed, int reverse) {
     panel_cross(dir,panel.tangent,panel.bitangent);
     for (int j=0; j<3; ++j)
         from_eye[j]=panel.center[j]-s->view_to_world[j][3];
-    if (reverse<0 ? panel_dot(dir,from_eye)>0 : ((det<0)!=reverse))
-        for (int j=0; j<3; ++j) panel.bitangent[j]=-panel.bitangent[j];
+    bool flip=reverse<0 ? panel_dot(dir,from_eye)>0 : ((det<0)!=reverse);
+    if (flip) for (int j=0; j<3; ++j) panel.bitangent[j]=-panel.bitangent[j];
     panel.weight=1;
-    if (reverse<0) remember_panel(&panel,lit);
-    else if (lit && H.static_count<SDL_arraysize(H.static_lamps))
-        H.static_lamps[H.static_count++]=panel;
+    if (reverse<0) remember_panel(&panel,NULL,0,lit);
+    else if (lit && H.static_count<SDL_arraysize(H.static_lamps)) {
+        unsigned i=H.static_count++;
+        H.static_lamps[i]=panel;
+        H.static_id[i]=seed->mount;
+        PanelImage *im=H.static_image+i;
+        im->rect[0]=seed->u; im->rect[1]=seed->v;
+        im->rect[2]=panel.half_width/wu*(seed->screen ? -1 : 1);
+        im->rect[3]=panel.half_height/wv*(flip ? -1 : 1);
+        memcpy(im->texel,seed->tile,sizeof im->texel);
+    }
 }
 
 /* Transform the two orthogonal unit axes to aspect-corrected view
@@ -1458,6 +1503,7 @@ static void prepare_section(const Stage6FrameState *s) {
     H.map=map;
     H.section_id=id;
     H.static_count=0;
+    H.paint_retry=false;
     H.direct_count=H.path_count=H.probe_phase=0;
     ray_scene_reset();
     H.retry_frame=g_gpu_flip_counter+60;
@@ -1526,6 +1572,46 @@ static void prepare_section(const Stage6FrameState *s) {
     free(tree);
 }
 
+// The BLAS and coverage stay resident. Change only the colour table
+// and the atlas cells that actually advanced since the previous draw.
+_Static_assert(sizeof(SectionPaint)==(5462+32768)*16, "MAP shader paint layout");
+static void update_section_paint(void) {
+    SectionUpdate u;
+    const SectionPaint *paint=section_update(g_ram,g_vram,&u);
+    if (!u.colors && !u.changes && !H.paint_retry) return;
+    H.static_count=0;
+    section_lights(g_ram,section_emitter);
+    if (!H.paint_transfer) {
+        SDL_GPUTransferBufferCreateInfo info={.usage=SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD,.size=sizeof *paint};
+        H.paint_transfer=SDL_CreateGPUTransferBuffer(H.dev,&info);
+    }
+    SectionPaint *p=H.paint_transfer ? SDL_MapGPUTransferBuffer(H.dev,H.paint_transfer,true) : NULL;
+    if (!p) { H.paint_retry=true; return; }
+    unsigned bytes=u.colors ? u.vertices*sizeof(uint32_t) : 0;
+    if (H.paint_retry) {
+        bytes=sizeof *paint;
+        u.changes=0;
+        H.paint_retry=false;
+    }
+    if (bytes) memcpy(p,paint,bytes);
+    for (unsigned j=0;j<u.changes;++j) {
+        unsigned k=u.changed[j];
+        memcpy(p->tile[k],paint->tile[k],sizeof p->tile[k]);
+    }
+    SDL_UnmapGPUTransferBuffer(H.dev,H.paint_transfer);
+    SDL_GPUCopyPass *cp=SDL_BeginGPUCopyPass(H.cmd);
+    for (unsigned j=0;j<=u.changes;++j) {
+        unsigned offset=j ? offsetof(SectionPaint,tile)+u.changed[j-1]*sizeof p->tile[0] : 0;
+        unsigned size=j ? sizeof p->tile[0] : bytes;
+        if (!size) continue;
+        SDL_GPUTransferBufferLocation src={H.paint_transfer,offset};
+        SDL_GPUBufferRegion dst={H.section,offset,size};
+        SDL_UploadToGPUBuffer(cp,&src,&dst,false);
+    }
+    SDL_EndGPUCopyPass(cp);
+    if (g_trace_lighting) LOGI("paint","%u %u %u",(unsigned)g_gpu_flip_counter,bytes,u.changes);
+}
+
 static void collect_panels(int page) {
     PanelUniform *out = &H.receivers[page].panels;
     out->count = 0;
@@ -1542,13 +1628,14 @@ static void collect_panels(int page) {
     bool advance=H.panel_frame!=g_gpu_flip_counter;
     H.panel_frame=g_gpu_flip_counter;
     prepare_section(s);
+    if (H.section && advance) update_section_paint();
     if (H.section) for (unsigned i=0;i<H.static_count;i++) {
         const PanelLight *p=H.static_lamps+i;
         float delta[3];
         for (int j=0;j<3;j++)
             delta[j]=p->center[j]-s->view_to_world[j][3]-s->eye_z*s->view_to_world[j][2];
-        if (panel_dot(delta,delta)<3000*3000 && stage6_light_reachable(p->center))
-            remember_panel(p,true);
+        if (panel_dot(delta,delta)<3400*3400 && stage6_light_reachable(p->center))
+            remember_panel(p,H.static_image+i,H.static_id[i],true);
     }
     for (uint32_t i = 0; i < H.ndraws; i++) {
         const DrawCmd *d = H.draws+i;
@@ -1578,15 +1665,17 @@ static void collect_panels(int page) {
         }
         float dist2=panel_dot(delta,delta);
         uint64_t missed=g_gpu_flip_counter-r->seen;
-        if (r->confirmations<4 && missed>=20) {
+        // The MAP is enumerated even off-camera. Missing here really
+        // means dark, disconnected or outside the fade distance.
+        if ((r->mount && missed) || (r->confirmations<4 && missed>=20)) {
             *r=(PanelRecord){0};
             continue;
         }
-        float fade=fminf(1, fmaxf(0,(3000*3000-dist2)/(3000*3000-2020*2020)));
+        float fade=fminf(1, fmaxf(0,(3400*3400-dist2)/(3400*3400-2350*2350)));
         if (r->confirmations<4) fade*=1.0f-(float)missed/20;
         // First discovery of a painted light can happen mid-turn. Bring
         // it in once. A return to a known lamp never starts a new ramp.
-        float age=fminf(1, (float)(g_gpu_flip_counter-r->first_seen+1)/9);
+        float age=r->mount ? 1 : fminf(1, (float)(g_gpu_flip_counter-r->first_seen+1)/9);
         p->weight=fade*fade*(3-2*fade)*age*age*(3-2*age);
         float power=fmaxf(p->rgb[0],fmaxf(p->rgb[1],p->rgb[2]));
         // A small coloured reflection against white overhead strips has
@@ -1600,7 +1689,12 @@ static void collect_panels(int page) {
         // A long luminous slit can span many pixels while covering
         // very little area. Rank that image by its longest dimension.
         float span=2*fmaxf(p->half_width,p->half_height);
-        r->score=p->weight*(power*p->size*p->size+80*span*highlight)/(dist2+128*128);
+        // Reserve priority for luminous faces and neutral animated
+        // displays even beside a row of tiny saturated strip lights.
+        float display=r->image.rect[2]<0 ? 1.0f : 0.0f;
+        float area=p->size*p->size;
+        r->score=p->weight*(power*area+80*span*highlight+
+                            display*(area+span*84)*(0.52f+power))/(dist2+128*128);
         if (r->score<0.00001f || !stage6_light_reachable(p->center)) {
             r->level=0;
             r->resident=false;
@@ -1655,11 +1749,16 @@ static void collect_panels(int page) {
         PanelRecord *r=H.panels+i;
         if (!r->resident) continue;
         H.receivers[page].world_lamp[count]=r->light;
+        out->image[count]=r->image;
         PanelLight *l=&out->lights[count++];
         *l=r->light;
         float t=(float)r->level/PANEL_FADE_STEPS;
         l->weight*=t*t*(3-2*t);
         panel_to_view(l,s,&r->light);
+        if (g_trace_lighting && r->mount)
+            LOGI("mount","%u %u %.2f %.2f %.2f %.3f %.3f %.3f %.3f %d",
+                (unsigned)g_gpu_flip_counter,r->mount,r->light.center[0],r->light.center[1],
+                r->light.center[2],l->rgb[0],l->rgb[1],l->rgb[2],l->weight,r->image.rect[2]<0);
         if (g_trace_lighting)
             LOGI("panel", "%u %.0f %.0f %.0f %.0f %.2f %.2f %.2f %.2f %u %u %.1f %.1f",
                  (unsigned)g_gpu_flip_counter,l->center[0],l->center[1],l->center[2],
@@ -1733,6 +1832,7 @@ static void panel_shadows(int page, uint32_t at, bool reset) {
                 SDL_GPURenderPass *pass=SDL_BeginGPURenderPass(H.cmd,NULL,0,&base);
                 SDL_BindGPUGraphicsPipeline(pass,H.section_pipe);
                 SDL_BindGPUVertexStorageBuffers(pass,0,&H.section,1);
+                SDL_BindGPUFragmentStorageBuffers(pass,0,&H.section,1);
                 for (unsigned i=0;i<count;++i) {
                     SDL_GPUViewport vp={(i%PANEL_COLS)*PANEL_TILE,(i/PANEL_COLS)*PANEL_TILE,
                                         PANEL_TILE,PANEL_TILE,0,1};
@@ -1790,6 +1890,7 @@ static void panel_shadows(int page, uint32_t at, bool reset) {
         if (section) {
             SDL_BindGPUGraphicsPipeline(rp,H.section_pipe);
             SDL_BindGPUVertexStorageBuffers(rp,0,&H.section,1);
+            SDL_BindGPUFragmentStorageBuffers(rp,0,&H.section,1);
             SDL_DrawGPUPrimitives(rp,3*H.section_stats.faces,1,0,0);
             if (!local) continue;
             SDL_BindGPUGraphicsPipeline(rp,H.room_pipe);
@@ -5238,6 +5339,7 @@ void render_shutdown(void) {
     if (H.probes) SDL_ReleaseGPUTexture(H.dev,H.probes);
     if (H.probe_history) SDL_ReleaseGPUTexture(H.dev,H.probe_history);
     if (H.radiance) SDL_ReleaseGPUTexture(H.dev,H.radiance);
+    if (H.paint_transfer) SDL_ReleaseGPUTransferBuffer(H.dev,H.paint_transfer);
     if (H.section_storage) SDL_ReleaseGPUBuffer(H.dev,H.section_storage);
     for (int i=0;i<2;i++) if (H.history[i]) SDL_ReleaseGPUTexture(H.dev,H.history[i]);
     if (H.section_pipe) SDL_ReleaseGPUGraphicsPipeline(H.dev,H.section_pipe);

@@ -30,7 +30,15 @@ RayFace *ray_scene_staging(void);
 
 // A separate immutable index for all rooms in one loaded MAP.
 enum { SECTION_LIMIT=32768, SECTION_NODES=SECTION_LIMIT*2 };
+// MAP vertex indices are 16-bit offsets in words with a stride of 3.
+// Keep the mutable payload separate from the BVH, including on Ray Query.
+enum { SECTION_COLORS=21848, SECTION_MATERIALS=512, SECTION_SIDE=16 };
 typedef struct {
+    uint32_t rgb[SECTION_COLORS];
+    uint32_t tile[SECTION_MATERIALS][SECTION_SIDE*SECTION_SIDE];
+} SectionPaint;
+typedef struct {
+    SectionPaint paint;
     RayNode node[SECTION_NODES];
     RayFace face[];
 } SectionTree;

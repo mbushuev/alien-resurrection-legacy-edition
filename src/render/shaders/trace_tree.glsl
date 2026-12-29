@@ -1,10 +1,20 @@
 vec4 face_texel(int id, ivec2 p) {
+#ifdef MAP_PAINT
+    int i=int(DETAIL(id).tile[0].x)*256+p.x+16*p.y;
+    return unpackUnorm4x8(tree.image_rgb[i>>2][i&3]);
+#else
     int i=p.x+8*p.y;
     return unpackUnorm4x8(DETAIL(id).tile[i>>2][i&3]);
+#endif
 }
 vec2 tile_uv(int id, vec3 w) {
     vec4 uv=GEO(id).uv01;
-    return clamp((uv.xy*w.x+uv.zw*w.y+DETAIL(id).uv2.xy*w.z)*8.0-0.5,0.0,6.999);
+#ifdef MAP_PAINT
+    const float side=16.0;
+#else
+    const float side=8.0;
+#endif
+    return clamp((uv.xy*w.x+uv.zw*w.y+DETAIL(id).uv2.xy*w.z)*side-0.5,0.0,side-1.001);
 }
 // Intersect the actual opaque triangles, including 64x64 cutout coverage.
 // The interval is shortened after each hit. Escape indices skip subtrees
@@ -79,13 +89,16 @@ vec3 cast_tree(vec3 origin, vec3 dir, inout float range, out vec3 hit_normal, ou
     vec2 st=tile_uv(id,bary);
     ivec2 a=ivec2(st);
     vec2 f=fract(st);
-    vec3 c=mix(mix(face_texel(id,a),face_texel(id,a+ivec2(1,0)),f.x),
-               mix(face_texel(id,a+ivec2(0,1)),face_texel(id,a+ivec2(1)),f.x),f.y).rgb;
-    vec3 lit=modulation(GEO(id).a.w)*bary.x+
-             modulation(GEO(id).ab.w)*bary.y+
-             modulation(GEO(id).ac.w)*bary.z;
+    vec4 sample_color=mix(mix(face_texel(id,a),face_texel(id,a+ivec2(1,0)),f.x),
+               mix(face_texel(id,a+ivec2(0,1)),face_texel(id,a+ivec2(1)),f.x),f.y);
+    vec3 c=sample_color.rgb;
+    vec3 lit=hit_rgb(id,bary);
     albedo=c;
+#ifdef MAP_PAINT
+    kind=sample_color.a>0.5 ? 4u : 0u;
+#else
     kind=uint(GEO(id).a.w)>>24;
+#endif
     vec3 colour=min(c*lit,vec3(1.5));
     return colour*colour;
 }

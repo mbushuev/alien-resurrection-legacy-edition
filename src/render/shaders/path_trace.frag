@@ -119,7 +119,10 @@ vec3 transport(vec3 org, vec3 dir, vec2 xi, bool glossy, out bool actor, out vec
         }
 #endif
         // Moving doors change the reflected silhouette as well.
-        if (glossy && bounce==0 && !from_map) actor=kind==1u || (kind==2u && u.grid.z>0.0);
+        // The same signed history tag covers a changing atlas picture.
+        // A stationary camera must not freeze the previous video cell.
+        if (glossy && bounce==0)
+            actor=from_map ? kind==4u : kind==1u || (kind==2u && u.grid.z>0.0);
         bool thin=glossy && bounce==0 && u.grid.x>0;
         bool missed=t>=abs(u.path.w);
         if (missed && !thin) break;
@@ -132,7 +135,9 @@ vec3 transport(vec3 org, vec3 dir, vec2 xi, bool glossy, out bool actor, out vec
         // isolated bright diffuse hits to keep low sample counts usable.
         if (!missed && bounce==0 && u.reuse.x>0.0) {
             vec3 x=org+dir*t+n*0.65;
-            incoming+=direct_sample(x,n,fract(xi.x*3.0+xi.y*7.0),-dir,pigment,actor && kind==1u);
+            vec3 light=direct_sample(x,n,fract(xi.x*3.0+xi.y*7.0),-dir,pigment,actor && kind==1u);
+            // A powered display already includes live vertex lighting.
+            incoming=from_map && kind==4u ? max(incoming,light) : incoming+light;
         }
         if (thin) incoming=layers(org,dir,t,incoming,emission,actor);
         if (missed) { energy+=incoming; break; }

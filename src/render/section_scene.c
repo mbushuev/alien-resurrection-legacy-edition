@@ -127,6 +127,128 @@ static bool decode(Material *out, const uint8_t *uv, const uint16_t *vram, uint1
     return true;
 }
 
+// Only one MAP is loaded, like the thin-layer cache below. Keep atlas
+// indices, never pointers into decoded cache entries or guest memory.
+typedef struct {
+    TextureKey key;
+    uint64_t stamp;
+    unsigned index;
+    bool animated;
+    uint8_t uv[12];
+    PanelSeed seed;
+} PaintSource;
+static struct {
+    unsigned vertices, count, atlas, shades;
+    PaintSource sources[MATERIALS];
+    unsigned id[MATERIALS];
+    struct {
+        uint16_t src,v[3];
+        unsigned reverse;
+        float uv[3][2];
+    } mount[SECTION_LIMIT];
+    unsigned faces;
+    SectionPaint paint;
+} display;
+
+static uint32_t live_rgb(const uint8_t *p) {
+    return p[8] | p[9]<<8 | p[10]<<16;
+}
+
+static void sample_display(PaintSource *p,const Material *m,const uint16_t *raw,const uint8_t *uv) {
+    int w=m->w,h=m->h;
+    memcpy(p->uv,uv,sizeof p->uv);
+    p->key=(TextureKey){.tpage=word(uv+6),.clut=word(uv+2),
+        .uv_rect=m->x | m->y<<8 | (m->x+w-1)<<16 | (unsigned)(m->y+h-1)<<24};
+    p->stamp=texcache_stamp(p->key.tpage,p->key.clut,p->key.uv_rect);
+    p->seed=m->seed;
+    PanelSeed *s=&p->seed;
+    // A dim animated CRT may have a handful of white sync marks and
+    // many more medium phosphor samples. Measure the face, not the marks.
+    unsigned n=0,bright=0,energy[3]={0};
+    if (p->animated) for (int j=0;j<h;++j) for (int i=0;i<w;++i) {
+        unsigned t=raw[j*w+i],r=t&31,g=(t>>5)&31,b=(t>>10)&31;
+        unsigned hi=r>g?r:g;
+        if (b>hi) hi=b;
+        if (hi<15) continue;
+        ++n;
+        if (hi>=19) { ++bright; energy[0]+=r; energy[1]+=g; energy[2]+=b; }
+    }
+    // A cycling atlas cell is a display, not a point at the centroid
+    // of whichever glyphs happened to be visible on the first frame.
+    // Use its fixed UV support but update the picture and energy.
+    unsigned pixels=w*h;
+    if (p->animated && bright>=8 && bright*512>=pixels && n*2<pixels) {
+        s->u=0.5f; s->v=0.5f;
+        s->variance_u=s->variance_v=1.0f/12;
+        s->texels=0.5f;
+        s->accent=s->screen=true;
+        for(int j=0;j<3;j++) s->rgb[j]=(float)energy[j]/(31*bright);
+    } else {
+        s->u=(s->u-m->x)/w; s->v=(s->v-m->y)/h;
+        s->texels/=pixels; s->variance_u/=w*w; s->variance_v/=h*h;
+    }
+    uint32_t *out=display.paint.tile[p->index];
+    for (int j=0;j<SECTION_SIDE;++j) for (int i=0;i<SECTION_SIDE;++i) {
+        unsigned r=0,g=0,b=0,n=0;
+        int x0=i*w/SECTION_SIDE,y0=j*h/SECTION_SIDE;
+        for (int y=y0;y<(j+1)*h/SECTION_SIDE || y==y0;++y)
+            for (int x=x0;x<(i+1)*w/SECTION_SIDE || x==x0;++x) {
+                unsigned t=raw[y*w+x];
+                if (!t) continue;
+                r+=t&31; g+=(t>>5)&31; b+=(t>>10)&31; ++n;
+            }
+        // Coverage is in the independent 64² mask. Mark scrolling
+        // displays for local history rejection even on a black frame.
+        uint32_t rgb=n ? (r*255/(31*n)) | (g*255/(31*n)<<8) | (b*255/(31*n)<<16) : 0;
+        *out++=rgb | (p->animated ? 0xff000000u : 0u);
+    }
+}
+
+const SectionPaint *section_update(const uint8_t *ram,const uint16_t *vram,SectionUpdate *update) {
+    static uint16_t scratch[256*256];
+    *update=(SectionUpdate){.vertices=display.shades};
+    for(unsigned i=0;i<display.shades;i++) {
+        uint32_t c=live_rgb(ram+display.vertices+12*i);
+        if(c!=display.paint.rgb[i]) {
+            display.paint.rgb[i]=c;
+            update->colors=true;
+        }
+    }
+    for(unsigned i=0;i<display.count;i++) {
+        PaintSource *p=display.sources+i;
+        const uint8_t *uv=ram+display.atlas+16*p->index;
+        if (!memcmp(uv,p->uv,sizeof p->uv) &&
+            texcache_stamp(p->key.tpage,p->key.clut,p->key.uv_rect)==p->stamp) continue;
+        Material m;
+        if(!decode(&m,uv,vram,scratch)) continue;
+        if (memcmp(uv,p->uv,sizeof p->uv)) p->animated=true;
+        sample_display(p,&m,scratch,uv);
+        update->changed[update->changes++]=p->index;
+    }
+    return &display.paint;
+}
+
+// Evaluate visible and off-camera fixtures from the same game frame.
+// Geometry is cached in normalized material space, so an animation
+// advancing to another atlas cell cannot move the mounting plane.
+void section_lights(const uint8_t *ram, SectionEmitter emit) {
+    for(unsigned i=0;i<display.faces;i++) {
+        PanelSeed *seed=&display.sources[display.mount[i].src].seed;
+        seed->mount=i+1;
+        if (!seed->texels) continue;
+        RayFace f={0};
+        memcpy(f.uv,display.mount[i].uv,sizeof f.uv);
+        float *xyz[3]={f.a,f.ab,f.ac};
+        for(unsigned k=0;k<3;k++) {
+            unsigned vi=display.mount[i].v[k];
+            const uint8_t *p=ram+display.vertices+12*vi;
+            for(int j=0;j<3;j++) xyz[k][j]=(int16_t)word(p+2*j)-(k ? f.a[j] : 0);
+            xyz[k][3]=(float)display.paint.rgb[vi];
+        }
+        emit(&f,seed,display.mount[i].reverse);
+    }
+}
+
 // Like the MAP upload, the CPU copy of the thin layers lives for one
 // section. GT3/GT4 copy bit 25 of the last word to the command at
 // 0xa664c/0xa6240. Only nonzero texture samples with STP set blend.
@@ -179,6 +301,12 @@ SectionTree *section_build(const uint8_t *ram, const uint16_t *vram,
     size_t bytes=offsetof(SectionTree,face)+total*sizeof(RayFace);
     SectionTree *tree=calloc(1,bytes);
     if (!mat || !raw || !tree) goto fail;
+    display.vertices=vertices;
+    display.shades=nv<SECTION_COLORS ? nv : SECTION_COLORS;
+    display.count=display.faces=0;
+    display.atlas=atlas;
+    for (unsigned i=0;i<display.shades;++i)
+        display.paint.rgb[i]=live_rgb(ram+vertices+12*i);
     unsigned count=0;
     for (unsigned i=0;i<nt+nq;i++) {
         bool four=i>=nt;
@@ -189,6 +317,13 @@ SectionTree *section_build(const uint8_t *ram, const uint16_t *vram,
         Material *item=mat+id/16;
         if (!item->w) {
             if (!decode(item,uv,vram,raw)) goto fail;
+            display.id[id/16]=display.count;
+            PaintSource *source=display.sources+display.count++;
+            source->index=id/16;
+            // In the US atlas a zero at +12 marks a live cell. Use it
+            // only as a hint, still requiring luminous texels.
+            source->animated=word(uv+12)==0;
+            sample_display(source,item,raw,uv);
             // Future doorways can reveal many previously invisible surfaces
             // in a single frame. Store only keys. VRAM and palette contents
             // are always read from the current frame on admission.
@@ -210,8 +345,9 @@ SectionTree *section_build(const uint8_t *ram, const uint16_t *vram,
                 const uint8_t *p=ram+vertices+4*v;
                 for (int j=0;j<3;j++)
                     xyz[k][j]=(int16_t)word(p+2*j)-(k ? f->a[j] : 0);
-                // Original baked RGB is interleaved with mutable colour.
-                xyz[k][3]=(float)(p[6] | p[7]<<8 | p[10]<<16);
+                // Baked RGB occupies 6,7,11. The game writes the live RGB at 8..10.
+                xyz[k][3]=(float)(p[6] | p[7]<<8 | p[11]<<16);
+                display.mount[count-1].v[k]=(uint16_t)(v/3);
                 const uint8_t *st=uv+(corner==3 ? 10 : corner*4);
                 f->uv[k][0]=(st[0]+0.5f-item->x)/item->w;
                 f->uv[k][1]=(st[1]+0.5f-item->y)/item->h;
@@ -221,21 +357,22 @@ SectionTree *section_build(const uint8_t *ram, const uint16_t *vram,
             memcpy(f->mask,item->coverage,sizeof f->mask);
             if (word(poly+(four ? 10 : 18))&0x200)
                 split_layer(f,item,(word(ram+atlas+id+6)>>5)&3,s);
-            if (emit && item->seed.texels) {
-                PanelSeed light=item->seed;
-                light.u=(light.u-item->x)/item->w;
-                light.v=(light.v-item->y)/item->h;
-                light.texels/=item->w*item->h;
-                light.variance_u/=item->w*item->w;
-                light.variance_v/=item->h*item->h;
-                int flip=(word(poly+(four ? 10 : 18))&0x4000)==0;
-                emit(f,&light,flip^half);
-            }
+            // Thin layers above retain their own texels. Solid MAP hits
+            // index the shared paint table after either BVH reorder.
+            unsigned index=count-1;
+            display.mount[index].src=(uint16_t)display.id[id/16];
+            display.mount[index].reverse=((word(poly+(four ? 10 : 18))&0x4000)==0)^half;
+            memcpy(display.mount[index].uv,f->uv,sizeof f->uv);
+            f->texel[0]=id/16;
+            for (unsigned k=0;k<3;++k) f->texel[k+1]=display.mount[index].v[k];
         }
     }
+    display.faces=count;
+    tree->paint=display.paint;
     s->rooms=nr; s->triangles=nt; s->quads=nq; s->faces=count; s->bytes=bytes;
     s->nodes=ray_scene_index(tree->node,tree->face,tree->face,count,true);
     if (!s->nodes) goto fail;
+    if (emit) section_lights(ram,emit);
     free(mat);
     free(raw);
     return tree;

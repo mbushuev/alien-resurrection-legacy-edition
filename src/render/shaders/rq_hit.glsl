@@ -14,13 +14,16 @@ vec3 shadeHit(int id, vec3 bary, vec3 dir,out vec3 hit_normal,out vec3 albedo,ou
     vec2 st=tile_uv(id,bary);
     ivec2 a=ivec2(st);
     vec2 f=fract(st);
-    vec3 c=mix(mix(face_texel(id,a),face_texel(id,a+ivec2(1,0)),f.x),
-               mix(face_texel(id,a+ivec2(0,1)),face_texel(id,a+ivec2(1)),f.x),f.y).rgb;
-    vec3 lit=modulation(GEO(id).a.w)*bary.x+
-             modulation(GEO(id).ab.w)*bary.y+
-             modulation(GEO(id).ac.w)*bary.z;
+    vec4 sample_color=mix(mix(face_texel(id,a),face_texel(id,a+ivec2(1,0)),f.x),
+               mix(face_texel(id,a+ivec2(0,1)),face_texel(id,a+ivec2(1)),f.x),f.y);
+    vec3 c=sample_color.rgb;
+    vec3 lit=hit_rgb(id,bary);
     albedo=c;
+#ifdef MAP_PAINT
+    kind=sample_color.a>0.5 ? 4u : 0u;
+#else
     kind=uint(GEO(id).a.w)>>24;
+#endif
     vec3 colour=min(c*lit,vec3(1.5));
     return colour*colour;
 }

@@ -106,6 +106,21 @@ static uint64_t version(int x, int y, int w, int h) {
     return stamp;
 }
 
+/* CPU readers of the same atlas must also observe palette-only writes. */
+uint64_t texcache_stamp(uint16_t page, uint16_t clut, uint32_t rect) {
+    int fmt=(page>>7)&3, shift=fmt<2 ? 2-fmt : 0;
+    int x=(page&15)*64, y=(page&16)*16;
+    int u=(rect&255)>>shift, v=(rect>>8)&255, r=((rect>>16)&255)>>shift, b=rect>>24;
+    if (x+r>=WIDTH || r<u || b<v) return 0;
+    uint64_t stamp=version(x+u,y+v,r-u+1,b-v+1);
+    int colors=fmt==0 ? 16 : fmt==1 ? 256 : 0;
+    if (colors && (clut&63)*16+colors<=WIDTH) {
+        uint64_t pal=version((clut&63)*16,(clut>>6)&511,colors,1);
+        if (pal>stamp) stamp=pal;
+    }
+    return stamp;
+}
+
 /* Independent rotational formulation of the pixel rules in McGuire and
  * Gagiu, MMPX (JCGT 10:2, 2021). Keep packed PS1 colours including STP. */
 static int light(uint16_t p) {

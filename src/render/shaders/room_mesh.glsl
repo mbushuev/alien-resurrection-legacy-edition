@@ -8,6 +8,8 @@ struct FaceBlock { Geometry geo[64]; Detail detail[64]; };
 #define DETAIL(k) tree.faces[(k)>>6].detail[(k)&63]
 layout(set=RAY_SET,binding=RAY_BINDING,std430) readonly buffer Scene {
 #ifdef SECTION_SHADOW
+    uvec4 color[5462];
+    uvec4 image_rgb[32768];
     Box nodes[65536];
 #else
     Box nodes[8192];

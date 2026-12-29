@@ -746,7 +746,7 @@ void stage6_sync_camera_lights(void) {
          * tick. Keep the range and shadow map stable through the fade. */
         L->intensity = 1.46f * (charge * (1.35f - 0.35f*charge));
         L->cos_inner = 0.981f;
-        L->cos_outer = g_contrast_lighting ? 0.817f : 0.864f;
+        L->cos_outer = g_contrast_lighting ? 0.853f : 0.864f;
         L->flags = STAGE6_LIGHT_ACTIVE | STAGE6_LIGHT_SPOT | STAGE6_LIGHT_CAST_SHADOW;
         stage6_build_spot_matrix(S6.light_view_proj, L->pos, L->dir,
                                  STAGE6_LAMP_FOV, STAGE6_LAMP_NEAR * wscale, L->radius);

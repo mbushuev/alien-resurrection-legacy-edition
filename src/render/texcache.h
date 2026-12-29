@@ -12,8 +12,11 @@ typedef struct SDL_GPUTexture SDL_GPUTexture;
 typedef struct {
     float u, v, rgb[3], texels, variance_u, variance_v;
     uint32_t tile[64], cut[128];
+    uint32_t mount; // nonzero for stable MAP face identity during section enumeration
+    bool screen;
     bool accent; // compact display or small fixture below the primary cut
 } PanelSeed;
+uint64_t texcache_stamp(uint16_t page, uint16_t clut, uint32_t rect);
 PanelSeed texcache_proxy(const uint16_t *decoded, int w, int h, int u, int v);
 const PanelSeed *texcache_panel(uint16_t page, uint16_t clut, uint32_t rect, SDL_GPUTexture *tex);
 typedef SDL_GPUTexture *(*CacheUpload)(const uint16_t *src, int w, int h);

@@ -34,6 +34,9 @@ vec3 modulation(float rgb) {
     return unpackUnorm4x8(uint(rgb)).rgb*(255.0/128.0);
 }
 
+vec3 hit_rgb(int id,vec3 w) {
+    return modulation(GEO(id).a.w)*w.x+modulation(GEO(id).ab.w)*w.y+modulation(GEO(id).ac.w)*w.z;
+}
 #define NODE_COUNT u.options.x
 #define blocked_tree blocked_local
 #define cast_tree local_hit
@@ -48,10 +51,21 @@ vec3 cast_room(vec3 org, vec3 dir, inout float reach, out vec3 normal) {
 }
 #ifdef SECTION_PATH
 layout(set=2,binding=RAY_BINDING+1,std430) readonly buffer Section {
+    uvec4 color[5462];
+    uvec4 image_rgb[32768];
     Box nodes[65536];
     FaceBlock faces[];
 } section_tree;
 #define tree section_tree
+vec3 section_color(uint k) {
+    return unpackUnorm4x8(tree.color[k>>2][k&3u]).rgb*(255.0/128.0);
+}
+vec3 section_rgb(int id,vec3 w) {
+    uvec3 idx=DETAIL(id).tile[0].yzw;
+    return section_color(idx.x)*w.x+section_color(idx.y)*w.y+section_color(idx.z)*w.z;
+}
+#define MAP_PAINT
+#define hit_rgb section_rgb
 #define face_texel section_tile
 #define tile_uv section_uv
 #define NODE_COUNT u.path.x
@@ -62,6 +76,8 @@ layout(set=2,binding=RAY_BINDING+1,std430) readonly buffer Section {
 #undef blocked_tree
 #undef cast_tree
 #undef tile_uv
+#undef hit_rgb
+#undef MAP_PAINT
 #undef face_texel
 #undef tree
 #endif

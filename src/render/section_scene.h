@@ -12,7 +12,11 @@ bool section_light_reachable(const LightRooms *s,const float p[3]);
 
 // The mesh is owned by the caller. Material tiles are copied from VRAM
 // before upload so texture eviction cannot invalidate an off-screen hit.
-enum { SECTION_MATERIALS = 512 };
+typedef struct {
+    unsigned vertices, changes, changed[SECTION_MATERIALS];
+    bool colors;
+} SectionUpdate;
+const SectionPaint *section_update(const uint8_t *ram,const uint16_t *vram,SectionUpdate *update);
 
 typedef struct {
     unsigned rooms, triangles, quads, faces, nodes, materials, translucent;
@@ -21,6 +25,7 @@ typedef struct {
 } SectionStats;
 
 typedef void (*SectionEmitter)(const RayFace *face, const PanelSeed *light, int reverse);
+void section_lights(const uint8_t *ram, SectionEmitter emit);
 SectionTree *section_build(const uint8_t *ram, const uint16_t *vram,
                            SectionStats *stats, SectionEmitter emit);
 

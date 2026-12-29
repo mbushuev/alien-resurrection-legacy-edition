@@ -15,6 +15,7 @@ struct Panel {
     vec4 axis_u;
     vec4 axis_v;
 };
+struct PanelImage { vec4 rect; uvec4 texel[16]; };
 layout(set = 3, binding = 0, std140) uniform Lights {
     vec4 rect;
     vec4 cam;
@@ -22,7 +23,26 @@ layout(set = 3, binding = 0, std140) uniform Lights {
     float shadow_near; float tan_half; float columns; float tile_size;
     float specular; float traced; vec2 reserved;
     Panel lamps[24];
+    PanelImage image[24];
 } u;
+
+vec3 phosphor(int i,ivec2 ij) {
+    int k=ij.x+ij.y*8;
+    vec4 c=unpackUnorm4x8(u.image[i].texel[k>>2][k&3]);
+    return c.rgb*c.a;
+}
+
+// Project the mirror ray into the same UV footprint as the light.
+// Keep the diffuse skirt smooth. Only the focused image carries detail.
+vec3 panel_image(int i,vec2 xy) {
+    vec4 rect=u.image[i].rect;
+    vec2 st=clamp((rect.xy+xy*vec2(abs(rect.z),rect.w))*8.0-0.5,0.0,6.999);
+    ivec2 k=ivec2(st);
+    vec2 f=fract(st);
+    vec3 c=mix(mix(phosphor(i,k),phosphor(i,k+ivec2(1,0)),f.x),
+               mix(phosphor(i,k+ivec2(0,1)),phosphor(i,k+ivec2(1)),f.x),f.y);
+    return clamp(c*2.15+0.16,0.18,1.35);
+}
 
 // The raster pass indexes the atlas with integer division. A rounded
 // reciprocal of the column count can put the first light of a row in
@@ -247,7 +267,9 @@ void main() {
         float receive = clamp(facing/dist,0.0,1.0);
         float weight = coverage * light.color_age.w * (1.0-smoothstep(1.4,3.8,dist*u.inv_fade));
         float area = extent*extent;
+        bool display = u.image[i].rect.z<0.0;
         float irradiance = emit*receive*area/(area+0.74*d2);
+        if (display) irradiance*=0.31;
         // Keep the projection footprint stationary. The glossy part
         // tracks the closest point of the luminous rectangle to the
         // reflection direction, broadened by the receiver roughness.
@@ -258,6 +280,7 @@ void main() {
         // Blend back to the receiver plane for cross-lighting. A
         // wall fixture must not project its footprint along a floor.
         float response = 0.0;
+        vec3 imprint=vec3(1);
         if (coat > 0.0 && u.specular > 0.0) {
             float aligned = smoothstep(0.82,0.96,-dot(D,n));
             vec3 tangent = delta - n*facing;
@@ -272,6 +295,7 @@ void main() {
             float focus = u.traced>1.5 ? smoothstep(0.14,0.91,coat) : 0.0;
             float projected = dot(delta,ray);
             float spec = 0.0;
+            vec2 face_uv=vec2(0);
             // Project the specular ray onto the actual rectangular light.
             // On a miss, solve for the closest point of the projected
             // rectangle instead of rounding both ends to the same radius.
@@ -286,6 +310,8 @@ void main() {
                     t = (projected + along.x*offset.x + along.y*local.y) / max(0.001,1.0-along.y*along.y);
                     offset.y = clamp(local.y+along.y*max(0.0,t),-half_size.y,half_size.y);
                 }
+                float plane = local.z/max(0.001,-dot(ray,D));
+                face_uv=clamp((local.xy+along*plane)/half_size,-1.0,1.0);
                 vec3 to_patch = delta + offset.x*T + offset.y*B;
                 vec3 miss = to_patch - ray*max(0.0,dot(to_patch,ray));
                 // The rectangle already represents source length. Do not
@@ -297,12 +323,23 @@ void main() {
                 float q = dot(miss,miss)/(width*width);
                 spec = smoothstep(0.0,extent*0.5,projected)/((1.0+q)*(1.0+q));
             }
+            if (display) {
+                // Resolve emissive screens on rough, dark decking too.
+                // Use the reflection ray, never a floor decal. Visibility
+                // below still masks individual occluders and closed doors.
+                spec*=1.55;
+            }
             float pool = 1.0/((1.0+radial)*(1.0+radial));
             // Include the broad reflection under long fluorescent tubes.
             // On end-on views their narrow image alone loses most of the
             // energy to the housing. Keep the skirt local to the footprint.
             float footprint_lobe = (0.36 + (0.42 + 0.15*aligned)*strip*strip)*pool;
-            spec *= (1.0+0.52*focus)*(1.0+1.25*smoothstep(0.76,0.95,strip));
+            // A subpixel slot has lower integrated energy than a CRT.
+            // The old strip boost amplified both the true hit and its proxy.
+            float slit=smoothstep(0.73,0.96,strip);
+            spec *= (1.0+0.44*focus)*(1.0-0.31*slit);
+            if (spec>0.008 && slit<1.0 && u.image[i].rect.z!=0.0)
+                imprint=mix(imprint,panel_image(i,face_uv),smoothstep(0.008,0.45,spec)*(1.0-slit));
             float lobe = footprint_lobe + 0.88*spec;
             float falloff = 1.0-mix(nv,clamp(abs(dot(incoming,D)),0.0,1.0),aligned);
             float energy = footprint_lobe * (0.16 + 0.84*falloff*falloff) + 0.88*spec*fresnel;
@@ -315,8 +352,8 @@ void main() {
             float chroma=hi-min(rgb.r,min(rgb.g,rgb.b));
             float signal=smoothstep(0.27*hi,0.51*hi+0.001,chroma);
             float glaze=smoothstep(0.255,0.335,finish)*(1.0-coat);
-            float core=0.88*spec*fresnel*glaze*signal;
-            float glossy = u.specular * (energy*coat+0.46*core) * smoothstep(0.0,0.075,lobe) *
+            float core=0.88*spec*fresnel*glaze*mix(0.28,1.0,signal);
+            float glossy = u.specular * (energy*coat+0.70*core+(display ? 0.75*spec*fresnel*(1.0-coat) : 0.0)) * smoothstep(0.0,0.075,lobe) *
                            (extent/(extent+0.055*dist)) * smoothstep(0.0,extent*0.65,facing) * sqrt(emit);
             // Concentrate the extra energy at the image of the lamp.
             // Leave the rough, weak skirt alone to keep unlit decking matte.
@@ -329,7 +366,7 @@ void main() {
         vec3 local_n = vec3(dot(T,n),dot(B,n),dot(D,n));
         float vis = visibility(i,local,local_n,2.0*vec2(light.axis_u.w,light.axis_v.w));
         vec3 lamp = light.color_age.rgb * (weight*vis);
-        sum += lamp * response;
+        sum += lamp * response * imprint;
         direct += lamp * irradiance;
     }
     // Add diffuse energy in approximate linear light. Return only the
