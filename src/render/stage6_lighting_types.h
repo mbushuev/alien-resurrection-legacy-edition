@@ -19,6 +19,7 @@ extern "C" {
 #define STAGE6_ROOM_SHADOWS 4u
 #define STAGE6_FACE_SIZE 384u
 #define STAGE6_MAX_CELLS 4096u
+#define STAGE6_LIGHT_EFFECT (1u << 4)
 #define STAGE6_LIGHT_SEGMENT (1u << 3)
 
 /* Stage6GpuLight flags */

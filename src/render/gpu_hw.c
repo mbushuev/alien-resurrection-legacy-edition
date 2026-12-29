@@ -34,6 +34,7 @@
 #include "render.h"
 #include "hd_text.h"
 #include "stage6_gpu.h"
+#include "effect_light.h"
 #include "light_cell.h"
 #include "panel_priority.h"
 #include "texcache.h"
@@ -1276,7 +1277,7 @@ static void build_room(RoomBatch *batch) {
         unsigned strips=room>reserved && !g_disable_traced_reflections &&
                         !(g_disable_dynamic_rear & (16u|128u)) ?
             trace_strips(H.tree->face+live.total,room-reserved,page,s) : 0;
-        LayerStats layer=section_layers(H.tree,nodes,live.total,H.section_stats.translucent,strips);
+        LayerStats layer=section_layers(H.tree,nodes,live.total,H.section_stats.translucent,strips,stage6_smoke_rgb);
         extra=layer.glass+layer.sprites+strips+layer.sparks;
         if (g_trace_lighting && layer.sparks)
             LOGI("sparks","%u %u",(unsigned)g_gpu_flip_counter,layer.sparks);
@@ -2447,6 +2448,24 @@ static void flush_draws(void) {
         }
         if (use_s6_any)
             stage6_sync_camera_lights();
+    }
+    // Only the blended pass owns these vertex ranges. The solid part
+    // of a mixed PS1 sprite shares them. Tint once, after saving the
+    // unmodified scene for repeats, before writing the transfer buffer.
+    if (has_world_3d && g_contrast_lighting) {
+        for (unsigned i=0;i<H.ndraws;i++) {
+            const DrawCmd *d=H.draws+i;
+            if (d->layer!=LAYER_TRANSPARENT_3D || d->pass!=2 || d->blend!=1) continue;
+            for (unsigned k=d->first;k<d->first+d->count;k++) {
+                HwVertex *v=H.verts+k;
+                if (!fx_smoke(v->info[0],v->info[1]) || v->view_pos[2]<=0) continue;
+                uint32_t rgb=v->r|(v->g<<8)|(v->b<<16);
+                rgb=stage6_smoke_rgb(v->info[0],v->info[1],v->view_pos,rgb,false);
+                v->r=rgb&255;
+                v->g=(rgb>>8)&255;
+                v->b=(rgb>>16)&255;
+            }
+        }
     }
     // Finish tagging the CPU copy after remember_scene. The upload
     // buffer may be write-combined, so never read it back to OR in flags.

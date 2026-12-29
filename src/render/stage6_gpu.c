@@ -2,6 +2,9 @@
  * Stage 6: Modern Per-Pixel Lighting & 2048x2048 Reverse-Z Flashlight Shadow Map Manager.
  */
 #include "stage6_gpu.h"
+#include "effect_light.h"
+#include "light_cell.h"
+#include <stdlib.h>
 #include "section_scene.h"
 #include "../runtime/camera.h"
 #include "../runtime/auriga.h"
@@ -240,8 +243,12 @@ typedef struct {
 
 static LightPulse pulses[32];
 static uint16_t pulse_section;
+static EffectLight last_fx[FX_BUDGET];
+static unsigned last_count;
+static int enable_fx=-1, audit_fx;
 
 void stage6_reset_history(void) {
+    last_count=0;
     memset(pulses, 0, sizeof pulses);
     pulse_section = mem_r16(rg(0x800A4612u));
     lamp_ready = false;
@@ -446,6 +453,8 @@ static void select_room_shadows(void) {
         if (d2 > 6.25f * range) continue;
         float peak = fmaxf(l->color[0], fmaxf(l->color[1], l->color[2]));
         float score = peak * l->intensity * range / (range + d2);
+        // A brief flash must not displace a fixture with a stable cube map.
+        if (l->flags&STAGE6_LIGHT_EFFECT) score*=0.001f;
         // Keep close ties from alternating on every small camera motion.
         for (uint32_t j = 0; j < STAGE6_ROOM_SHADOWS; ++j)
             if (l->mask && previous[j] == l->mask) score *= 1.15f;
@@ -579,6 +588,107 @@ static void study_lamp(void) {
               462,.98f,.94f,.85f,.87f);
 }
 
+// Reserve the head of the SSBO for game lights. Never evict a lamp or
+// allocate a separate cube map or visibility pass for every line.
+static bool light_smoke;
+static void collect_effect_lights(void) {
+    EffectLights fx={0};
+    fx_sprites(&fx,g_ram);
+    fx_lines(&fx,g_ram);
+    float score[FX_MAX]={0},eye[3];
+    for (int k=0;k<3;k++) eye[k]=S6.view_to_world[k][3]+S6.eye_z*S6.view_to_world[k][2];
+    for (unsigned i=0;i<fx.count;i++) {
+        const EffectLight *f=&fx.group[i];
+        float d2=fx_distance2(f->pos,eye),r2=f->radius*f->radius;
+        if (d2>4096.f*4096 || !stage6_light_reachable(f->pos)) continue;
+        float importance=fx_power(f)*r2/(r2+d2);
+        // Prefer the previous burst on a tie, but never resurrect a dead sprite.
+        for (unsigned j=0;j<last_count;j++) {
+            if (last_fx[j].kind==f->kind && fx_distance2(last_fx[j].pos,f->pos)<128*128) {
+                importance*=1.20f;
+                break;
+            }
+        }
+        score[i]=importance;
+    }
+    last_count=0;
+    while (last_count<FX_BUDGET && S6.light_count<STAGE6_MAX_LIGHTS) {
+        unsigned i=0;
+        for (unsigned j=1;j<fx.count;j++) if (score[j]>score[i]) i=j;
+        if (score[i]<=0.0003f) break;
+        score[i]=0;
+        const EffectLight *f=&fx.group[i];
+        float power=fx_power(f);
+        // Shots can already own a live game light. Only supplement the
+        // part of the pulse that is missing at its world-space origin.
+        for (unsigned j=0;j<g_raw_light_count;j++) {
+            const RawWorldLight *raw=g_raw_lights+j;
+            float d=fx_distance2(f->pos,raw->pos);
+            if (!raw->segment && d<96*96)
+                power=fminf(power,fx_power(f)-raw->intensity*(1-d/(96*96)));
+        }
+        if (power<.002f) continue;
+        last_fx[last_count++]=*f;
+        Stage6GpuLight *l=S6.lights+S6.light_count++;
+        memset(l,0,sizeof *l);
+        for (int k=0;k<3;k++)
+            l->pos[k]=vec3_dot(g_camera.view[k],f->pos)+g_camera.view[k][3];
+        memcpy(l->color,f->rgb,sizeof f->rgb);
+        l->radius=f->radius*S6.world_to_gte_scale;
+        l->intensity=power;
+        l->flags=STAGE6_LIGHT_ACTIVE|STAGE6_LIGHT_EFFECT;
+        if (audit_fx) LOGI("fx","%u %u %.1f %.1f %.1f %.2f %.2f",
+            (unsigned)g_gpu_flip_counter,f->kind,f->pos[0],f->pos[1],f->pos[2],f->radius,power);
+    }
+}
+
+// One inexpensive, bounded single-scatter estimate for the original
+// additive smoke atlas. Use the same position and lamp cone for BVH
+// billboards and raster vertices, without modifying the particle pool.
+uint32_t stage6_smoke_rgb(unsigned page,unsigned clut,const float pos[3],
+                          uint32_t rgb,bool world) {
+    if (!light_smoke || !rgb || !fx_smoke(page,clut)) return rgb;
+    float p[3],probe[3][3],sum[3]={0};
+    for (int j=0;j<3;j++) {
+        const float *row=S6.view_to_world[j];
+        probe[0][j]=world ? pos[j] : vec3_dot(row,pos)+row[3];
+        p[j]=world ? vec3_dot(g_camera.view[j],pos)+g_camera.view[j][3] : pos[j];
+        probe[2][j]=probe[1][j]=probe[0][j];
+    }
+    if (!stage6_light_reachable(probe[0])) return rgb;
+    uint32_t mask=~0u;
+    light_cell_mask(S6.cells,S6.cell_count,probe,&mask);
+    for (unsigned i=0;i<S6.light_count;i++) {
+        const Stage6GpuLight *l=S6.lights+i;
+        if (l->mask && !(l->mask&mask)) continue;
+        float v[3],axis[3];
+        for (int j=0;j<3;j++) {
+            float m=j==1 ? S6.metric_y : 1;
+            v[j]=(p[j]-l->pos[j])*m;
+            axis[j]=l->dir[j]*m;
+        }
+        if (l->flags&STAGE6_LIGHT_SEGMENT) {
+            float t=fminf(1,fmaxf(0,vec3_dot(axis,v)/fmaxf(.001f,vec3_dot(axis,axis))));
+            for (int j=0;j<3;j++) v[j]-=axis[j]*t;
+        }
+        float d2=vec3_dot(v,v),q=d2/(l->radius*l->radius);
+        if (!(q<1)) continue;
+        float gain=l->intensity*(1-q)*(1-q)/(1+2*q);
+        if (l->flags&STAGE6_LIGHT_SPOT) {
+            float c=vec3_dot(v,axis)/sqrtf(fmaxf(.001f,d2*vec3_dot(axis,axis)));
+            float t=fminf(1,fmaxf(0,(c-l->cos_outer)/(l->cos_inner-l->cos_outer)));
+            gain*=t*t*(3-2*t);
+        }
+        for (int j=0;j<3;j++) sum[j]+=gain*l->color[j];
+    }
+    uint32_t result=0;
+    for (int j=0;j<3;j++) {
+        float base=(rgb>>(8*j))&255;
+        result|=(uint32_t)fminf(255,.5f+base*(1+.34f*sum[j]/(1+sum[j])))<<(8*j);
+    }
+    return result;
+}
+
 void stage6_sync_camera_lights(void) {
     light_rooms.reachable=0;
     float charge = g_stage6_force_flashlight ? 1.0f : lamp_level;
@@ -696,6 +806,14 @@ void stage6_sync_camera_lights(void) {
 
     if (valid && auriga_shot && auriga_study && !auriga_reference) study_lamp();
     if (g_contrast_lighting) balance_emitters();
+    if (enable_fx<0) {
+        enable_fx=getenv("REBORN_NO_PARTICLE_LIGHTING")==NULL;
+        audit_fx=getenv("REBORN_LIGHT_AUDIT")!=NULL;
+    }
+    light_smoke=valid && enable_fx && g_region==REGION_USA && g_contrast_lighting &&
+                !auriga_reference && !g_disable_room_relight;
+    if (light_smoke && g_dynamic_shadows && !g_disable_room_shadows) collect_effect_lights();
+    else last_count=0;
     select_room_shadows();
     if (g_trace_lighting)
         LOGI("light", "%u %u %u %u %u", (unsigned)g_gpu_flip_counter,

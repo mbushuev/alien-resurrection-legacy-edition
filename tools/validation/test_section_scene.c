@@ -282,7 +282,7 @@ int main(int argc, char **argv) {
         unsigned nodes=dynamic_scene(m,vram,live,eye,i,&moving);
         assert(nodes && moving.total<=RAY_LIMIT);
         exercise(m,live,nodes,&moving,i);
-        LayerStats layer=section_layers(live,nodes,moving.total,s.translucent,0);
+        LayerStats layer=section_layers(live,nodes,moving.total,s.translucent,0,NULL);
         assert(layer.glass==s.translucent && layer.sprites<=256);
         assert(layer.nodes+nodes<=RAY_NODES);
         assert(layer.sparks<=64 && layer.glass+layer.sprites+layer.sparks+moving.total<=RAY_LIMIT);
@@ -293,7 +293,7 @@ int main(int argc, char **argv) {
         memcpy(line,m+0xb6248,sizeof line);
         memset(m+0xa8688,0,sizeof energy);
         memset(m+0xa9018,0,32);
-        LayerStats clear=section_layers(live,nodes,moving.total,s.translucent,0);
+        LayerStats clear=section_layers(live,nodes,moving.total,s.translucent,0,NULL);
         assert(!clear.sprites && layer.glass==clear.glass);
         if (moving.total+clear.glass<RAY_LIMIT) {
             RayFace *strip=live->face+moving.total;
@@ -301,7 +301,7 @@ int main(int argc, char **argv) {
             strip->ab[0]=strip->ac[1]=1;
             strip->mask[0]=1;
             strip->mask[1]=2;
-            LayerStats fx=section_layers(live,nodes,moving.total,s.translucent,1);
+            LayerStats fx=section_layers(live,nodes,moving.total,s.translucent,1,NULL);
             assert(fx.nodes && fx.glass==clear.glass && !fx.sprites);
             unsigned matches=0;
             for (unsigned j=0;j<=fx.glass;j++) matches+=strip[j].mask[1]==2;
@@ -313,14 +313,14 @@ int main(int argc, char **argv) {
             q[35]=0x52;
             q[38]=255;
             q[17]=32; // 2.0 world units on X
-            assert(!section_layers(live,nodes,moving.total,s.translucent,0).sparks);
+            assert(!section_layers(live,nodes,moving.total,s.translucent,0,NULL).sparks);
             m[0xa8688]=1;
-            assert(section_layers(live,nodes,moving.total,s.translucent,0).sparks==1);
+            assert(section_layers(live,nodes,moving.total,s.translucent,0,NULL).sparks==1);
             q[35]=0x50;
-            assert(!section_layers(live,nodes,moving.total,s.translucent,0).sparks);
+            assert(!section_layers(live,nodes,moving.total,s.translucent,0,NULL).sparks);
             q[35]=0x52;
             q[17]=0;
-            assert(!section_layers(live,nodes,moving.total,s.translucent,0).sparks);
+            assert(!section_layers(live,nodes,moving.total,s.translucent,0,NULL).sparks);
         }
         memcpy(m+0xa8688,energy,sizeof energy);
         memcpy(m+0xb6248,line,sizeof line);

@@ -4,6 +4,10 @@ GpuLight L = lb.lights[i];
 if ((L.flags & LIGHT_ACTIVE) == 0u)
     continue;
 
+// A particle pulse has no guest vertex light or room mask. Require a
+// visibility test even for the wide glossy lobe outside its diffuse pool.
+bool effect = (L.flags & LIGHT_EFFECT) != 0u;
+if (effect && (weapon || (!traced && L.shadow_slot == 0u))) continue;
 vec3 to_light = L.pos - pos;
 #if defined(TRACED_WORLD) && defined(VULKAN_VISIBILITY_FAST)
 if (!beam && (L.flags & LIGHT_SEGMENT) != 0u) {
@@ -117,7 +121,7 @@ if (beam) {
         // Keep the original BSP mask and shadow test for each light.
         float falloff = max(0.0, 1.0 - r2 * r2);
         atten = 1.30 * falloff * falloff / (1.0 + 2.0 * r2);
-        atten *= smoothstep(0.006, 0.135, support);
+        if (!effect) atten *= smoothstep(0.006, 0.135, support);
         reflectance *= 1.15;
     } else {
         atten *= smoothstep(0.008, 0.18, support);
@@ -130,12 +134,15 @@ if (beam) {
                 group=gather_group(screen,pos.z,dz,rejectMask,group_index);
             }
             vis=source_visibility(group,i);
+            // Missing plane coverage is unknown, not a clear path. Fade
+            // only the extra pulse on silhouettes and newly exposed seams.
+            if (effect) vis*=smoothstep(0.0,0.22,group.sum);
         } else vis=room_visibility(-to_light, Ng, L.radius, L.shadow_slot);
         // The guest already mixed the diffuse light into the
         // vertices. Remove only a bounded estimate in the
         // source's colour channels. Never darken the torch.
         float removal = contrast ? 1.23 : 0.50;
-        blocked_room += tint * (removal * L.intensity * atten * ndotl * (1.0 - vis));
+        if (!effect) blocked_room += tint * (removal * L.intensity * atten * ndotl * (1.0 - vis));
         visibility_room = vis;
         atten *= vis;
     }
@@ -158,7 +165,8 @@ if (beam) {
             float phase = 1.0+0.36*max(0.0,a);
             air += direct * (0.265 * LAB_SHAFTS * column * phase);
         }
-        lit_diff += min(direct * (1.17 * ndotl), baked * 1.90);
+        if (effect) lit_diff += direct * (ndotl * cavity * (1.0 - self_lit));
+        else lit_diff += min(direct * (1.17 * ndotl), baked * 1.90);
     } else {
         lit_diff += min(direct * (0.16 * ndotl), baked * 0.18);
     }

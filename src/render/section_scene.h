@@ -36,7 +36,9 @@ typedef struct {
 // The visibility pass visits only the solid range.
 typedef struct { unsigned glass, sprites, nodes, sparks; } LayerStats;
 // The first 'strips' faces are live additive triangles already at first_face.
-LayerStats section_layers(RayTree *dst,unsigned first_node,unsigned first_face,unsigned glass,unsigned strips);
+typedef uint32_t (*SpriteTint)(unsigned page,unsigned clut,const float pos[3],uint32_t rgb,bool world);
+LayerStats section_layers(RayTree *dst,unsigned first_node,unsigned first_face,unsigned glass,unsigned strips,
+                          SpriteTint tint);
 void section_local_doors(const uint8_t *ram,const uint16_t *vram,const float eye[3],unsigned generation);
 unsigned dynamic_scene(const uint8_t *ram,const uint16_t *vram,RayTree *dest,
                        const float eye[3],unsigned generation,DynamicStats *stats);

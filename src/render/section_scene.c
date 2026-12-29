@@ -693,7 +693,8 @@ static bool spark_face(RayFace *f, const uint8_t *p) {
     return true;
 }
 
-LayerStats section_layers(RayTree *dst,unsigned first_node,unsigned first_face,unsigned glass,unsigned strips) {
+LayerStats section_layers(RayTree *dst,unsigned first_node,unsigned first_face,unsigned glass,unsigned strips,
+                          SpriteTint tint) {
     LayerStats result={0};
     if (!cache.valid || first_face>=RAY_LIMIT || first_node>2*first_face ||
         glass>sizeof thin/sizeof *thin) return result;
@@ -710,7 +711,13 @@ LayerStats section_layers(RayTree *dst,unsigned first_node,unsigned first_face,u
         for (unsigned bit=0;used && count<room;bit++,used>>=1) {
             if (!(used&1)) continue;
             const uint8_t *p=cache.ram+0xa9038+140*(32*j+bit);
-            if (p[76] && sprite_face(out+count,p)) count++;
+            if (p[76] && sprite_face(out+count,p)) {
+                RayFace *f=out+count++;
+                if (tint) {
+                    const uint8_t *t=cache.ram+addr(p+68);
+                    f->a[3]=(float)tint(word(t),word(t+2),f->a,(uint32_t)f->a[3],true);
+                }
+            }
         }
     }
     result.sprites=count-result.glass-strips;
