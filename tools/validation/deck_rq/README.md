@@ -38,6 +38,10 @@ python3 "$lab/report.py" sw.log rq.log
 
 Set REBORN_RQ_TIMING=1 for the hardware invocation only to collect optional per-pass GPU timestamps in a fresh ticks.csv. Capture images in separate runs. Use the same state and temporal history. The script applies hardware.patch only to the fresh output copy. It does not update the installed program or its profile.
 
+## Testing a generator change
+
+By default the comparison host links the installed game's existing archive. Renderer-only rebuilds do not pick up inlined PGXP changes. Use `--game-code /absolute/path/to/game_code.a` on both builds to compare the same new local translation without replacing the installed archive. Use only a trusted archive generated locally for the same disc, kit and target. See the [second Deck measurements](../../../docs/research/2026-12-29-deck-frame.md) for reproduction and limits.
+
 ## Constraints
 
 * Single SDL Vulkan device and graphics recording thread, default queue family exposed first. The layer requires the Deck RADV extension and feature set and the tested SDL render-pass path. Its fail-fast checks and device creation requirements make it unsuitable for general deployment. Missing prerequisites are errors in the test build. Use the standard executable for the regular fallback.

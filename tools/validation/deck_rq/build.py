@@ -37,9 +37,14 @@ def build():
     for key in ("game", "sdk", "appdir", "out"):
         parser.add_argument("--" + key, required=True, type=lambda s: Path(s).resolve())
     parser.add_argument("--rq", action="store_true", help="opt in to experimental Ray Query")
+    parser.add_argument("--game-code", type=Path,
+                        help="Use a matching locally compiled game_code.a from a private test build")
     args = parser.parse_args()
     kit = args.appdir / "kit"
     game = args.game
+    archive = args.game_code.resolve() if args.game_code else game / ".reborn/game_code.a"
+    if not archive.is_file():
+        parser.error("Missing local game code archive")
     exe = args.out / "AlienResurrectionReborn"
     if args.out.is_relative_to(game) or args.out.is_relative_to(args.appdir):
         parser.error("Use a new private output directory outside both installations")
@@ -77,16 +82,16 @@ def build():
     if args.rq:
         run(*cc, "-O2", "-fPIC", "-shared", HERE / "layer.c", "-o", args.out / "rq.so")
         shutil.copyfile(HERE / "rq.json", args.out / "rq.json")
-    run(*cc, "-O2", HERE.parent / "test_pgxp.c", "src/runtime/pgxp.c", "-o", "test_pgxp")
+    run(*cc, "-O2", "-UNDEBUG", HERE.parent / "test_pgxp.c", "src/runtime/pgxp.c", "-o", "test_pgxp")
     run("./test_pgxp")
-    run(*cc, "-O2", "-Isrc/render", HERE.parent / "test_texcache.c", "src/render/texcache.c",
+    run(*cc, "-O2", "-UNDEBUG", "-Isrc/render", HERE.parent / "test_texcache.c", "src/render/texcache.c",
         "-o", "test_texcache")
     run("./test_texcache")
     for number, name in units.items():
         run(*cc, "-O3", "-DNDEBUG", "-fno-strict-aliasing", "-c", "src/" + name, "-o", number + ".o")
     run(zig, "c++", *target, "-O2", "-s", "-o", exe,
         *(p for p in objects if p.stem not in units), *(n + ".o" for n in units),
-        game / ".reborn/game_code.a", kit / "libimgui.a", game / "lib/libSDL3.so.0",
+        archive, kit / "libimgui.a", game / "lib/libSDL3.so.0",
         "-Wl,-rpath,$ORIGIN/lib", "-lm", "-ldl", "-lpthread")
     for folder in ("lib", "localization", "textures", "ui_design"):
         shutil.copytree(game / folder, args.out / folder)
