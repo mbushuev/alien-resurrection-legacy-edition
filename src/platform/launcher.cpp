@@ -349,6 +349,55 @@ void header(ImDrawList *dl, const char *title, float cx, float y) {
     text_spaced(dl, L.f_title, s, cx, y, C_HOT, title, 3 * L.U);
 }
 
+enum { M_START, M_DISC, M_MODE, M_SETTINGS, M_CONTROLS, M_ABOUT,
+       M_AURIGA, M_QUIT, M_COUNT };
+constexpr float main_item_size = 25;
+float main_top() {
+    float step = main_item_size * L.U * 1.38f;
+    return fminf(L.S.y * 0.61f, L.S.y * 0.90f - step * M_COUNT);
+}
+
+// Thin, wide lettering drawn in the artwork's coordinate system.
+// Kept out of the menu row layout and its selectable glow bars.
+void edition_mark(ImDrawList *dl, float cx, float bottom, float u) {
+    const ImU32 ink = IM_COL32(172, 218, 189, 255);
+    const ImU32 edge = IM_COL32(123, 188, 145, 160), clear = edge & 0xffffff;
+    const float weight = fmaxf(1.0f, 1.8f*u);
+    auto p = [&](float x, float y) { return ImVec2(cx+x*u, bottom+(y-21)*u); };
+    dl->AddRectFilledMultiColor(p(-300,-.5f), p(-136,.5f), clear, edge, edge, clear);
+    dl->AddRectFilledMultiColor(p(136,-.5f), p(300,.5f), edge, clear, clear, edge);
+    for (int i=0;i<6;i++) {
+        const char letter = "REBORN"[i];
+        const float left = (i-2.5f)*42-10;
+        auto at = [&](float x,float y) { return p(left+x, y-7); };
+        if (letter=='O') {
+            dl->AddRect(at(0,0),at(20,14),ink,5*u,weight);
+        } else if (letter=='N') {
+            dl->PathLineTo(at(0,14)); dl->PathLineTo(at(0,0));
+            dl->PathLineTo(at(20,14)); dl->PathLineTo(at(20,0));
+            dl->PathStroke(ink,weight);
+        } else if (letter=='E') {
+            dl->PathLineTo(at(20,14)); dl->PathLineTo(at(0,14));
+            dl->PathLineTo(at(0,0)); dl->PathLineTo(at(20,0));
+            dl->PathStroke(ink,weight);
+            dl->AddLine(at(0,7),at(16,7),ink,weight);
+        } else {
+            dl->PathLineTo(at(0,14)); dl->PathLineTo(at(0,0));
+            dl->PathLineTo(at(16,0));
+            dl->PathBezierCubicCurveTo(at(21,0),at(21,7),at(16,7));
+            dl->PathLineTo(at(0,7));
+            dl->PathStroke(ink,weight);
+            if (letter=='R') dl->AddLine(at(11,7),at(20,14),ink,weight);
+            else {
+                dl->PathLineTo(at(16,7));
+                dl->PathBezierCubicCurveTo(at(21,7),at(21,14),at(16,14));
+                dl->PathLineTo(at(0,14));
+                dl->PathStroke(ink,weight);
+            }
+        }
+    }
+}
+
 void background(ImDrawList *dl) {
     const ImVec2 S = L.S;
     dl->AddRectFilled(ImVec2(0, 0), S, C_BG);
@@ -358,9 +407,20 @@ void background(ImDrawList *dl) {
      * It covers the window, but always shows the logo, which is under 80% of its width. */
     float full_h = L.art_w * 9.0f / 16.0f;
     float sc = fminf(fmaxf(S.x / L.art_w, S.y / full_h), S.x / (0.8f * L.art_w));
+    // The title is part of the artwork. Anchor its lower edge above
+    // REBORN, using exactly the same row budget as keyboard navigation.
+    // Keep about one text line of breathing room between the mark and Start.
+    float bottom = main_top() - 15.0f * L.U;
+    if (L.page == PAGE_MAIN) {
+        // Lettering starts 45% down the crop. Preserve it on ultrawide.
+        sc = fminf(sc, (bottom - 24.0f * L.U) / (0.58f * L.art_h));
+    }
     float w = L.art_w * sc, h = L.art_h * sc;
     ImVec2 p0((S.x - w) * 0.5f, (S.y - full_h * sc) * 0.5f);
+    if (L.page == PAGE_MAIN) p0.y = bottom - h;
     dl->AddImage(ImTextureRef((ImTextureID)(intptr_t)L.art), p0, ImVec2(p0.x + w, p0.y + h));
+    if (L.page == PAGE_MAIN)
+        edition_mark(dl, S.x * 0.5f, bottom, w / 1280.0f);
 }
 
 /* ---- main menu ---- */
@@ -591,9 +651,6 @@ void draw_modes(ImDrawList *dl) {
 }
 
 void draw_main(ImDrawList *dl) {
-    enum { M_START, M_DISC, M_MODE, M_SETTINGS, M_CONTROLS, M_ABOUT,
-           M_AURIGA,
-           M_QUIT, M_COUNT };
     const int preset = settings_profile(L.cfg);
     const char *mode = preset == PRESET_LEGACY ? tr("PLAY MODE   /   REBORN") :
                        preset == PRESET_VANILLA ? tr("PLAY MODE   /   VANILLA") : tr("PLAY MODE   /   CUSTOM");
@@ -602,11 +659,11 @@ void draw_main(ImDrawList *dl) {
                                                tr("LIVE SCENE   /   AURIGA"),
                                                tr("QUIT")};
     const bool ok = L.disc == DISC_OK;
-    const float size = 25;
-    float step = size * L.U * 1.38f;
-    float y0 = fminf(L.S.y * 0.61f, L.S.y * 0.90f - step * M_COUNT);
-    text_spaced(dl, L.f_title, 21 * L.U, L.S.x * 0.5f, y0 - 43 * L.U, C_ACCENT,
-                L.art ? "REBORN" : ARLE_TITLE, 5 * L.U);
+    const float size = main_item_size;
+    float y0 = main_top();
+    if (!L.art)
+        text_spaced(dl, L.f_title, 21 * L.U, L.S.x * 0.5f, y0 - 64 * L.U,
+                    C_ACCENT, ARLE_TITLE, 5 * L.U);
     const bool dim[M_COUNT] = {!ok};
     int activate = menu(dl, items, M_COUNT, &L.menu_sel, y0, dim, size);
     switch (activate) {
@@ -673,7 +730,7 @@ void draw_main(ImDrawList *dl) {
         SDL_strlcpy(ctl, tr("Keyboard & mouse"), sizeof ctl);
     }
     SDL_free(pads);
-    const char *ver = "REBORN  " ARLE_BUILD;
+    const char *ver = ARLE_BUILD;
     float vw = text_size(L.f_body, fs, ver).x;
     dl->AddText(L.f_body, fs, ImVec2(L.S.x - mx - vw, fy), C_DIM, ver);
     float cw = text_size(L.f_body, fs, ctl).x;
@@ -810,7 +867,7 @@ void draw_pause(ImDrawList *dl) {
     float step = 34 * L.U * 1.38f;
     float y0 = L.S.y * 0.5f - step * P_COUNT * 0.5f + 30 * L.U;
     menu_panel(dl, y0 - 128 * L.U, y0 + step * P_COUNT + 14 * L.U, 560 * L.U);
-    header(dl, tr("REBORN  /  PAUSED"), L.S.x * 0.5f, y0 - 92 * L.U);
+    header(dl, tr("Pause"), L.S.x * 0.5f, y0 - 92 * L.U);
     int activate = menu(dl, names, P_COUNT, &L.menu_sel, y0, nullptr);
     if (nav_back()) activate = P_RESUME;
     switch (activate) {
@@ -829,7 +886,7 @@ void draw_pause(ImDrawList *dl) {
     float fs = 17 * L.U, fy = L.S.y - fs - 18 * L.U, mx = 28 * L.U;
     dl->AddText(L.f_body, fs, ImVec2(mx, fy), C_DIM,
                 tr("F2 or Select + Start on a controller: resume"));
-    const char *ver = "REBORN  " ARLE_BUILD;
+    const char *ver = ARLE_BUILD;
     float vw = text_size(L.f_body, fs, ver).x;
     dl->AddText(L.f_body, fs, ImVec2(L.S.x - mx - vw, fy), C_DIM, ver);
 }
@@ -1185,7 +1242,7 @@ void draw_calibration(ImDrawList *dl) {
 void draw_settings(ImDrawList *dl) {
     Settings *c = L.cfg;
     nav_begin();
-    ImRect cr = panel(dl, "ALIEN RESURRECTION: REBORN  /  SETTINGS");
+    ImRect cr = panel(dl, "SETTINGS");
     float desc_h = 76 * L.U;
     ImGui::SetCursorScreenPos(cr.Min);
     ImGui::BeginChild("rows", ImVec2(cr.GetWidth(), cr.GetHeight() - desc_h), ImGuiChildFlags_None,
@@ -1695,7 +1752,7 @@ bool bind_cell(const char *id, const char *text, int row, int col, float x, floa
 void draw_controls(ImDrawList *dl) {
     Settings *c = L.cfg;
     nav_begin();
-    ImRect cr = panel(dl, "ALIEN RESURRECTION: REBORN  /  CONTROLS");
+    ImRect cr = panel(dl, "CONTROLS");
     float desc_h = 76 * L.U;
     ImGui::SetCursorScreenPos(cr.Min);
     ImGui::BeginChild("rows", ImVec2(cr.GetWidth(), cr.GetHeight() - desc_h), ImGuiChildFlags_None,

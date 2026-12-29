@@ -1285,6 +1285,24 @@ static SDL_GPUTexture *load_premult_png_tex(SDL_GPUDevice *dev, const char *path
     return tex;
 }
 
+// Profiles, localization and game textures may live under different
+// roots after an in-place upgrade. Prefer the running build's artwork.
+static void load_title(SDL_GPUDevice *dev) {
+    const char *roots[] = { SDL_GetBasePath(), T.root_dir };
+    const char *files[] = { "textures/main_menu_logo.png", "assets/textures/main_menu_logo.png" };
+    for (unsigned i=0;i<2;i++) {
+        if (!roots[i] || !roots[i][0] || (i && roots[0] && !strcmp(roots[0],roots[i]))) continue;
+        for (unsigned j=0;j<2;j++) {
+            char path[640];
+            snprintf(path,sizeof path,"%s/%s",roots[i],files[j]);
+            if (!SDL_GetPathInfo(path,NULL)) continue;
+            T.logo_tex=load_premult_png_tex(dev,path,"HD Alien Resurrection logo",KEEP_COLOR);
+            if (T.logo_tex) return;
+        }
+    }
+    LOGW("hd_text","Loading title unavailable, using font fallback");
+}
+
 bool hd_text_needs_gpu(void) {
     return !T.dev && T.loc_ready && T.font_baked &&
            (g_hd_text_enabled || g_modern_controls || g_modern_hud);
@@ -1348,12 +1366,7 @@ bool hd_text_gpu_init(SDL_GPUDevice *dev, SDL_GPUTextureFormat off_fmt,
         T.tracker_tex = load_premult_png_tex(dev, path, "2K motion tracker bezel", CHROME_MASK);
     }
 
-    snprintf(path, sizeof path, "%s/textures/main_menu_logo.png", T.root_dir);
-    if (!file_exists(path))
-        snprintf(path, sizeof path, "%s/assets/textures/main_menu_logo.png", T.root_dir);
-    if (file_exists(path))
-        T.logo_tex = load_premult_png_tex(dev, path, "HD Alien Resurrection logo", KEEP_COLOR);
-
+    load_title(dev);
     return T.pipe_off && T.font_tex && T.vbuf && T.vtb;
 }
 
@@ -1559,6 +1572,8 @@ void hd_screen_update(const uint16_t *vram, int dx, int dy, int dw, int dh,
             return;
         }
         if (id != T.active_screen) {
+            if (!T.logo_tex && id >= HD_SCR_LOAD_GENERIC && id <= HD_SCR_LOAD_CHRISTIE)
+                load_title(T.dev);
             T.active_screen = id;
             T.load_bar_pct = 0.0f;
             T.screen_enter_tick = (uint32_t)SDL_GetTicks();
@@ -2800,6 +2815,20 @@ static void menu_footer(float cx, float y, float u, float room, bool adjust,
     }
 }
 
+// The 2000x500 title belongs to ELOAD screens only.
+static void loading_title(float cx, float y, float width, float u) {
+    if (!T.logo_tex) {
+        draw_ui_string_mid("A L I E N", 0, width*.13f, cx, y+width*.08f, 2, 209, 236, 221, 255);
+        draw_ui_string_mid("R E S U R R E C T I O N", 0, width*.048f, cx, y+width*.19f,
+                           2, 135, 220, 158, 255);
+        return;
+    }
+    float x = cx - width * 0.5f, h = width * 0.25f;
+    push_quad(HD_TEX_LOGO, x + 2*u, y + 4*u, x + width + 2*u, y + h + 4*u,
+              0, 0, 1, 1, 0, 0, 0, 215);
+    push_quad(HD_TEX_LOGO, x, y, x + width, y + h, 0, 0, 1, 1, 255, 255, 255, 255);
+}
+
 static void emit_2k_screen(float vp_w, float vp_h) {
     if (!hd_screen_is_active()) return;
     float u = vp_h / 720.0f;
@@ -2871,19 +2900,7 @@ static void emit_2k_screen(float vp_w, float vp_h) {
     draw_grad_rect_v(0.0f, vp_h * 0.52f, vp_w, vp_h * 0.74f, 3, 8, 6, 224, 3, 8, 6, 185);
     draw_grad_rect_v(0.0f, vp_h * 0.74f, vp_w, vp_h,         3, 8, 6, 185, 2, 6, 4, 232);
 
-    /* Center HD ALIEN RESURRECTION Logo with soft dark drop shadow for guaranteed contrast */
-    if (T.logo_tex) {
-        float lw = 620.0f * u, lh = 150.0f * u;
-        float lx0 = vp_w * 0.5f - lw * 0.5f, ly0 = vp_h * 0.285f;
-        push_quad(HD_TEX_LOGO, lx0 + 3.0f * u, ly0 + 5.0f * u,
-                  lx0 + lw + 3.0f * u, ly0 + lh + 5.0f * u,
-                  0.0f, 0.0f, 1.0f, 1.0f, 0, 0, 0, 215);
-        push_quad(HD_TEX_LOGO, lx0 - 1.5f * u, ly0 + 2.0f * u,
-                  lx0 + lw - 1.5f * u, ly0 + lh + 2.0f * u,
-                  0.0f, 0.0f, 1.0f, 1.0f, 0, 0, 0, 150);
-        push_quad(HD_TEX_LOGO, lx0, ly0, lx0 + lw, ly0 + lh,
-                  0.0f, 0.0f, 1.0f, 1.0f, 255, 255, 255, 255);
-    }
+    loading_title(vp_w * 0.5f, vp_h * 0.285f, fminf(620*u, vp_w*0.70f), u);
 
     /* High-contrast localized "UPLOADING DATA" / "ЗАГРУЗКА ДАННЫХ" */
     const char *up = T.loc ? loc_ui(T.loc, "hud_uploading_data") : "UPLOADING DATA";
@@ -3199,8 +3216,8 @@ void hd_text_prepare(SDL_GPUDevice *dev, SDL_GPUCommandBuffer *cmd,
     }
     if (is_pause_screen) {
         float u_p = vp_h / 720.0f;
-        bool is_ru_p = (strcmp(g_hd_text_lang, "ru") == 0);
-        const char *hint = is_ru_p ? "F2  —  НАСТРОЙКИ REBORN" : "F2  —  REBORN SETTINGS";
+        char hint[128];
+        snprintf(hint, sizeof hint, "F2  —  %s", menu_copy("SETTINGS", "Settings"));
         draw_ui_string_mid(hint, 1, 13.0f * u_p, vp_w - 36.0f * u_p, vp_h - 26.0f * u_p, 1,
                            136, 214, 162, 225);
     }
