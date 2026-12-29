@@ -59,7 +59,7 @@ void main(){
     float cosine=dot(-incident,u.lamp.forward.xyz);
     float cone=smoothstep(.79,.97,cosine)*(.31+.69*smoothstep(.94,.996,cosine));
     if(cone>0. && u.event.y>.001 && dot(n,incident)>0.){
-        float lit=base?1.:sample_flashlight_shadow(project(u.lamp,pos),n,ray,u.lamp.forward.xyz,blade);
+        float lit=base?1.:sample_flashlight_shadow(project(u.lamp,pos),n,ray,u.lamp.forward.xyz,0.022,blade);
         float flux=cone*lit*3.85*u.event.y/(1.+.071*dot(ray,ray));
         float spec=base?0.:eval_ggx_specular(N,V,incident,rough,.041);
         radiance+=vec3(1.,.91,.74)*flux*(pigment*max(dot(N,incident),0.)+spec);

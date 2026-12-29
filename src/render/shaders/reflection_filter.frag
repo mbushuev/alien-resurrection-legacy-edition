@@ -17,7 +17,8 @@ void main() {
     vec2 shift;
     vec3 n=receiver_tap(page,u.cam.zw,shift).xyz;
     if(dot(n,n)<0.0001) return;
-    float polish=smoothstep(0.36,0.86,length(n));
+    float finish=length(n);
+    float polish=smoothstep(0.36,0.86,finish);
     n=normalize(n);
     vec3 eye=vec3((page-u.cam.xy)/u.cam.zw,1);
     if(dot(n,eye)>0.0) n=-n;
@@ -29,7 +30,7 @@ void main() {
     // Keep detail which survived temporal integration. Glossy edges
     // require a narrow support, while diffuse fill remains broader.
     int radius=resolved ? 1 : 2;
-    float kernel=resolved ? mix(0.52,1.12,polish) : 0.41;
+    float kernel=resolved ? mix(0.46,1.36,polish) : mix(0.33,0.55,polish);
     for(int y=-radius;y<=radius;y++) for(int x=-radius;x<=radius;x++) {
         int d2=x*x+y*y;
         if(d2==0) continue;
@@ -39,7 +40,12 @@ void main() {
         float w=exp2(-kernel*float(d2));
         if(d2<=2) {
             vec3 face=receiver_tap(page+d*px*u.rect.zw,u.cam.zw,shift).xyz;
-            float similarity=abs(dot(n,face))*inversesqrt(max(dot(face,face),0.0001));
+            // Coplanar metal and paint can have identical depth and normal.
+            // Preserve large finish changes without amplifying fine albedo noise.
+            float magnitude=max(dot(face,face),0.0001);
+            float inv=inversesqrt(magnitude);
+            float similarity=abs(dot(n,face))*inv;
+            w*=1.0-smoothstep(0.13,0.46,abs(magnitude*inv-finish));
             w*=smoothstep(0.78,0.97,similarity)*(1.0-smoothstep(0.003,0.017,error));
         } else {
             w*=1.0-smoothstep(0.0015,0.005,error);

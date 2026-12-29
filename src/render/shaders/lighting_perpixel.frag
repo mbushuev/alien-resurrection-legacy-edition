@@ -441,7 +441,8 @@ void main() {
         }
         vec3 metric = vec3(1.0, max(0.5,u.metric_y), 1.0);
         vec3 eye_delta = (vec3(0,0,u.eye_z)-pos)*metric;
-        vec3 eye_dir = eye_delta / max(length(eye_delta),1e-5);
+        float eye_range = max(length(eye_delta),1e-5);
+        vec3 eye_dir = eye_delta / eye_range;
         vec3 surface_n = Ng/metric;
         surface_n /= max(length(surface_n),1e-6);
         vec3 material_n = N/metric;
@@ -488,7 +489,9 @@ void main() {
         if (traced) {
             soft=traced_soft(screen,pos,Ng,dz,rejectMask);
             // A modest contact lift in occlusion, with no global exposure change.
-            lit_diff*=soft.y*mix(0.81,1.0,soft.y);
+            // Traced visibility measures the open hemisphere. Keep emission
+            // and the subsequent direct lights separate from this term.
+            lit_diff*=soft.y*mix(0.72,1.0,soft.y);
         }
         VisibilityGroup group;
         uint group_index=3u;

@@ -17,6 +17,7 @@ if /i "%mode%"=="blast" set "zone=--auriga-incident"
 if /i "%mode%"=="ambush" set "zone=--auriga-ambush"
 if /i "%mode%"=="dive" set "zone=--auriga-dive"
 if /i "%mode%"=="hall" set "zone=--auriga-hall"
+if /i "%mode%"=="displays" set "zone=--auriga-displays"
 if /i "%mode%"=="fixed" set "variant=--auriga-hold"
 if /i "%mode%"=="sweep" set "variant=--auriga-sweep"
 if /i "%mode%"=="software" set "variant=--rt-backend software"
@@ -42,7 +43,7 @@ echo Results in "%CD%\%run%"
 if "%~1"=="" pause
 exit /b 0
 :play
-set "action=--auriga-benchmark"
+set "action=--fullscreen --auriga-benchmark"
 if defined capture set "action=--headless --auriga-capture"
 if /i "%mode%"=="comparison" if "%1"=="2" set "variant=--auriga-reference"
 set "profile=%CD%\AurigaProfile"

@@ -25,7 +25,7 @@ float beam_tap(vec2 st, vec2 off, float z, vec2 slope) {
     return filtered_visibility(blockers(d, st, off, z, slope), st + off);
 }
 
-float sample_flashlight_shadow(vec4 sc, vec3 Ng, vec3 ray, vec3 axis, bool trim) {
+float sample_flashlight_shadow(vec4 sc, vec3 Ng, vec3 ray, vec3 axis, float lensRadius, bool trim) {
     if (sc.w <= 0.001) return 1.0;
     vec3 proj = sc.xyz / sc.w;
     vec2 uv = vec2(proj.x * 0.5 + 0.5, 0.5 - proj.y * 0.5);
@@ -54,14 +54,22 @@ float sample_flashlight_shadow(vec4 sc, vec3 Ng, vec3 ray, vec3 axis, bool trim)
         // Estimate light size on BOTH sides of a silhouette. Bilinear
         // weighting keeps the radius continuous across shadow texels.
         float sum = 0.0;
+        float coverage = 0.0;
         for (int i=0; i<4; ++i) {
             vec2 off = vec2((i&1)!=0 ? 1.65 : -1.65, (i&2)!=0 ? 1.65 : -1.65);
             vec4 g = blockers(beam_depths(st+off),st,off,z,slope);
-            vec4 rel = clamp(g/q,vec4(0),vec4(0.42));
+            // Track coverage separately. A lit tap is not a blocker
+            // sitting at the receiver.
+            coverage += 1.0-filtered_visibility(g,st+off);
+            vec4 rel = clamp(g/q,vec4(0),vec4(2.0));
             vec2 f = fract(st+off);
             sum += mix(mix(rel.w,rel.z,f.x),mix(rel.x,rel.y,f.x),f.y);
         }
-        float width = smoothstep(0.004,0.225,0.25*sum);
+        // Lens and receiver depth must be expressed in the same units.
+        // Reverse-Z residual / q = (receiver - blocker) / blocker.
+        // Limit the sparse outer ring to a four-texel footprint.
+        float radius = (lensRadius / (du * sc.w)) * (sum / max(coverage,0.50));
+        float width = radius / (radius+3.65);
         // Fixed interleaved rings avoid frame noise and stay inside the
         // shadow map even at the edge of the light's usable projection.
         float r = 0.42 + 3.65 * width;

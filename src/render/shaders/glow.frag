@@ -69,14 +69,20 @@ void main() {
                 float energy = dot(c, vec3(0.32, 0.56, 0.12));
                 float neutral = 1.0 - smoothstep(0.055, 0.19, max(c.r, c.g) - c.b);
                 float core = smoothstep(0.765, 0.945, energy) * smoothstep(0.82, 0.96, peak) * neutral * prelit * (1.0 - covered);
-                sum += vec4(c * smoothstep(0.20, 0.77, peak), core);
+                // A soft knee based on brightness instead of max-RGB alone.
+                // Keep saturated filaments, without a wide halo on midtone paint.
+                float key = mix(energy,peak,0.62);
+                float bright = smoothstep(0.27,0.79,key);
+                sum += vec4(c * bright, core);
             }
         sum /= 9.0;
     } else {
         for (int j = -1; j <= 1; ++j)
             for (int i = -1; i <= 1; ++i) {
-                vec2 p = v_uv + vec2(i,j) * 1.65 / size;
-                float w = (i == 0 ? 0.5 : 0.25) * (j == 0 ? 0.5 : 0.25);
+                vec2 p = v_uv + vec2(i,j) * (5.0/3.0) / size;
+                // At a 2:1 reduction these bilinear taps approximate the
+                // separable [1 5 10 10 5 1] / 32 kernel on the source.
+                float w = (i == 0 ? 0.625 : 0.1875) * (j == 0 ? 0.625 : 0.1875);
                 sum += texture(src, clamp(p, 0.5 / size, 1.0 - 0.5 / size)) * w;
             }
     }

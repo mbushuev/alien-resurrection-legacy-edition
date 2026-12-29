@@ -1,7 +1,7 @@
 #pragma once
 #include <stdbool.h>
 
-extern bool auriga_study, auriga_stress;
+extern bool auriga_study, auriga_stress, auriga_stress_v1, auriga_displays;
 bool auriga_lamp_on(void);
 bool auriga_attached(void);
 extern bool auriga_show, auriga_shot;

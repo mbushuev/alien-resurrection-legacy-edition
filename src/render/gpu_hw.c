@@ -968,6 +968,16 @@ static void track_panel(const HwVertex *v, const PanelSeed *seed, int reverse) {
     // Derivatives of the world position with respect to the original
     // texel coordinates. The two axes remain attached to the fixture.
     PanelLight panel={0};
+    // Paletted displays pass a stricter spatial test, but their peak is
+    // lower even in a powered state. Still honour baked vertex dimming.
+    // Thin white strips are sometimes coloured entirely by the baked
+    // vertex light. A strong tint lowers the peak just like a dim CRT
+    // palette. Do not infer an emitter from the tint alone.
+    float low=fminf(col[0],fminf(col[1],col[2]));
+    bool tinted=peak>0 && low<0.63f*peak;
+    float knee=(seed->accent || tinted) ? 0.39f : 0.62f;
+    bool lit=peak>=knee+0.07f;
+    float emission=fminf(1, fmaxf(0,(peak-knee)*((seed->accent || tinted) ? 4.25f : 2.65f)));
     for (int j=0; j<3; ++j) {
         const float *row=s->view_to_world[j];
         panel.center[j]=reverse<0 ? row[3]+panel_dot(row,pos) : pos[j];
@@ -975,18 +985,28 @@ static void track_panel(const HwVertex *v, const PanelSeed *seed, int reverse) {
         float db=reverse<0 ? panel_dot(row,e2) : e2[j];
         panel.tangent[j]=(da*by-db*ay)/det;
         panel.bitangent[j]=(db*ax-da*bx)/det;
-        panel.rgb[j]=col[j]*fminf(1, fmaxf(0,(peak-0.62f)*2.65f));
+        panel.rgb[j]=col[j]*emission;
     }
     float wu=panel_unit(panel.tangent);
     float skew=panel_dot(panel.tangent,panel.bitangent);
     for (int j=0; j<3; ++j) panel.bitangent[j]-=panel.tangent[j]*skew;
     float wv=panel_unit(panel.bitangent);
-    panel.size=sqrtf(seed->texels*wu*wv);
+    float area=seed->texels;
+    // Scan lines and text have gaps inside one luminous face. Fit the
+    // footprint rather than projecting just the lit pixels as a dot.
+    // Limit expansion for split displays or separated indicator lights.
+    if (seed->accent || tinted) {
+        float rectangle=12*sqrtf(fmaxf(0,seed->variance_u*seed->variance_v));
+        area=fmaxf(area,fminf(2.8f*area,0.78f*rectangle));
+    }
+    panel.size=sqrtf(area*wu*wv);
     if (panel.size<7 || panel.size>380) return;
     float floor_var=reverse<0 ? 0.08f : 1e-6f;
     float aspect=wu*sqrtf(fmaxf(floor_var,seed->variance_u)) /
                  (wv*sqrtf(fmaxf(floor_var,seed->variance_v)));
-    float stretch=sqrtf(fminf(5,fmaxf(0.2f,aspect)));
+    // A single row of bright texels can occupy the full length of
+    // a housing. Keep its actual aspect in the rectangle projection.
+    float stretch=sqrtf(fminf(28,fmaxf(1.0f/28,aspect)));
     panel.half_width=panel.size*0.5f*stretch;
     panel.half_height=panel.size*0.5f/stretch;
     float dir[3], from_eye[3];
@@ -996,8 +1016,8 @@ static void track_panel(const HwVertex *v, const PanelSeed *seed, int reverse) {
     if (reverse<0 ? panel_dot(dir,from_eye)>0 : ((det<0)!=reverse))
         for (int j=0; j<3; ++j) panel.bitangent[j]=-panel.bitangent[j];
     panel.weight=1;
-    if (reverse<0) remember_panel(&panel,peak>=0.69f);
-    else if (peak>=0.69f && H.static_count<SDL_arraysize(H.static_lamps))
+    if (reverse<0) remember_panel(&panel,lit);
+    else if (lit && H.static_count<SDL_arraysize(H.static_lamps))
         H.static_lamps[H.static_count++]=panel;
 }
 
@@ -1446,6 +1466,14 @@ static void prepare_section(const Stage6FrameState *s) {
             SDL_UploadToGPUBuffer(cp,&src,&dst,false);
             SDL_EndGPUCopyPass(cp);
             memset(H.panels,0,sizeof H.panels);
+            // One inventory per MAP, before per-view light selection. The
+            // existing panel trace reports just the active tiles in view space.
+            if (g_trace_lighting) for (unsigned i=0;i<H.static_count;i++) {
+                const PanelLight *l=&H.static_lamps[i];
+                LOGI("fixture","%04x %u %.1f %.1f %.1f %.1f %.1f %.3f %.3f %.3f",
+                     id,i,l->center[0],l->center[1],l->center[2],l->half_width,
+                     l->half_height,l->rgb[0],l->rgb[1],l->rgb[2]);
+            }
             LOGI("path","section %04x rooms %u faces %u nodes %u materials %u lamps %u bytes %u setup %.2f ms",
                  id,st->rooms,st->faces,st->nodes,st->materials,H.static_count,info.size,
                  (SDL_GetTicksNS()-start)/1e6);
@@ -1519,7 +1547,18 @@ static void collect_panels(int page) {
         float age=fminf(1, (float)(g_gpu_flip_counter-r->first_seen+1)/9);
         p->weight=fade*fade*(3-2*fade)*age*age*(3-2*age);
         float power=fmaxf(p->rgb[0],fmaxf(p->rgb[1],p->rgb[2]));
-        r->score=p->weight*power*p->size*p->size/(dist2+128*128);
+        // A small coloured reflection against white overhead strips has
+        // high contrast even when it contributes little diffuse energy.
+        // Use a linear size term for the highlight and area for the fill.
+        float contrast=power-fminf(p->rgb[0],fminf(p->rgb[1],p->rgb[2]));
+        // Give small, distinctly coloured emitters a chance against
+        // repeated ceiling panels. Never depend on projected screen area.
+        float chroma=contrast/fmaxf(0.001f,power);
+        float highlight=power*0.25f+contrast*(1.5f+5.5f*fmaxf(0,2*chroma-0.45f));
+        // A long luminous slit can span many pixels while covering
+        // very little area. Rank that image by its longest dimension.
+        float span=2*fmaxf(p->half_width,p->half_height);
+        r->score=p->weight*(power*p->size*p->size+80*span*highlight)/(dist2+128*128);
         if (r->score<0.00001f || !stage6_light_reachable(p->center)) {
             r->level=0;
             r->resident=false;

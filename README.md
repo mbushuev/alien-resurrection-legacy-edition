@@ -10,9 +10,11 @@ Choose **Reborn** for widescreen, modern controls, dynamic lighting, Path Tracin
 
 ## In-game lighting showcase
 
-Choose **Live Scene / AURIGA** in the launcher, or run `AlienResurrectionReborn --auriga --disc PATH --save-dir PROFILE` with a US disc image. [AURIGA](docs/AURIGA.md) uses four live campaign sections for directed camera shots, repeatable performance measurements and matching visual checkpoints. Try `--auriga-ambush` for the feeding room or `--auriga-dive` for the flooded bay and facehugger attack. Run `--auriga-study` for the separate mist and orbiting light experiment or `--auriga-stress` for a 28 second hall test.
+Choose **Live Scene / AURIGA** in the launcher, or run `AlienResurrectionReborn --auriga --disc PATH --save-dir PROFILE` with a US disc image. [AURIGA](docs/AURIGA.md) uses four live campaign sections for directed camera shots, repeatable performance measurements and matching visual checkpoints. Try `--auriga-displays` for the pursuit and both walls of the hall, `--auriga-ambush` for the feeding room or `--auriga-dive` for the flooded bay and facehugger attack. Run `--auriga-study` for the separate mist and orbiting light experiment or `--auriga-stress` for a 21 second test with a pursuit and an explosion.
 
 ## Standalone technology demonstration
+
+Follow the [Reborn Engine roadmap](docs/reborn-engine/ROADMAP.md) and [measured progress](docs/reborn-engine/PROGRESS.md) for the lighting, atmosphere and performance work.
 
 [MERIDIAN](showcase/README.md) is an original two-minute Reborn Engine showcase with a free camera, synchronized comparison and full-resolution capture. It builds independently and runs without a game disc. A separate benchmark uses a fixed route.
 

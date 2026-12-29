@@ -36,7 +36,7 @@ vec2 tile_origin(int id) {
 // Inverse depth is affine across a planar receiver. Compare four
 // neighbours against that plane to avoid floating and stair-stepped
 // shadows on the deck. Never gather across a tile boundary.
-float footprint(vec2 origin, vec2 st, vec2 tap, float depth, vec2 slope, vec2 atlas) {
+float footprint(vec2 origin, vec2 st, vec2 tap, float depth, vec2 slope, vec2 atlas, out float separation) {
     vec2 p = clamp(st + tap, vec2(0), vec2(u.tile_size - 1.001));
     vec2 base = floor(p);
     vec4 z = textureGather(panel_depth, (origin + base + 1.0) / atlas);
@@ -47,10 +47,16 @@ float footprint(vec2 origin, vec2 st, vec2 tap, float depth, vec2 slope, vec2 at
     float eps = depth*(0.0025 + min(0.018,0.16*depth)) + 0.16*length(slope);
     vec4 test = smoothstep(vec4(-eps),vec4(eps),plane + eps - z);
     vec2 f = fract(p);
-    return mix(mix(test.w,test.z,f.x),mix(test.x,test.y,f.x),f.y);
+    vec4 w=vec4((1.0-f.x)*f.y,f.x*f.y,f.x*(1.0-f.y),(1.0-f.x)*(1.0-f.y));
+    // Estimate the blocker distance from the same gather used for PCF.
+    // The return value and the radius share slope bias and tap weights.
+    vec4 blocked=w*(1.0-test);
+    float coverage=dot(blocked,vec4(1.0));
+    separation=dot(blocked,max(z-plane-eps,vec4(0)))/max(coverage,0.35);
+    return 1.0-coverage;
 }
 
-float visibility(int id, vec3 xyz, vec3 N, float size) {
+float visibility(int id, vec3 xyz, vec3 N, vec2 diameter) {
     if (u.shadow_near <= 0.0 || xyz.z <= u.shadow_near) return 1.0;
     vec2 proj = xyz.xy / (xyz.z*u.tan_half);
     vec2 atlas = vec2(textureSize(panel_depth,0));
@@ -59,29 +65,45 @@ float visibility(int id, vec3 xyz, vec3 N, float size) {
     float q = u.shadow_near / xyz.z;
     vec2 slope = N.xy * (2.0*u.tan_half*u.shadow_near /
                            (u.tile_size*min(dot(N,xyz),-0.015*xyz.z)));
-    float vis = footprint(origin,st,vec2(0),q,slope,atlas);
-    // Penumbra grows with blocker separation, capped in atlas texels.
-    vec2 tc = clamp(st,vec2(0),vec2(u.tile_size-1.001));
-    vec4 depth = textureGather(panel_depth,(origin+floor(tc)+1.0)/atlas);
-    vec2 f = fract(tc);
-    // Measure separation from this receiver plane before averaging.
-    // A tilted face in the same footprint must not become a blocker.
-    vec4 plane = q + dot(slope,floor(tc)-st) + vec4(slope.y,slope.x+slope.y,slope.x,0);
-    vec4 gap = max(depth-plane,vec4(0));
-    float separation = mix(mix(gap.w,gap.z,f.x),mix(gap.x,gap.y,f.x),f.y);
-    float radius = 0.76 + clamp(separation*size*u.tile_size/(u.shadow_near*12.0*u.tan_half),0.0,2.4);
+    float gap, unused;
+    float vis = footprint(origin,st,vec2(0),q,slope,atlas,gap);
+    // Tile axes follow the fixture. Each side projects its own width
+    // onto the receiving plane. A strip cannot blur across its short
+    // axis as much as a square panel of the same area.
+    vec2 radius = 0.58 + min(vec2(2.65),diameter*(gap*u.tile_size/(u.shadow_near*12.0*u.tan_half)));
     vec2 step0 = vec2(0.91,0.41)*radius;
-    vec2 step1 = vec2(-step0.y, step0.x);
-    vis += footprint(origin,st, step0,q,slope,atlas);
-    vis += footprint(origin,st,-step0,q,slope,atlas);
-    vis += footprint(origin,st, step1,q,slope,atlas);
-    vis += footprint(origin,st,-step1,q,slope,atlas);
-    return 0.2*vis;
+    vec2 step1 = vec2(-0.41,0.91)*radius;
+    float ring = footprint(origin,st, step0,q,slope,atlas,unused)
+               + footprint(origin,st,-step0,q,slope,atlas,unused)
+               + footprint(origin,st, step1,q,slope,atlas,unused)
+               + footprint(origin,st,-step1,q,slope,atlas,unused);
+    return 0.28*vis + 0.18*ring;
 }
 
-// Approximate the path integral of a finite emitter's falloff along
-// the visible camera segment. Test the closest part of that segment
-// against the same shadow tile as the solid surface. No temporal jitter.
+// Two equal-energy intervals, each with its own angle, extinction
+// and shadow. A single median visibility made an entire beam pop as
+// a pipe crossed the ray. No frame-dependent jitter or history here.
+float air_tap(int id, vec3 delta, vec3 T, vec3 B, vec3 D, float width, float travel, float along) {
+    float h = dot(delta,D);
+    float front = smoothstep(0.0,0.42,h/width);
+    if (front < 0.001) return 0.0;
+    float visible = 1.0;
+    if (u.shadow_near>0 && h>u.shadow_near) {
+        vec2 p = vec2(dot(delta,T),dot(delta,B))/(u.tan_half*h);
+        float rim = max(abs(p.x),abs(p.y));
+        if (rim>=1.0) return 0.0;
+        vec2 st = (p*0.5+0.5)*u.tile_size-0.5;
+        float ignored;
+        float lit = footprint(tile_origin(id),st,vec2(0),u.shadow_near/h,vec2(0),
+                              vec2(textureSize(panel_depth,0)),ignored);
+        visible = lit*(1.0-smoothstep(0.80,1.0,rim));
+    }
+    float mu = along * inversesqrt(max(1e-6,dot(delta,delta)));
+    float phase = 0.96/(1.0-0.28*clamp(mu,-1.0,1.0));
+    return front*visible*phase*exp2(-0.105*travel*u.inv_fade);
+}
+
+// Clip to the visible portion of the finite haze volume.
 float scattering(Panel light, int id, vec3 view, float path, vec3 eye) {
     vec3 to_light = (light.center_size.xyz-eye)*vec3(1.0,u.metric_y,1.0);
     float t = dot(to_light,view);
@@ -107,28 +129,17 @@ float scattering(Panel light, int id, vec3 view, float path, vec3 eye) {
     float low = atan((lo-t)/width);
     float high = atan((hi-t)/width);
     float integral = (high-low) * extent/width;
-    // Median of 1/(width^2 + (s-t)^2) avoids placing the shadow tap
-    // inside the light itself when looking straight into a fixture.
-    float sample_t = clamp(t+width*tan(0.5*(low+high)),lo,hi);
-    vec3 delta = view*sample_t-to_light;
-    float h = dot(delta,D);
-    float front = smoothstep(0.0,0.42,h/width);
-    if (front < 0.001) return 0.0;
-    float visible = 1.0;
-    if (u.shadow_near>0 && h>u.shadow_near) {
-        // Outside a shadow tile visibility is unknown. Fade the shaft
-        // out instead of restoring full intensity through the wall.
-        vec2 p = vec2(dot(delta,T),dot(delta,B))/(u.tan_half*h);
-        float rim = max(abs(p.x),abs(p.y));
-        if (rim>=1.0) return 0.0;
-        vec2 origin = tile_origin(id);
-        vec2 st = (p*0.5+0.5)*u.tile_size-0.5;
-        float lit = footprint(origin,st,vec2(0),u.shadow_near/h,vec2(0),vec2(textureSize(panel_depth,0)));
-        visible = lit*(1.0-smoothstep(0.80,1.0,rim));
-    }
-    return front*visible*integral*(1.0-smoothstep(4.0,36.0,d2/a));
+    // In angle space the inverse-square integral is uniform.
+    // Bisect normalised endpoint vectors to get the quarter angles
+    // without evaluating two additional tangent functions.
+    vec2 a0=normalize(vec2(width,lo-t)), a1=normalize(vec2(width,hi-t));
+    vec2 mid=normalize(a0+a1);
+    vec2 sample_t=t+width*(vec2(a0.y,a1.y)+mid.y)/(vec2(a0.x,a1.x)+mid.x);
+    sample_t=clamp(sample_t,lo,hi);
+    float first=air_tap(id,view*sample_t.x-to_light,T,B,D,width,sample_t.x,t-sample_t.x);
+    float second=air_tap(id,view*sample_t.y-to_light,T,B,D,width,sample_t.y,t-sample_t.y);
+    return 0.5*(first+second)*integral*(1.0-smoothstep(4.0,36.0,d2/a));
 }
-
 
 // Resolve the lower-resolution radiance with depth-aware weights.
 // Avoid bleeding background radiance onto a foreground object.
@@ -277,7 +288,11 @@ void main() {
                 }
                 vec3 to_patch = delta + offset.x*T + offset.y*B;
                 vec3 miss = to_patch - ray*max(0.0,dot(to_patch,ray));
-                float width = extent*0.24 + dist*(mix(0.078,0.034,coat)+0.040*strip);
+                // The rectangle already represents source length. Do not
+                // broaden a narrow strip across its short axis as well.
+                float linear = smoothstep(0.76,0.95,strip);
+                float width = extent*0.24 + dist*mix(mix(0.078,0.034,coat)+0.040*strip,
+                                                       mix(0.025,0.015,coat),linear);
                 width *= 1.0-0.39*focus;
                 float q = dot(miss,miss)/(width*width);
                 spec = smoothstep(0.0,extent*0.5,projected)/((1.0+q)*(1.0+q));
@@ -287,12 +302,21 @@ void main() {
             // On end-on views their narrow image alone loses most of the
             // energy to the housing. Keep the skirt local to the footprint.
             float footprint_lobe = (0.36 + (0.42 + 0.15*aligned)*strip*strip)*pool;
-            spec *= 1.0+0.52*focus;
+            spec *= (1.0+0.52*focus)*(1.0+1.25*smoothstep(0.76,0.95,strip));
             float lobe = footprint_lobe + 0.88*spec;
             float falloff = 1.0-mix(nv,clamp(abs(dot(incoming,D)),0.0,1.0),aligned);
             float energy = footprint_lobe * (0.16 + 0.84*falloff*falloff) + 0.88*spec*fresnel;
             // Suppress long low-intensity tails on rough panels.
-            float glossy = u.specular * energy * smoothstep(0.0,0.075,lobe) * coat *
+            // The broad pool follows the finish. Preserve the narrow
+            // Fresnel image of a saturated source on low-albedo metals:
+            // treating dark pigment as zero specular erases CRTs on grates.
+            vec3 rgb=light.color_age.rgb;
+            float hi=max(rgb.r,max(rgb.g,rgb.b));
+            float chroma=hi-min(rgb.r,min(rgb.g,rgb.b));
+            float signal=smoothstep(0.27*hi,0.51*hi+0.001,chroma);
+            float glaze=smoothstep(0.255,0.335,finish)*(1.0-coat);
+            float core=0.88*spec*fresnel*glaze*signal;
+            float glossy = u.specular * (energy*coat+0.46*core) * smoothstep(0.0,0.075,lobe) *
                            (extent/(extent+0.055*dist)) * smoothstep(0.0,extent*0.65,facing) * sqrt(emit);
             // Concentrate the extra energy at the image of the lamp.
             // Leave the rough, weak skirt alone to keep unlit decking matte.
@@ -303,7 +327,7 @@ void main() {
         }
         if (weight*max(response,irradiance) < 0.00015) continue;
         vec3 local_n = vec3(dot(T,n),dot(B,n),dot(D,n));
-        float vis = visibility(i,local,local_n,extent);
+        float vis = visibility(i,local,local_n,2.0*vec2(light.axis_u.w,light.axis_v.w));
         vec3 lamp = light.color_age.rgb * (weight*vis);
         sum += lamp * response;
         direct += lamp * irradiance;

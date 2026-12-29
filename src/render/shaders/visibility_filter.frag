@@ -59,6 +59,7 @@ void main() {
     // any depth precision or using an additional render target.
     bool closeBlocker=raw.w<0.0;
     float nearWeight=closeBlocker ? 1.0 : 0.0;
+    float nearCore=nearWeight;
     float contact=smoothstep(3.0,8.0,c.z)*abs(2.0*c.x-1.0);
     FILTER_LOOP for(int y=-3;y<=3;y++) FILTER_LOOP for(int x=-3;x<=3;x++) {
         int d=x*x+y*y;
@@ -76,7 +77,10 @@ void main() {
         // An isolated binary sample does not establish a contact edge.
         // Count agreement on this plane before trusting a hard centre.
         disk+=vec2(tap.x,1.0)*w.y;
-        if(v.w<0.0) nearWeight+=w.y;
+        if(v.w<0.0) {
+            nearWeight+=w.y;
+            if(d<=2) nearCore+=w.x;
+        }
         agreement+=w.x*(1.0-smoothstep(0.06,0.36,abs(c.x-tap.x)));
         w.x*=1.0-0.85*smoothstep(0.48,0.94,abs(c.x-tap.x))*smoothstep(1.0,8.0,c.z);
         w.x*=1.0-0.74*contact*smoothstep(0.06,0.46,abs(c.x-tap.x));
@@ -101,7 +105,11 @@ void main() {
         // neighbours still see the blocker. This avoids jumping straight
         // to the wide disk when the last ray clears a rung.
         float nearSupport=smoothstep(0.025,0.26,nearWeight/disk.y);
-        float contactWeight=closeBlocker ? mix(0.75,1.0,nearSupport) : 0.86*nearSupport;
+        // One changing ray used to flip the support of the whole
+        // kernel. Require agreement on the receiver's plane. Keep
+        // the narrow filter across both sides of a stable contact.
+        float core=smoothstep(0.0,1.42,nearCore);
+        float contactWeight=mix(0.74*nearSupport,1.0,core);
         result.x=mix(disk.x/disk.y,result.x,max(contactWeight,hard));
         vec4 v=vec4(eye*c.w,1);
         vec4 world=vec4(dot(u.world[0],v),dot(u.world[1],v),dot(u.world[2],v),1);

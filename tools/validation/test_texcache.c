@@ -72,7 +72,46 @@ static void test_prefetch(void) {
     assert(uploaded==released);
 }
 
+static void test_panel_seeds(void) {
+    uint16_t surface[64*64] = {0};
+    for (int y=14; y<22; y++) for (int x=24; x<32; x++)
+        surface[64*y+x]=4 | (26<<5) | (5<<10);
+    PanelSeed lamp=texcache_proxy(surface,64,64,10,20);
+    assert(lamp.accent && lamp.texels==64 && lamp.u==38 && lamp.v==38);
+    assert(lamp.rgb[1]>0.8f && lamp.rgb[2]<0.2f);
+    for (int y=14; y<22; y++) for (int x=24; x<32; x++)
+        surface[64*y+x]=5 | (25<<5) | (24<<10);
+    lamp=texcache_proxy(surface,64,64,0,0);
+    assert(lamp.accent && lamp.rgb[2]>0.7f);
+    for (int y=14; y<22; y++) for (int x=24; x<40; x++)
+        surface[64*y+x]=0x7fff;
+    lamp=texcache_proxy(surface,64,64,0,0);
+    assert(!lamp.accent && lamp.texels==128 && lamp.rgb[0]==1.f);
+    // The same narrow emitter in different RGB555 palettes must have
+    // the same anchor and footprint, regardless of the dominant channel.
+    const unsigned hues[][3]={{26,22,4},{4,7,26},{26,4,4},{4,26,4},{4,26,26}};
+    for (unsigned i=0; i<sizeof hues/sizeof *hues; i++) {
+        memset(surface,0,sizeof surface);
+        const unsigned *c=hues[i];
+        for (int x=4; x<60; x++)
+            surface[24*64+x]=(uint16_t)(c[0] | c[1]<<5 | c[2]<<10);
+        lamp=texcache_proxy(surface,64,64,0,0);
+        assert(lamp.accent && lamp.texels==56 && lamp.u==32 && lamp.v==24.5f);
+        assert(lamp.variance_u>250 && lamp.variance_v<0.09f);
+        for (int j=0; j<3; j++) assert(lamp.rgb[j]==c[j]/31.f);
+    }
+    for (int i=0; i<64*64; i++) surface[i]=26<<5;
+    assert(!texcache_proxy(surface,64,64,0,0).texels);
+    memset(surface,0,sizeof surface);
+    for (int i=0; i<64; i++) surface[64*i+(i*17)%64]=26<<5;
+    assert(!texcache_proxy(surface,64,64,0,0).texels);
+    memset(surface,0,sizeof surface);
+    surface[100]=0x7fff;
+    assert(!texcache_proxy(surface,64,64,0,0).texels);
+}
+
 int main(void) {
+    test_panel_seeds();
     test_passes();
     test_prefetch();
     texcache_init(1, upload, release);

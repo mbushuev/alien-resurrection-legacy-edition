@@ -150,7 +150,9 @@ void main() {
     if ((u.fx & 1u) != 0u) {
         vec3 original = o_col.rgb;
         vec4 lens = texture(optics, v_uv);
-        vec3 halo = 0.39 * texture(glow_near, v_uv).rgb + 0.81 * texture(glow_wide, v_uv).rgb;
+        // Redistribute the same energy towards the emitter. Keep the wide
+        // tail weak in shadows so a bright door preserves the dark corridor.
+        vec3 halo = 0.70 * texture(glow_near, v_uv).rgb + 0.50 * texture(glow_wide, v_uv).rgb;
         // Keep the original hue of high-chroma safety paint and beacons.
         vec3 c = o_col.rgb;
         float peak = max(c.r, max(c.g, c.b));

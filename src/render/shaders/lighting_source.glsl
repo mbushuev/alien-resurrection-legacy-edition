@@ -92,8 +92,11 @@ if (beam) {
     }
     tint *= mix(vec3(0.965, 0.985, 1.0), vec3(1.075, 1.015, 0.98), core);
     if (weapon) atten *= 0.26;
+    // Convert the 2.15 world-unit direct_rt lens to the current GTE
+    // scale using STAGE6_LAMP_RANGE. The camera scale can vary by room.
+    float lensRadius = L.radius * (2.15 / 3300.0);
     float visibility = traced ? soft.x : ((LIGHT_FLAGS & F_ENABLE_SHADOWS) != 0u)
-        ? sample_flashlight_shadow(v_shadow_coord, Ng, -to_light, L.dir, trim) : 1.0;
+        ? sample_flashlight_shadow(v_shadow_coord, Ng, -to_light, L.dir, lensRadius, trim) : 1.0;
 #ifndef TRACED_WORLD
     if (!marking && (LIGHT_FLAGS & F_ENABLE_BOUNCE) != 0u && atten > 0.005 && v_shadow_coord.w > 0.01) {
         vec3 indirect = local_bounce(v_shadow_coord, Ng, -to_light, L.dir);
@@ -138,7 +141,23 @@ if (beam) {
     }
     vec3 direct = tint * (L.intensity * atten);
     if (contrast && !weapon) {
-        air += direct * (0.18 * LAB_SHAFTS * min(1.0,cam_dist/L.radius));
+        // Integrate a quadratic density kernel along the visible segment
+        // from the surface to the eye, in units of the source radius.
+        // For rho(t) = h² - (t-a)², h is the half-chord. The midpoint
+        // form is exact even for a short, grazing segment. Bound the
+        // estimate by the native room support and the same shadow ray.
+        if (!semi && !marking && atten > 0.0) {
+            float a = dot(incident, eye_dir)/L.radius;
+            float h2 = max(0.0,1.0-r2+a*a);
+            float h = sqrt(h2);
+            float lo = max(0.0,a-h), hi = min(eye_range/L.radius,a+h);
+            float span = max(0.0,hi-lo);
+            float mid = 0.5*(hi+lo)-a;
+            float column = span * max(0.0,h2-mid*mid-span*span/12.0);
+            // Light in front of the eye scatters more towards the lens.
+            float phase = 1.0+0.36*max(0.0,a);
+            air += direct * (0.265 * LAB_SHAFTS * column * phase);
+        }
         lit_diff += min(direct * (1.17 * ndotl), baked * 1.90);
     } else {
         lit_diff += min(direct * (0.16 * ndotl), baked * 0.18);
@@ -173,18 +192,24 @@ if (area_light && visibility_room > 0.0) {
     }
     float forward = max(0.0, dot(ray, highlight));
     vec3 miss = highlight - ray * forward;
-    float width = L.radius * 0.205 + forward * 0.088;
+    // Finite source size gives a minimum width. A rough coat spreads
+    // the reflected cone further with distance, at lower peak energy.
+    float roughCoat = smoothstep(0.43,0.79,roughness);
+    float width = L.radius * 0.184 + forward * mix(0.053,0.164,roughCoat);
     float q = dot(miss, miss) / (width * width);
     float lobe = mix(1.0 / ((1.0+local)*(1.0+local)),
-                     1.0 / ((1.0+q)*(1.0+q)), 0.74);
-    float coat = mix(0.40, 1.0, finish) * (1.0 - 0.25 * edge);
+                     1.0 / ((1.0+q)*(1.0+q)), mix(0.84,0.54,roughCoat));
+    // A broad return samples more of the occluded hemisphere.
+    // Direct glossy paths already have their own visibility test.
+    float open = mix(1.0,soft.y,mix(0.18,0.80,roughCoat));
+    float coat = mix(0.34, 1.0, finish) * (1.0 - 0.25 * edge) * open;
     float reach = (1.0 - smoothstep(0.42, 4.0, r2)) * visibility_room;
     float core = smoothstep(0.04,0.38,lobe);
     float gain = LAB_REFLECTION * (1.58+0.53*core) * lobe * coat * horizon * L.intensity * reach;
     // Increase the image of the source itself. A more distant
     // glint should not raise the whole brushed-metal floor.
     float gleam = 1.0/(1.0+q);
-    float boost = ((L.flags & LIGHT_SEGMENT)!=0u ? 1.46 : 0.68);
+    float boost = ((L.flags & LIGHT_SEGMENT)!=0u ? 1.52 : 0.79) * (1.0-0.65*roughCoat);
     emitters += tint * (gain * (1.0 + boost * gleam));
 }
 if ((LIGHT_FLAGS & F_ENABLE_SPECULAR) != 0u && atten > 0.0) {

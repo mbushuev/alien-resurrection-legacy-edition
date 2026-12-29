@@ -151,7 +151,8 @@ static void json_string(FILE *out,const char *s) {
 void auriga_report_finish(SDL_Window *window,const Settings *s,double target,bool vsync,bool complete) {
     if (!auriga_report_dir) return;
     FILE *out=report_file("report.json");
-    const char *route=auriga_study?"auriga-study-v1":auriga_stress?"auriga-stress-v1":"auriga-v3";
+    const char *route=auriga_displays?"auriga-displays-v1":auriga_study?"auriga-study-v1":auriga_stress_v1?"auriga-stress-v1":
+                      auriga_stress?"auriga-stress-v3":"auriga-v5";
     fprintf(out,"{\n\"route\":\"%s\",\"build\":",route);
     json_string(out,ARLE_BUILD);
     fprintf(out,",\"platform\":"); json_string(out,SDL_GetPlatform());
@@ -165,6 +166,28 @@ void auriga_report_finish(SDL_Window *window,const Settings *s,double target,boo
     json_string(out,"unknown");
 #endif
     const SDL_DisplayMode *mode=window ? SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(window)) : NULL;
+    bool fullscreen=window && (SDL_GetWindowFlags(window)&SDL_WINDOW_FULLSCREEN);
+    fprintf(out,",\"fullscreen\":%s",fullscreen?"true":"false");
+    // Query after the measured loop. OS HDR, window-system support for
+    // an output encoding and the chosen swapchain are independent.
+    SDL_GPUTextureFormat format=render_window_format();
+    if (window && format!=SDL_GPU_TEXTUREFORMAT_INVALID) {
+        SDL_PropertiesID props=SDL_GetWindowProperties(window);
+        SDL_GPUDevice *dev=render_gpu_device();
+        bool linear=SDL_WindowSupportsGPUSwapchainComposition(dev,window,SDL_GPU_SWAPCHAINCOMPOSITION_HDR_EXTENDED_LINEAR);
+        bool pq=SDL_WindowSupportsGPUSwapchainComposition(dev,window,SDL_GPU_SWAPCHAINCOMPOSITION_HDR10_ST2084);
+        fprintf(out,",\"output\":{\"composition\":\"SDR\",\"sdl_format\":%u,"
+                    "\"supports_hdr_linear\":%s,\"supports_hdr10_pq\":%s,\"window_hdr\":",
+                (unsigned)format,linear?"true":"false",pq?"true":"false");
+        if (SDL_HasProperty(props,SDL_PROP_WINDOW_HDR_ENABLED_BOOLEAN))
+            fputs(SDL_GetBooleanProperty(props,SDL_PROP_WINDOW_HDR_ENABLED_BOOLEAN,false)?"true":"false",out);
+        else fputs("null",out);
+        float white=SDL_GetFloatProperty(props,SDL_PROP_WINDOW_SDR_WHITE_LEVEL_FLOAT,0);
+        float headroom=SDL_GetFloatProperty(props,SDL_PROP_WINDOW_HDR_HEADROOM_FLOAT,0);
+        if (isfinite(white) && white>0) fprintf(out,",\"sdr_white\":%.4f",white);
+        if (isfinite(headroom) && headroom>0) fprintf(out,",\"headroom\":%.4f",headroom);
+        fputc('}',out);
+    } else fputs(",\"output\":null",out);
     fprintf(out,",\"driver\":"); json_string(out,SDL_GetGPUDeviceDriver(render_gpu_device()));
     fprintf(out,",\"mode\":\"%s\",\"view\":\"%s\",\"complete\":%s,\"consistent_output\":%s,"
                 "\"target_hz\":%.6f,\"refresh_hz\":%.3f,\"vsync\":%d,\"scale\":%d,\"msaa\":%d,"
@@ -191,7 +214,8 @@ void auriga_report_finish(SDL_Window *window,const Settings *s,double target,boo
                     p->draws,p->passes,p->uploads,p->evictions,p->deferred,p->cache_kb,f->lights,p->width,p->height);
         }
         close_report(csv);
-        fprintf(text,"%s   %s   %s   %ux%u   %s\n%s\n\n",route,ARLE_BUILD,auriga_view_name(),
+        fprintf(text,"%s   %s   %s   %s %ux%u   %s\n%s\n\n",route,ARLE_BUILD,auriga_view_name(),
+                fullscreen?"fullscreen":"window",
                 frames[0].perf.width,frames[0].perf.height,g_rt_hardware?"Vulkan Ray Query":"software",
                 complete && !missing ? "Complete" : "INCOMPLETE OR RESIZED - do not compare");
         fprintf(text,"Paced frame intervals in ms. Late = period + 1 ms. Load gaps excluded.\n"

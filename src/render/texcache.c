@@ -258,22 +258,55 @@ static PanelSeed panel_seed(const uint16_t *src, int w, int h, int u, int v) {
     if (w < 8 || h < 8) return s;
     unsigned count = 0, rgb[3] = {0}, x = 0, y = 0;
     uint64_t xx = 0, yy = 0;
+    unsigned high = 0, area = (unsigned)(w*h), core = 0;
     for (int j = 0; j < h; ++j) for (int i = 0; i < w; ++i) {
         uint16_t p = src[j*w+i];
         unsigned r = p & 31, g = (p >> 5) & 31, b = (p >> 10) & 31;
+        if (r >= 24 || g >= 24 || b >= 24) ++high;
         if (r < 27 && g < 27 && b < 27) continue;
         rgb[0] += r; rgb[1] += g; rgb[2] += b;
         x += i; y += j; xx += i*i; yy += j*j; ++count;
     }
-    if (count < 8 || count*40 < (unsigned)(w*h) || count*2 > (unsigned)(w*h)) return s;
+    if (count*2 > area) return s;
+    if (count < 8 || count*40 < area) {
+        // Some RGB555 palettes never reach 27, even on a lit CRT.
+        // Require real highlights and dark surroundings. Include the
+        // coloured shoulder of the peak, but be stricter for grey metal.
+        if (high < 4 || high*2 > area) return s;
+        count = x = y = 0;
+        xx = yy = 0;
+        memset(rgb, 0, sizeof rgb);
+        unsigned dark = 0;
+        for (int j = 0; j < h; ++j) for (int i = 0; i < w; ++i) {
+            uint16_t p = src[j*w+i];
+            unsigned r = p & 31, g = (p >> 5) & 31, b = (p >> 10) & 31;
+            unsigned hi = r > g ? r : g, lo = r < g ? r : g;
+            if (b > hi) hi = b;
+            if (b < lo) lo = b;
+            dark += hi <= 14;
+            // Keep the colour of the highlights. Use the less variable
+            // phosphor around them to size and anchor animated displays.
+            if (hi >= 23 || (hi >= 19 && hi-lo >= 7)) {
+                rgb[0] += r; rgb[1] += g; rgb[2] += b;
+                ++core;
+            } else if (hi < 15 || hi-lo < 5) continue;
+            x += i; y += j; xx += i*i; yy += j*j; ++count;
+        }
+        if (core < 8 || core*100 < area || count*3 > area || dark*2 < area) return s;
+        s.accent = true;
+    }
     s.u = u + 0.5f + (float)x / count;
     s.v = v + 0.5f + (float)y / count;
-    for (int i = 0; i < 3; ++i) s.rgb[i] = rgb[i] / (31.0f * count);
+    for (int i = 0; i < 3; ++i) s.rgb[i] = rgb[i] / (31.0f * (s.accent ? core : count));
     // Equivalent rectangular footprint of the bright texels only.
     // Include the second moment within a single texel.
     float cx = (float)x / count, cy = (float)y / count;
     s.variance_u = (float)xx/count - cx*cx + 1.0f/12;
     s.variance_v = (float)yy/count - cy*cy + 1.0f/12;
+    // Reject sparse highlights scattered over a large surface. The
+    // equivalent rectangle has area 12*sqrt(variance_u*variance_v).
+    if (s.accent && (float)count*count < 1.44f*s.variance_u*s.variance_v)
+        return (PanelSeed){0};
     s.texels = (float)count;
     return s;
 }

@@ -14,6 +14,7 @@ parser.add_argument("run", type=Path)
 parser.add_argument("--compare", type=Path)
 parser.add_argument("--html", type=Path)
 parser.add_argument("--identical", action="store_true")
+parser.add_argument("--require-fullscreen", action="store_true", help="Reject windowed or legacy timing reports")
 args = parser.parse_args()
 
 
@@ -25,6 +26,10 @@ def require(ok, error):
 def verify(folder):
     report = json.loads((folder / "report.json").read_text(encoding="utf-8"))
     require(report["complete"] and report["consistent_output"], "Incomplete or resized pass")
+    if report.get("output"):
+        print("Display at finish", report["output"])
+    if args.require_fullscreen:
+        require(report["mode"] == "paced" and report.get("fullscreen"), "Expected fullscreen benchmark")
     if report["mode"] == "capture":
         names = sorted(p.name for p in folder.glob("*.png"))
         require(names and len(names) == report["captures"], "Missing captures")
@@ -39,6 +44,14 @@ def verify(folder):
     with (folder / "frames.csv").open(encoding="utf-8", newline="") as f:
         frames = list(csv.DictReader(f))
     require(frames and not report["captures"], "Empty or mixed benchmark")
+    require(all((int(f["width"]), int(f["height"])) == (report["width"], report["height"])
+                for f in frames), "Output size changed")
+    if report["route"] in ("auriga-stress-v2", "auriga-stress-v3"):
+        expected = [("0101", "arrival", 239), ("0101", "leap", 60), ("0101", "ceiling", 180),
+                    ("0101", "pursuit", 120), ("0201", "gantry", 419), ("0201", "blast", 240)]
+        require([(section, name, len(list(group))) for (section, name), group in
+                 groupby(frames, lambda f: (f["section"], f["scene"]))] == expected,
+                "Unexpected stress sections or scene lengths")
     for a, b in zip(frames, frames[1:]):
         require(int(a["end_us"]) < int(b["end_us"]), "Timer did not increase")
         if a["section"] == b["section"]:
@@ -64,7 +77,9 @@ if args.compare:
     require(keys == other and all(first[k] == second[k] for k in ("view", "route", "mode")),
             "Mismatched routes")
     if first["mode"] == "paced":
-        for setting in ("device", "driver", "backend", "width", "height", "refresh_hz",
+        if first.get("output") != second.get("output"):
+            print("Changed output", first.get("output"), "->", second.get("output"))
+        for setting in ("device", "driver", "backend", "fullscreen", "width", "height", "refresh_hz",
                         "vsync", "scale", "msaa", "af", "texture_filter", "path_tracing", "reflections",
                         "shadows", "path_shadows", "extra_lights", "flashlight_cues", "contrast", "lens_flares"):
             if first.get(setting) != second.get(setting):

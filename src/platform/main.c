@@ -91,7 +91,7 @@ static struct {
     float aspect;
     bool no_vsync;
     bool show_fps;
-    bool trace_av, trace_game, trace_actors, trace_perf, pace_test, window_test;
+    bool trace_av, trace_game, trace_actors, trace_perf, pace_test, window_test, fullscreen_test;
     bool no_pgxp;
     const char *save_dir;
     const char *import_card;
@@ -1631,7 +1631,9 @@ static void timed_present(void) {
 #ifdef frame_thread_time_us
     if (opt.trace_perf || auriga_report_dir) g_frame_thread_us = frame_thread_time_us();
 #endif
-    if (opt.pace_test || opt.window_test)
+    // The benchmark records every interval in memory. Synchronous logging
+    // here would charge terminal / redirected pipe stalls to the next frame.
+    if (opt.pace_test || (opt.window_test && !auriga_report_dir))
         LOGI("pace", "%ld %llu %lld", g_frame, (unsigned long long)(g_frame_end_ns/1000),
              ((long long)g_frame_end_ns - (long long)g_next_frame_ns) / 1000);
 }
@@ -1667,7 +1669,7 @@ void platform_vblank(void) {
         if(auriga_shot){
             if(auriga_ticks>=auriga_duration()){
                 LOGI("Auriga","end %04x at %ld",section,g_frame);
-                if(auriga_single || auriga_chapter==AURIGA_DIVE) {
+                if(auriga_single || auriga_chapter==(auriga_stress ? AURIGA_INCIDENT : AURIGA_DIVE)) {
                     auriga_report_finish(g_win,&g_applied,FRAME_HZ,!opt.no_vsync,true);
                     exit(0);
                 }
@@ -2061,7 +2063,9 @@ static void parse_args(int argc, char **argv) {
                    "  --auriga-reference      omit flashlight cues or the mist study effects\n"
                    "  --auriga        live cinematic through campaign sections (US disc)\n"
                    "  --auriga-study  separate fog and moving point light study\n"
-                   "  --auriga-stress  repeatable high-load hall pass\n"
+                   "  --auriga-displays  10 s chase then 18 s hall monitor and reflection study\n"
+                   "  --auriga-stress  pursuit and explosion (21 s)\n"
+                   "  --auriga-stress-v1  archived hall sweep (28 s)\n"
                    "  --auriga-hall   first mission and marine encounter\n"
                    "  --auriga-incident   first mission, lower decks\n"
                    "  --auriga-ambush  mission 2 feeding room\n"
@@ -2378,6 +2382,7 @@ static void parse_args(int argc, char **argv) {
             g_cfg.smooth = false;
             g_cfg.video.scaler = SCALE_NEAREST;
         } else if (!strcmp(a, "--fullscreen")) {
+            opt.fullscreen_test = true;
             g_cfg.fullscreen = true;
         } else if (v && (!strcmp(a,"--auriga-benchmark") || !strcmp(a,"--auriga-capture"))) {
             if(auriga_report_dir)fatal("One report mode per run");
@@ -2391,12 +2396,14 @@ static void parse_args(int argc, char **argv) {
         } else if (!strcmp(a,"--auriga-reference")) {
             auriga_reference=true;
         } else if (!strcmp(a,"--auriga") || !strcmp(a,"--auriga-dive") || !strcmp(a,"--auriga-corridor") || !strcmp(a,"--auriga-hall") || !strcmp(a,"--auriga-incident") || !strcmp(a,"--auriga-ambush") ||
-                   !strcmp(a,"--auriga-study") || !strcmp(a,"--auriga-stress")) {
+                   !strcmp(a,"--auriga-displays") || !strcmp(a,"--auriga-study") || !strcmp(a,"--auriga-stress") || !strcmp(a,"--auriga-stress-v1")) {
             if(auriga_show)fatal("Choose only one AURIGA route");
+            auriga_displays=!strcmp(a,"--auriga-displays");
             auriga_study=!strcmp(a,"--auriga-study");
-            auriga_stress=!strcmp(a,"--auriga-stress");
+            auriga_stress_v1=!strcmp(a,"--auriga-stress-v1");
+            auriga_stress=auriga_stress_v1 || !strcmp(a,"--auriga-stress");
             auriga_ambush=!strcmp(a,"--auriga-ambush");
-            auriga_single=strcmp(a,"--auriga")!=0;
+            auriga_single=strcmp(a,"--auriga")!=0 && strcmp(a,"--auriga-stress")!=0;
             auriga_chapter=!strcmp(a,"--auriga-incident")?AURIGA_INCIDENT:
                            !strcmp(a,"--auriga-dive")?AURIGA_DIVE:
                            (auriga_study || auriga_ambush || !strcmp(a,"--auriga-corridor"))?AURIGA_CORRIDOR:AURIGA_HALL;
@@ -2748,7 +2755,9 @@ int main(int argc, char **argv) {
         if (opt.headless || opt.pace_test || !opt.save_dir || opt.max_frames <= 0 ||
             opt.launcher_page || opt.launcher_shot || !opt.renderer_set || opt.software)
             fatal("--window-test requires --renderer hw, --save-dir and --frames");
-        g_cfg.fullscreen = false;
+        // Scripted tests normally use a window. Honour explicit fullscreen
+        // only for AURIGA measurements, never a saved profile preference.
+        g_cfg.fullscreen = auriga_report_dir && opt.fullscreen_test;
     }
     bool launcher = !opt.headless && (!opt.no_launcher || opt.launcher_shot || opt.launcher_page);
 
@@ -2773,7 +2782,8 @@ int main(int argc, char **argv) {
         float aspect = g_cfg.widescreen ? (float)g_cfg.aspect_w / (float)g_cfg.aspect_h
                                         : 4.0f / 3.0f;
         g_win = SDL_CreateWindow(ARLE_TITLE, (int)(240 * opt.scale * aspect),
-                                 (int)(240 * opt.scale), SDL_WINDOW_RESIZABLE |
+                                 (int)(240 * opt.scale),
+                                 (opt.window_test && auriga_report_dir ? 0 : SDL_WINDOW_RESIZABLE) |
                                  SDL_WINDOW_HIGH_PIXEL_DENSITY |
                                  (opt.window_test ? SDL_WINDOW_NOT_FOCUSABLE : 0));
         if (!g_win) {

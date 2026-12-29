@@ -121,10 +121,12 @@ vec3 flare() {
     }
     // Lift small bright sources above the display quantisation floor
     // without letting a large bank of lights wash out the whole row.
-    float focus = smoothstep(0.003,0.047,energy.a);
+    // A continuous knee lets subpixel lights enter and leave the
+    // streak without switching an entire horizontal line on at once.
+    float focus = energy.a / (energy.a + 0.012);
     // A coating changes the transmission of each channel. A lamp retains
     // its own colour, and black input never creates coloured light.
-    return energy.rgb * vec3(.56,.76,1.) * (3.2 * focus / (1.0 + energy.a * 17.0));
+    return energy.rgb * vec3(.60,.79,1.) * (2.95 * focus / (1.0 + energy.a * 16.0));
 }
 
 void main() {

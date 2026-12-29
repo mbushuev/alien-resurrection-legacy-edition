@@ -20,10 +20,15 @@ typedef struct {
     const Mark *path;
     unsigned count;
 } Shot;
-static const Mark path0[]={
+static const Mark opening_v1[]={
     {0,{3640,516,3850,3620,465,3440}},
     {2,{3730,490,3650,3510,467,3475}},
     {4,{3560,476,3540,3450,450,3300}}
+};
+static const Mark path0[]={
+    {0,{3640,516,3850,3620,465,3440}},
+    {2,{3720,512,3695,3540,420,3510}},
+    {4,{3630,508,3600,3545,435,3440}}
 };
 static const Mark path1[]={
     {0,{3800,145,725,3170,103,735}},
@@ -50,9 +55,18 @@ static const Mark path3[]={
     {2,{4490,109,847,4810,108,792}}
 };
 static const Mark path4[]={
-    {0,{5800,597,3630,5800,534,2420}},
-    {3,{5730,512,3210,5890,511,1760}},
-    {7,{5740,527,2190,6130,447,1650}}
+    {0,{5540,532,3240,6278,402,2760}},
+    {1.5f,{5522,530,2990,6278,405,2600}},
+    {3.4f,{5525,530,2660,6278,408,2440}},
+    {4.8f,{5560,536,2430,6230,422,2260}},
+    {5.9f,{5690,547,2230,6100,449,1890}},
+    {7,{5810,539,2060,5970,450,1590}}
+};
+static const Mark path13[]={
+    {0,{3830,112,489,3720,78,1266}},
+    {1.6f,{3630,83,538,3590,33,1266}},
+    {3,{3420,78,580,3430,33,1266}},
+    {4,{3260,91,660,3390,47,1266}}
 };
 static const Mark path5[]={
     {0,{3390,504,1630,4080,491,1024}},
@@ -114,7 +128,9 @@ static const Shot cuts[]={
     SHOT(2,13,9,3980,58,4380,path7),
     SHOT(2,8,13,5536,188,5880,path8),
     SHOT(3,3,19,4905,870,2140,path9),
-    SHOT(3,6,9,7050,1212,5820,path10)
+    SHOT(3,6,9,7050,1212,5820,path10),
+    // Separate from the contiguous chase so both ends get a fade.
+    SHOT(0,5,4,3560,434,1514,path13)
 };
 
 static const Mark path11[]={
@@ -135,17 +151,30 @@ static const Mark path12[]={
     {15,{3690,157,974,4250,122,721}},
     {18,{4070,154,970,3600,144,690}}
 };
+static const Mark path14[]={
+    {0,{3860,118,478,3740,85,1266}},
+    {2.5f,{3675,86,525,3640,34,1266}},
+    {5,{3470,76,560,3460,31,1266}},
+    {7.5f,{3220,89,665,3390,49,1266}},
+    {9.2f,{3115,115,765,3400,104,1180}},
+    {11,{3140,132,865,3880,116,740}},
+    {12.8f,{3300,118,902,3590,70,60}},
+    {15.5f,{3585,98,810,3580,36,10}},
+    {18,{3785,103,693,3550,54,10}}
+};
+static const Shot displays=SHOT(0,5,18,3560,434,1514,path14);
 static const Shot study=SHOT(2,9,18,4650,1345,4690,path11);
 static const Shot stress=SHOT(0,5,18,3560,434,1514,path12);
 
 static const Shot *stage(void) {
-    return auriga_study ? &study : auriga_stress ? &stress : NULL;
+    if(auriga_displays)return &displays;
+    return auriga_study ? &study : auriga_stress_v1 ? &stress : NULL;
 }
 
-// Both routes follow the same chase. Only the load test continues
-// sweeping the room after the actors leave the shot.
+// Trigger the chase before the display study too. Placing the player
+// in the hall directly left a runner intersecting the opening view.
 static unsigned lead_ticks(void) {
-    if(!auriga_stress)return 0;
+    if(!auriga_stress && !auriga_displays)return 0;
     unsigned seconds=0;
     for(unsigned i=0;i<sizeof cuts/sizeof *cuts && cuts[i].chapter==AURIGA_HALL;i++)seconds+=cuts[i].seconds;
     return 60*seconds;
@@ -153,11 +182,17 @@ static unsigned lead_ticks(void) {
 
 unsigned auriga_duration(void){
     if(stage())return lead_ticks()+60*stage()->seconds;
+    if(auriga_stress && auriga_chapter==AURIGA_HALL)return lead_ticks();
     unsigned ticks=0;
     for(unsigned i=0;i<sizeof cuts/sizeof *cuts;i++)
         if(cuts[i].chapter==auriga_chapter)ticks+=cuts[i].seconds*60;
     return ticks;
 }
+// Keep the original simulation clock for the native pursuit. The gate
+// must arm before the hall, but switching the player's cell unloads the
+// room behind the opening camera. Make both moves during the cut and
+// stay black until the two runners and their pursuer have spawned.
+enum { GATE_TICK=205, HALL_TICK=213 };
 static const Shot *current(float *t){
     unsigned tick=auriga_ticks?auriga_ticks-1:0;
     if(stage() && tick>=lead_ticks()){
@@ -172,7 +207,7 @@ static const Shot *current(float *t){
     }
     *t=0;return cuts;
 }
-bool auriga_study, auriga_stress;
+bool auriga_study, auriga_stress, auriga_stress_v1, auriga_displays;
 bool auriga_trace, auriga_reference, auriga_hold, auriga_sweep;
 
 const char *auriga_view_name(void) {
@@ -181,19 +216,23 @@ const char *auriga_view_name(void) {
 unsigned auriga_total_ticks(void) {
     if(stage())return auriga_duration();
     unsigned ticks=0;
-    for(unsigned i=0;i<sizeof cuts/sizeof *cuts;i++)ticks+=60*cuts[i].seconds;
+    for(unsigned i=0;i<sizeof cuts/sizeof *cuts;i++) {
+        if(auriga_stress && cuts[i].chapter>AURIGA_INCIDENT)break;
+        ticks+=60*cuts[i].seconds;
+    }
     return ticks;
 }
 
 static const char *const labels[]={
     "arrival", "leap", "ceiling", "pursuit", "gantry", "blast",
-    "landing", "vent", "ambush", "basin", "hatch"
+    "landing", "vent", "ambush", "basin", "hatch", "screens"
 };
 _Static_assert(sizeof labels/sizeof *labels==sizeof cuts/sizeof *cuts, "missing AURIGA shot label");
 
 const char *auriga_name(void) {
     float t;
     const Shot *s=current(&t);
+    if(s==&displays)return "displays";
     if(s==&study)return "mist";
     if(s==&stress)return "load";
     return labels[s-cuts];
@@ -203,8 +242,10 @@ bool auriga_mark(void) {
     float t;
     const Shot *s=current(&t);
     unsigned frame=(unsigned)lroundf(t*60);
+    if(s==&displays)return frame%30==15;
+    if(s->path==path4 && frame%30==15)return true;
     if(s==&study || s==&stress)return frame%90==45 || (s==&stress && frame==89);
-    if(s==cuts && (frame==30 || frame==115))return true;
+    if(s==cuts && (frame==30 || frame==115 || (!auriga_stress_v1 && (frame==90 || frame==150 || frame==181))))return true;
     // Additional checkpoints around short transients and moving silhouettes.
     if(s->chapter==AURIGA_INCIDENT && s->room==3 && (frame==58 || frame==70))return true;
     if(s->chapter==AURIGA_CORRIDOR && s->room==8 && (frame==60 || frame==112 || frame==690))return true;
@@ -236,12 +277,12 @@ unsigned auriga_room(void) {
 
 bool auriga_lamp_on(void) {
     if(auriga_reference || auriga_study)return false;
-    if(auriga_stress)return true;
+    if(auriga_stress && auriga_chapter==AURIGA_HALL)return true;
     float t;
     const Shot *s=current(&t);
     switch(s->chapter) {
     case AURIGA_HALL: return auriga_ticks>258 && auriga_ticks<526;
-    case AURIGA_INCIDENT: return s->room==1 && t>2 && t<5;
+    case AURIGA_INCIDENT: return s->room==1 && t>4.9f && t<6.4f;
     case AURIGA_CORRIDOR: return (s->room==13 && t>1 && t<6.8f) ||
                                   (s->room==8 && t>3 && t<8.5f);
     case AURIGA_DIVE: return s->room==3 && t>5.6f && t<13;
@@ -255,8 +296,11 @@ float auriga_fade(void){
     float in=(s!=stage() && s>cuts && s[-1].chapter==s->chapter && s[-1].room==s->room)?1.f:t;
     float out=(s!=stage() && s+1<cuts+sizeof cuts/sizeof *cuts && s[1].chapter==s->chapter && s[1].room==s->room)?1.f:s->seconds-t;
     if (s->chapter==AURIGA_DIVE && s->room==6)out*=2.4f;
-    if(s==cuts)in*=.14f;
-    float f=fminf(1.f,fminf(in,out)*3.1f);
+    if(s==cuts) {
+        in*=.14f;
+        if(!auriga_stress_v1)out=((float)GATE_TICK-auriga_ticks)/60.f;
+    }
+    float f=fmaxf(0.f,fminf(1.f,fminf(in,out)*3.1f));
     return f*f*(3-2*f);
 }
 void auriga_place(void){
@@ -264,10 +308,8 @@ void auriga_place(void){
     const Shot *s=current(&t);
     bool pool=s->chapter==AURIGA_DIVE && s->room==3;
     bool immerse=pool && auriga_ticks==289;
-    // Arm the native chase off camera. Hold room 0 for the opening
-    // camera, then cut to the creature as its spawn animation starts.
-    bool airlock=s==cuts && auriga_ticks==91;
-    bool pursuit=s==cuts && auriga_ticks==213;
+    bool airlock=s==cuts && auriga_ticks==(auriga_stress_v1 ? 91 : GATE_TICK);
+    bool pursuit=s==cuts && auriga_ticks==HALL_TICK;
     if(t!=0.f && !airlock && !pursuit && !immerse && !(pool && auriga_ticks==841))return;
     if(s->chapter==AURIGA_HALL && s->room==5)return;
     unsigned player=mem_r32(0xa49e8)&0x1fffffu;
@@ -282,15 +324,17 @@ void auriga_place(void){
     }
     mem_w16(player+326,room);
     if(s->chapter==AURIGA_DIVE && s->room==6)mem_w16(player+62,1744);
-    LOGI("Auriga","room %u at tick %u, anchor %d %d %d",room,auriga_ticks,
-         pos[0],pos[1],pos[2]);
+    // Redirected stderr may block on a reader at the exact camera cut.
+    // Keep the position log for explicit actor diagnostics only.
+    if(auriga_trace) LOGI("Auriga","room %u at tick %u, anchor %d %d %d",room,auriga_ticks,
+                         pos[0],pos[1],pos[2]);
 }
 static void sample(float *out){
     float t;
     const Shot *s=current(&t);
     float clock=t;
     if(auriga_hold || auriga_sweep)t=s->seconds*.5f;
-    const Mark *flight=s->path;
+    const Mark *flight=s==cuts && auriga_stress_v1 ? opening_v1 : s->path;
     int i=0,last=s->count-1;
     while(i+1<last && flight[i+1].t<t)i++;
     const Mark *a=flight+i,*b=a+1,*p=i?a-1:a,*q=i+1<last?b+1:b;
@@ -339,7 +383,7 @@ static void encounter(CPU *c) {
     memcpy(regs,c->r,sizeof regs);
     c->r[4]=room;c->r[5]=slot;
     guest_call(c,0x8003cbd8);
-    LOGI("Auriga","room %u object %u type 21 -> %d",room,slot,(int)c->r[2]);
+    if(auriga_trace) LOGI("Auriga","room %u object %u type 21 -> %d",room,slot,(int)c->r[2]);
     memcpy(c->r,regs,sizeof regs);
     c->hi=hi;c->lo=lo;
 }
