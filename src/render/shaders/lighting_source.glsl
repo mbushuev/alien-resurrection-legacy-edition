@@ -1,0 +1,195 @@
+// Shared light contribution inside the accumulation loop. The caller
+// supplies the original light index i and whether it is the player beam.
+GpuLight L = lb.lights[i];
+if ((L.flags & LIGHT_ACTIVE) == 0u)
+    continue;
+
+vec3 to_light = L.pos - pos;
+#if defined(TRACED_WORLD) && defined(VULKAN_VISIBILITY_FAST)
+if (!beam && (L.flags & LIGHT_SEGMENT) != 0u) {
+#else
+if ((L.flags & LIGHT_SEGMENT) != 0u) {
+#endif
+    // Use the nearest point of a tube, including its end caps.
+    vec3 span = L.dir * metric;
+    float t = clamp(-dot(to_light * metric, span) / max(dot(span, span), 1e-5), 0.0, 1.0);
+    to_light += L.dir * t;
+}
+#if !defined(TRACED_WORLD) || !defined(VULKAN_VISIBILITY_FAST)
+bool beam = (L.flags & LIGHT_CAST_SHADOW) != 0u;
+#endif
+// Match the physical cone and surface normal used in the BVH.
+// Only the depth lookup itself uses the stretched projection.
+bool projected = beam && (!contrast || weapon);
+vec3 incident = projected ? to_light : to_light * metric;
+float d2 = dot(incident, incident);
+bool area_light = contrast && (LIGHT_FLAGS & F_REFLECTIONS) != 0u &&
+                  !beam && !weapon && textured && !semi && !marking;
+if (d2 >= (area_light ? 4.0 : 1.0)*L.radius*L.radius || d2 < 1e-6) continue;
+if (beam && contrast && !weapon && !marking) {
+    // In map mode beam_air tests the light depth along the shaft.
+    // With PT the bound texture is visibility, not light depth.
+    // Limit the far part of the haze at an occluded endpoint,
+    // retaining the illuminated air between the eye and blocker.
+    float transmittance = traced ? mix(0.35,1.0,soft.x) : 1.0;
+    air += L.color * (0.070 * LAB_SHAFTS * L.intensity * transmittance *
+                     beam_air(v_shadow_coord, cam_dist / L.radius));
+}
+vec3 ldir = incident * inversesqrt(d2);
+float face_cos = clamp(dot(projected ? Ng : surface_n, ldir), 0.0, 1.0);
+if (face_cos <= 0.0) continue;
+if (!beam && L.mask != 0u && u.cell_count != 0u) {
+    if (!have_cell) {
+        cell_lights = (v_info.x & (1u<<31)) != 0u ? v_info.z : room_light_set(v_world_pos);
+        have_cell = true;
+    }
+    if ((cell_lights & L.mask) == 0u) continue;
+}
+
+float horizon = smoothstep(0.0, 0.12, face_cos);
+float ndotl = clamp(dot(projected ? N : material_n, ldir), 0.0, 1.0) * horizon;
+float r2 = d2 / (L.radius * L.radius);
+float window = 1.0 - r2;
+float atten = window * window / (1.0 + (beam ? 1.55 : 2.4) * r2);
+float visibility_room = 1.0;
+vec3 tint = L.color;
+float reflectance = u.specular_strength * (beam ? 1.15 : 1.85);
+
+if (beam) {
+    // Broad reflector spill with a soft, slightly warmer core.
+    // Keep the entire footprint inside the shadow projection.
+    float cosine = dot(-ldir, projected ? L.dir : normalize(L.dir * metric));
+    if (cosine <= L.cos_outer) continue;
+    float spill = smoothstep(L.cos_outer, L.cos_inner, cosine);
+    float core = smoothstep(0.915, 0.999, cosine);
+    if (contrast && !weapon) {
+        // Wide, short range reflector and a collimated centre.
+        // Both are shadowed by the same lens. Fade the reflector
+        // with distance without adding unoccluded room fill.
+        float reach = smoothstep(0.04, 0.42, cam_dist / L.radius);
+        float lens = smoothstep(0.933, 0.994, cosine);
+        float skirt = smoothstep(L.cos_outer, 0.925, cosine);
+        float existing = max(room_base.r, max(room_base.g,room_base.b));
+        // A wall square to the hot spot already gets the full
+        // cosine response. Reserve some headroom on bright
+        // face-on panels without starving the tunnel sides.
+        float side = 1.0-smoothstep(0.48,0.96,face_cos);
+        float flood = mix(0.35+0.27*side, 0.16, reach);
+        float peak = mix(0.98+0.22*side,1.58,reach);
+        // Preserve the central hot spot. Keep a wider pool
+        // in the short, unlit part of a corridor.
+        float shade = 1.0-smoothstep(0.06,0.32,dot(albedo*room_base,luma_weights));
+        float fill = (0.50+0.90*side)*(1.0-reach)*shade;
+        flood = min(flood*(1.0+fill),0.90*peak);
+        atten *= skirt * mix(flood,peak,lens);
+        // A little more throw on unlit walls without lifting
+        // the ambient floor, safety lamps or first-person mesh.
+        atten *= 1.0 + (0.15 + 0.30*reach)*(1.0-smoothstep(0.16,1.05,existing));
+        atten *= (1.0-0.98*self_lit)/(1.0+0.60*existing);
+        reflectance *= marking ? 0.85 : 1.08;
+    } else {
+        atten *= spill * (0.34 + 0.66 * core);
+    }
+    tint *= mix(vec3(0.965, 0.985, 1.0), vec3(1.075, 1.015, 0.98), core);
+    if (weapon) atten *= 0.26;
+    float visibility = traced ? soft.x : ((LIGHT_FLAGS & F_ENABLE_SHADOWS) != 0u)
+        ? sample_flashlight_shadow(v_shadow_coord, Ng, -to_light, L.dir, trim) : 1.0;
+#ifndef TRACED_WORLD
+    if (!marking && (LIGHT_FLAGS & F_ENABLE_BOUNCE) != 0u && atten > 0.005 && v_shadow_coord.w > 0.01) {
+        vec3 indirect = local_bounce(v_shadow_coord, Ng, -to_light, L.dir);
+        lit_diff += tint * indirect * (L.intensity * atten);
+    }
+#endif
+    // Deepen only the partially covered part of the footprint.
+    // Keep fully lit texels and ambient light outside it intact.
+    if (contrast) visibility*=mix(0.47,1.0,visibility);
+    atten *= visibility;
+    lit_diff += tint * (L.intensity * atten * ndotl * cavity * cavity) * (vec3(1.0) - F0);
+} else {
+    // The native wall already includes its diffuse light. Bound
+    // the supplemental per-pixel detail by the local illumination.
+    float support = dot(baked, tint) / max(dot(tint, vec3(1.0)), 0.001);
+    if (contrast && !weapon) {
+        // Smooth fade through the outer half of the same radius.
+        // Keep the original BSP mask and shadow test for each light.
+        float falloff = max(0.0, 1.0 - r2 * r2);
+        atten = 1.30 * falloff * falloff / (1.0 + 2.0 * r2);
+        atten *= smoothstep(0.006, 0.135, support);
+        reflectance *= 1.15;
+    } else {
+        atten *= smoothstep(0.008, 0.18, support);
+    }
+    if (!weapon && (traced || L.shadow_slot != 0u)) {
+        float vis;
+        if (traced) {
+            if (group_index!=i/22u) {
+                group_index=i/22u;
+                group=gather_group(screen,pos.z,dz,rejectMask,group_index);
+            }
+            vis=source_visibility(group,i);
+        } else vis=room_visibility(-to_light, Ng, L.radius, L.shadow_slot);
+        // The guest already mixed the diffuse light into the
+        // vertices. Remove only a bounded estimate in the
+        // source's colour channels. Never darken the torch.
+        float removal = contrast ? 1.23 : 0.50;
+        blocked_room += tint * (removal * L.intensity * atten * ndotl * (1.0 - vis));
+        visibility_room = vis;
+        atten *= vis;
+    }
+    vec3 direct = tint * (L.intensity * atten);
+    if (contrast && !weapon) {
+        air += direct * (0.18 * LAB_SHAFTS * min(1.0,cam_dist/L.radius));
+        lit_diff += min(direct * (1.17 * ndotl), baked * 1.90);
+    } else {
+        lit_diff += min(direct * (0.16 * ndotl), baked * 0.18);
+    }
+    if ((L.flags & LIGHT_SEGMENT) != 0u) reflectance *= 0.78;
+}
+
+// The broad footprint belongs to the source's projection
+// on this receiver. Only the narrower glossy lobe follows
+// the eye. Do both in isotropic space, before GTE stretch.
+if (area_light && visibility_room > 0.0) {
+    vec3 delta = to_light * metric;
+    float height = max(0.0, dot(delta, surface_n));
+    vec3 tangent = delta - height * surface_n;
+    float radius = 0.29 * L.radius + height * 0.30;
+    float local = dot(tangent,tangent) / (radius*radius);
+    vec3 ray = reflect(-eye_dir, surface_n);
+    // Diffuse falloff follows the point closest to the surface.
+    // For specular, find the closest part of a luminous tube
+    // to the reflected ray instead. Clamp at both end caps.
+    vec3 highlight = delta;
+    if ((L.flags & LIGHT_SEGMENT) != 0u) {
+        vec3 start = (L.pos-pos)*metric;
+        vec3 span = L.dir*metric;
+        vec3 transverse = span-ray*dot(ray,span);
+        float len2 = dot(transverse,transverse);
+        if (len2 > 1e-5) {
+            float t = clamp(-dot(start,transverse)/len2,0.0,1.0);
+            vec3 nearest = start+t*span;
+            if (dot(nearest,ray) > 0.0) highlight = nearest;
+        }
+    }
+    float forward = max(0.0, dot(ray, highlight));
+    vec3 miss = highlight - ray * forward;
+    float width = L.radius * 0.205 + forward * 0.088;
+    float q = dot(miss, miss) / (width * width);
+    float lobe = mix(1.0 / ((1.0+local)*(1.0+local)),
+                     1.0 / ((1.0+q)*(1.0+q)), 0.74);
+    float coat = mix(0.40, 1.0, finish) * (1.0 - 0.25 * edge);
+    float reach = (1.0 - smoothstep(0.42, 4.0, r2)) * visibility_room;
+    float core = smoothstep(0.04,0.38,lobe);
+    float gain = LAB_REFLECTION * (1.58+0.53*core) * lobe * coat * horizon * L.intensity * reach;
+    // Increase the image of the source itself. A more distant
+    // glint should not raise the whole brushed-metal floor.
+    float gleam = 1.0/(1.0+q);
+    float boost = ((L.flags & LIGHT_SEGMENT)!=0u ? 1.46 : 0.68);
+    emitters += tint * (gain * (1.0 + boost * gleam));
+}
+if ((LIGHT_FLAGS & F_ENABLE_SPECULAR) != 0u && atten > 0.0) {
+    float response = eval_ggx_specular(material_n, eye_dir,
+                                      projected ? normalize(ldir*metric) : ldir, roughness, F0);
+    if (contrast) response *= LAB_SPECULAR*1.50;
+    lit_spec += tint * response * (reflectance * L.intensity * atten * horizon);
+}

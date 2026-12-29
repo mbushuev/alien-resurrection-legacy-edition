@@ -160,6 +160,21 @@ int main(void) {
     stats = texcache_shutdown();
     assert(stats.evictions && stats.peak <= 64u*1024*1024 && uploaded == released);
 
+    /* Expanded capacity is opt-in. Retain sixteen 6 MiB surfaces and
+     * enforce the new byte cap on the seventeenth. */
+    texcache_init(4,upload,release);
+    texcache_expand();
+    for (unsigned i = 0; i < 16; i++)
+        assert(get(256 + (i % 8) + (i / 8) * 16,0,0xffff0000u));
+    texcache_frame(true);
+    assert(!texcache_stats().evictions && !texcache_spare());
+    /* Do not evict surfaces from the preceding frame. */
+    assert(!get(256,0,0xfefe0000u));
+    texcache_frame(true);
+    assert(get(256,0,0xfefe0000u));
+    stats = texcache_shutdown();
+    assert(stats.evictions && stats.peak <= 96u*1024*1024 && uploaded == released);
+
     /* An initial burst should drain on demand, even if a draw initially
      * used the VRAM shader. Blend mode, unused CLUT bits and direct-colour
      * CLUT values do not change decoded pixels. */

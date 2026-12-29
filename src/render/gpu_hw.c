@@ -135,7 +135,7 @@ typedef struct {
  * Cache only the variants used in this session. In particular switching
  * back on D3D12 should not compile all the lighting shaders a second time. */
 typedef struct {
-    SDL_GPUGraphicsPipeline *draw_pipe[2][5], *s6_pipe[2][5], *traced_world;
+    SDL_GPUGraphicsPipeline *draw_pipe[2][5], *s6_pipe[2][5], *traced_world, *opaque_depth, *traced_visible;
     SDL_GPUGraphicsPipeline *image_pipe, *blit_pipe;
 } PipelineSet;
 
@@ -195,6 +195,7 @@ static struct {
     int direct_page;
     SectionStats section_stats;
     ModelCursor warm;
+    unsigned warm_draws;
     uint32_t section_epoch, map, section_id, atlas, section_generation, path_count, path_flags;
     uint64_t path_frame, retry_frame;
     unsigned steady_frames, reactive_frames;
@@ -651,6 +652,15 @@ static void init_lighting_pipelines(void) {
     if (H.depth) {
         SDL_GPUShader *fs = make_shader_ex(&k_lighting_traced_frag, SDL_GPU_SHADERSTAGE_FRAGMENT, 5, 1, 1);
         H.variants[H.samples].traced_world = make_stage6_pipeline(s6vs, fs, blend_state(-1), true, true);
+        if (!SDL_strcmp(SDL_GetGPUDeviceDriver(H.dev), "vulkan")) {
+            SDL_GPUShader *depth = make_shader(&k_opaque_depth_frag, SDL_GPU_SHADERSTAGE_FRAGMENT, 2, 0);
+            SDL_GPUColorTargetBlendState z = blend_state(-1);
+            z.enable_color_write_mask = true;
+            z.color_write_mask = 0;
+            H.variants[H.samples].opaque_depth = make_stage6_pipeline(s6vs, depth, z, true, true);
+            H.variants[H.samples].traced_visible = make_stage6_pipeline(s6vs, fs, blend_state(-1), true, false);
+            SDL_ReleaseGPUShader(H.dev, depth);
+        }
         SDL_ReleaseGPUShader(H.dev, fs);
     }
     SDL_ReleaseGPUShader(H.dev, s6vs);
@@ -1954,6 +1964,40 @@ static void cache_light_cells(const Stage6FrameState *s) {
     }
 }
 
+/* Only these batches share the coverage test in opaque_depth.frag.
+ * In particular, keep the solid pass of STP materials in guest order. */
+static bool prefill_draw(const DrawCmd *d) {
+    return d->depth && d->layer == LAYER_WORLD_3D && d->cached &&
+           d->blend == -1 && !d->pass && !d->image;
+}
+
+/* Same attachments, viewport, vertices and D32 depth range as the colour pass.
+ * The guest usually submits far to near. Visit the near occluders first here,
+ * then shade in original order with read-only depth and the original >= test
+ * so coplanar markings and MSAA edge samples still use the same winner. */
+static void prefill_world(SDL_GPURenderPass *rp) {
+    Stage6VertUniform z = {.vram_size = {1024, 512}};
+    SDL_PushGPUVertexUniformData(H.cmd, 0, &z, sizeof z);
+    SDL_BindGPUGraphicsPipeline(rp, H.variants[H.samples].opaque_depth);
+    SDL_Rect scissor = {0};
+    SDL_GPUTexture *current = NULL;
+    for (uint32_t i = H.ndraws; i > 0; --i) {
+        const DrawCmd *d = &H.draws[i-1];
+        if (!prefill_draw(d)) continue;
+        SDL_Rect sc = {d->sx * H.S, d->sy * H.S, d->sw * H.S, d->sh * H.S};
+        if (!SDL_RectsEqual(&sc, &scissor)) {
+            SDL_SetGPUScissor(rp, &sc);
+            scissor = sc;
+        }
+        if (current != d->cached) {
+            SDL_GPUTextureSamplerBinding tex = {d->cached, H.texture_sampler};
+            SDL_BindGPUFragmentSamplers(rp, 1, &tex, 1);
+            current = d->cached;
+        }
+        SDL_DrawGPUPrimitives(rp, d->count, 1, d->first, 0);
+    }
+}
+
 static void flush_draws(void) {
     if (!H.ndraws) {
         H.nverts = 0;
@@ -1963,6 +2007,7 @@ static void flush_draws(void) {
     ensure_cmd();
     remember_scene();
     H.draw_count += H.ndraws;
+    H.warm_draws += H.ndraws;
     bool use_s6_any = false;
     bool has_world_3d = false, has_weapon = false;
     if (g_modern_lighting && H.light_ssbo && H.light_tb && H.variants[H.samples].s6_pipe[0][0]) {
@@ -2077,6 +2122,12 @@ static void flush_draws(void) {
     bool weapon_range = false;
     SDL_GPUViewport vp = {0, 0, 1024.0f * H.S, 512.0f * H.S, 0, world_max};
     SDL_SetGPUViewport(rp, &vp);
+    bool prefill = ray_direct && g_path_tracing && H.variants[H.samples].opaque_depth;
+    if (prefill) {
+        prefill_world(rp);
+        SDL_PushGPUVertexUniformData(H.cmd, 0, vuni, sizeof vuni);
+    }
+    bool bound_visible = false;
     int cur_blend = -2;
     int cur_s6 = -1;
     bool bound_traced_world = false;
@@ -2135,7 +2186,9 @@ static void flush_draws(void) {
             ? ((d->layer == LAYER_WORLD_3D) ? 1 : 2) : 0;
         SDL_GPUTexture *texture = d->cached ? d->cached : H.vram_read;
         bool traced_world = want_s6 == 1 && ray_direct && d->depth && d->blend == -1;
-        if (traced_world != bound_traced_world) {
+        bool visible = prefill && prefill_draw(d);
+        if (traced_world != bound_traced_world || visible != bound_visible) {
+            bound_visible = visible;
             bound_traced_world = traced_world;
             cur_blend = -2;
         }
@@ -2184,7 +2237,8 @@ static void flush_draws(void) {
             SDL_GPUGraphicsPipeline *pipe = want_s6
                 ? H.variants[H.samples].s6_pipe[cur_depth][d->blend + 1]
                 : H.variants[H.samples].draw_pipe[cur_depth][d->blend + 1];
-            if (bound_traced_world) pipe = H.variants[H.samples].traced_world;
+            if (bound_traced_world) pipe = bound_visible ? H.variants[H.samples].traced_visible
+                                                       : H.variants[H.samples].traced_world;
             SDL_BindGPUGraphicsPipeline(rp, pipe);
             if (d->blend == 0) {
                 SDL_FColor k = {0.5f, 0.5f, 0.5f, 0.5f};
@@ -3439,10 +3493,19 @@ static void demo_field(void) {
 static void hw_end_frame(void) {
     demo_field();
     bool paced=g_legacy_60 && legacy_gameplay();
+    // Optional materials compete with the CPU for MMPX and the GPU for
+    // mip generation. Reserve that work for quiet frames. Keep the primary
+    // actor scan independent of this gate and of trace counter resets.
+    bool quiet=H.warm_draws+H.ndraws<512;
+    H.warm_draws=0;
     if (paced && H.section && g_path_tracing && g_contrast_lighting && g_region==REGION_USA) {
         TextureKey key;
         for (int j=0;j<32 && texcache_spare();j++) {
-            if (!section_next_texture(g_ram,&H.warm,&key,texcache_variant_space())) break;
+            bool variants=quiet && texcache_variant_space();
+            if (!section_next_texture(g_ram,&H.warm,&key,variants)) {
+                if (!variants || H.warm.surface>=H.section_stats.materials) break;
+                key=H.section_stats.surface[H.warm.surface++];
+            }
             texcache_prefetch(g_vram,key,upload_material);
         }
     }
@@ -4147,6 +4210,9 @@ static void init_texture_cache(void) {
         int scale = v->texture_filter == TEX_MMPX4 ? 4 : v->texture_filter == TEX_MMPX2 ? 2 : 1;
         init_cache_rgba();
         texcache_init(scale, cache_upload, cache_release);
+#ifdef __linux__
+        if (SDL_GetSystemRAM() >= 8192) texcache_expand();
+#endif
         LOGI("render", "Texture cache filter=%d MMPX=%dx mip=%d anisotropy=%d",
             v->texture_filter, scale, v->mipmaps || v->anisotropy, v->anisotropy);
     }
@@ -4493,6 +4559,8 @@ void render_shutdown(void) {
     if (H.shadow_pipe) SDL_ReleaseGPUGraphicsPipeline(H.dev, H.shadow_pipe);
     for (unsigned i=0; i<SDL_arraysize(H.variants); ++i) {
         PipelineSet *set = &H.variants[i];
+        if (set->opaque_depth) SDL_ReleaseGPUGraphicsPipeline(H.dev,set->opaque_depth);
+        if (set->traced_visible) SDL_ReleaseGPUGraphicsPipeline(H.dev,set->traced_visible);
         if (set->traced_world) SDL_ReleaseGPUGraphicsPipeline(H.dev,set->traced_world);
         for (int z=0; z<2; ++z)
             for (int m=0; m<5; ++m) {

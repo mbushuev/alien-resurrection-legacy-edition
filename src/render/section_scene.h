@@ -12,9 +12,12 @@ bool section_light_reachable(const LightRooms *s,const float p[3]);
 
 // The mesh is owned by the caller. Material tiles are copied from VRAM
 // before upload so texture eviction cannot invalidate an off-screen hit.
+enum { SECTION_MATERIALS = 512 };
+
 typedef struct {
     unsigned rooms, triangles, quads, faces, nodes, materials, translucent;
     size_t bytes;
+    TextureKey surface[SECTION_MATERIALS]; // MAP materials in first-use order, no guest pointers
 } SectionStats;
 
 typedef void (*SectionEmitter)(const RayFace *face, const PanelSeed *light, int reverse);
@@ -22,7 +25,7 @@ SectionTree *section_build(const uint8_t *ram, const uint16_t *vram,
                            SectionStats *stats, SectionEmitter emit);
 
 // Cursor over model UVs resident in this section, before actor creation.
-typedef struct { unsigned group, face; } ModelCursor;
+typedef struct { unsigned group, face, surface; } ModelCursor;
 bool section_next_texture(const uint8_t *ram, ModelCursor *cursor, TextureKey *key, bool variants);
 
 typedef struct {

@@ -25,7 +25,7 @@ SHADERS = ['draw.vert', 'draw.frag', 'blit.vert', 'blit.frag', 'disp.vert', 'dis
            'room_shadow.vert', 'room_shadow.frag', 'path_trace.frag', 'path_resolve.frag', 'direct_rt.frag', 'visibility_filter.frag', 'section_shadow.vert', 'room_probe.frag', 'room_trace.frag',
            'reflection.frag', 'reflection_filter.frag', 'panel_shadow.vert',
            'flashlight_shadow.vert', 'flashlight_shadow.frag', 'flashlight_flux.frag',
-           'lighting_perpixel.vert', 'lighting_perpixel.frag']
+           'opaque_depth.frag', 'lighting_perpixel.vert', 'lighting_perpixel.frag']
 
 
 def metal_samplers(source, msl):
@@ -81,9 +81,9 @@ def main():
                 msl = metal_samplers(source, msl)
             # Keep loop hints and the direct visibility traversal specific to
             # Vulkan. Do not expand the generated HLSL or MSL filter loops.
-            if name in ('visibility_filter.frag', 'direct_rt.frag'):
+            if name in ('visibility_filter.frag', 'direct_rt.frag', 'lighting_traced.frag'):
                 run('glslangValidator', '-V', '--target-env', 'vulkan1.0', '-I' + SRC,
-                    '-DVULKAN_VISIBILITY_FAST=1', '-o', spv, src)
+                    *defines, '-DVULKAN_VISIBILITY_FAST=1', '-o', spv, src)
             data = open(spv, 'rb').read()
             ident = 'k_' + name.replace('.', '_')
             out += ['static const unsigned char %s_spirv[] = {' % ident, c_bytes(data), '};',

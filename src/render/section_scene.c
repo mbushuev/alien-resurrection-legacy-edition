@@ -83,7 +83,7 @@ void section_light_rooms(LightRooms *s,const uint8_t *ram,const float eye[3]) {
     }
 }
 
-enum { MATERIALS=512 };
+enum { MATERIALS=SECTION_MATERIALS };
 typedef struct {
     PanelSeed seed;
     int x,y,w,h;
@@ -185,7 +185,13 @@ SectionTree *section_build(const uint8_t *ram, const uint16_t *vram,
         Material *item=mat+id/16;
         if (!item->w) {
             if (!decode(item,uv,vram,raw)) goto fail;
-            s->materials++;
+            // Future doorways can reveal many previously invisible surfaces
+            // in a single frame. Store only keys. VRAM and palette contents
+            // are always read from the current frame on admission.
+            int r=item->x+item->w-1, b=item->y+item->h-1;
+            s->surface[s->materials++]=(TextureKey){
+                .tpage=word(uv+6), .clut=word(uv+2),
+                .uv_rect=item->x | (item->y<<8) | (r<<16) | ((uint32_t)b<<24)};
         }
         // Triangles supply their own UVs. Quads index the four corners
         // in the material record. Vertex indices are in 32-bit words.
@@ -353,7 +359,9 @@ bool section_next_texture(const uint8_t *ram, ModelCursor *cursor, TextureKey *k
     // Keep room for both shared actor meshes and their weapons. Pause
     // before speculative variants, without advancing past an unseen face.
     static const unsigned shared[]={15,48,49,50,51,52,53,54,55,12};
-    static const unsigned extra[]={13,14,18,19,20,21};
+    // Also cover the dense meshes 36 and 228. The latter can spawn
+    // after the first encounter, so scanning only live actors misses it.
+    static const unsigned extra[]={36,228,13,14,18,19,20,21};
     const unsigned common=sizeof shared/sizeof shared[0];
     const unsigned limit=common+(variants ? sizeof extra/sizeof extra[0] : 0);
     while (cursor->group<limit) {

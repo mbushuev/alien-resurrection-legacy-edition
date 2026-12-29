@@ -252,16 +252,28 @@ int main(int argc, char **argv) {
         ModelCursor cursor={0};
         TextureKey key;
         unsigned checked=0;
-        while (section_next_texture(m,&cursor,&key)) {
+        /* Optional work must pause and resume without losing the next key. */
+        while (section_next_texture(m,&cursor,&key,false))
+            assert(++checked<=10*RAY_LIMIT);
+        ModelCursor paused=cursor;
+        assert(!section_next_texture(m,&cursor,&key,false));
+        assert(cursor.group==paused.group && cursor.face==paused.face);
+        while (section_next_texture(m,&cursor,&key,true)) {
             unsigned r=key.uv_rect;
             assert((r&255)<=((r>>16)&255) && ((r>>8)&255)<=(r>>24));
-            assert(++checked<=16*RAY_LIMIT);
+            assert(++checked<=18*RAY_LIMIT);
         }
-        assert(!section_next_texture(m,&cursor,&key));
+        assert(!section_next_texture(m,&cursor,&key,true));
         lamps=0;
         SectionStats s;
         SectionTree *tree=section_build(m,vram,&s,emitter);
         assert(tree && s.faces==s.triangles+2*s.quads);
+        assert(s.materials && s.materials<=SECTION_MATERIALS);
+        for (unsigned j=0;j<s.materials;j++) {
+            uint32_t r=s.surface[j].uv_rect;
+            assert((r&255)<=((r>>16)&255) && ((r>>8)&255)<=(r>>24));
+            assert((s.surface[j].tpage&0x180)!=0x180);
+        }
         unsigned total=0;
         assert(visit(tree,&s,0,&total)==s.nodes && total==s.faces);
         RayTree *live=calloc(1,sizeof *live);

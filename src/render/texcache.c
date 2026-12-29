@@ -6,14 +6,14 @@
 
 /* A single L01S02 encounter uses more than 512 small regions. Keep
  * the payload cap independent of the number of resident keys. */
-enum { SLOTS = 2048, BUCKETS = 4096, BUDGET = 64 * 1024 * 1024, WIDTH = 1024 };
+enum { SLOTS = 2048, BUCKETS = 4096, BASE_BUDGET = 64 * 1024 * 1024, WIDTH = 1024 };
 #ifdef __linux__
 /* Menu and level data can already occupy 55 MiB on Deck. Admit a
  * few more cold actor tiles while staying inside the same byte cap.
  * A prefetch is bounded by 65536 upscaled pixels plus a relief map. */
-enum { PREFETCH_LIMIT = BUDGET - 3 * 1024 * 1024 };
+enum { PREFETCH_RESERVE = 3 * 1024 * 1024 };
 #else
-enum { PREFETCH_LIMIT = BUDGET - 9 * 1024 * 1024 };
+enum { PREFETCH_RESERVE = 9 * 1024 * 1024 };
 #endif
 typedef struct Entry {
     TextureKey key;
@@ -29,7 +29,7 @@ static struct {
     Entry entry[SLOTS], *buckets[BUCKETS];
     Entry *available, *oldest, *newest;
     uint64_t previous, start;
-    unsigned uploads, pixels;
+    unsigned uploads, pixels, budget;
     bool paced;
     uint64_t clock, version[32][64]; /* 16 by 16 word tiles */
     unsigned char dirty[512][WIDTH];
@@ -41,6 +41,7 @@ static struct {
 
 void texcache_init(int scale, CacheUpload upload, CacheRelease release) {
     memset(&cache, 0, sizeof cache);
+    cache.budget = BASE_BUDGET;
     cache.scale = scale == 4 || scale == 2 ? scale : 1;
     cache.upload = upload;
     cache.release = release;
@@ -48,6 +49,12 @@ void texcache_init(int scale, CacheUpload upload, CacheRelease release) {
         cache.entry[i].next = cache.available;
         cache.available = &cache.entry[i];
     }
+}
+
+/* Extra headroom for MMPX4. Allocate on demand, without raising the
+ * per-frame upload limit or touching the cache while a draw is active. */
+void texcache_expand(void) {
+    if (cache.scale == 4) cache.budget = 96u * 1024 * 1024;
 }
 
 void texcache_frame(bool pace) {
@@ -220,7 +227,7 @@ static void discard(Entry *e) {
 }
 
 static bool make_room(unsigned bytes) {
-    while (!cache.available || cache.stats.bytes + bytes > BUDGET) {
+    while (!cache.available || cache.stats.bytes + bytes > cache.budget) {
         Entry *e = cache.oldest;
         /* Replacing a region still in the current or preceding frame
          * causes a cyclic scan larger than the cache to miss forever. */
@@ -339,7 +346,7 @@ SDL_GPUTexture *texcache_surface(const uint16_t *vram, uint16_t page, uint16_t c
         if (e->key.tpage == page && e->key.clut == clut && e->key.uv_rect == rect) {
             match = e;
             if (e->version == stamp &&
-                (!want_map || e->tried_map || cache.stats.bytes + map_bytes > BUDGET ||
+                (!want_map || e->tried_map || cache.stats.bytes + map_bytes > cache.budget ||
                  saturated((unsigned)(w*h), prominent))) goto reuse;
             break;
         }
@@ -372,7 +379,7 @@ SDL_GPUTexture *texcache_surface(const uint16_t *vram, uint16_t page, uint16_t c
         /* Turning lighting on mid-room must never evict a valid colour
          * or stall a frame rebuilding the entire cache at once. */
         if (want_map && !match->tried_map && !saturated((unsigned)(w*h), prominent) &&
-            cache.stats.bytes + map_bytes <= BUDGET) {
+            cache.stats.bytes + map_bytes <= cache.budget) {
             match->tried_map = true;
             match->map = upload_map(decoded, w, h);
             cache.uploads++;
@@ -392,7 +399,7 @@ SDL_GPUTexture *texcache_surface(const uint16_t *vram, uint16_t page, uint16_t c
     cache.uploads++;
     cache.pixels += area;
     SDL_GPUTexture *detail = NULL;
-    if (want_map && cache.stats.bytes + bytes + map_bytes <= BUDGET) {
+    if (want_map && cache.stats.bytes + bytes + map_bytes <= cache.budget) {
         detail = upload_map(decoded, w, h);
         if (detail) bytes += map_bytes;
     }
@@ -440,12 +447,12 @@ miss:
  * stays colder than every visible region until the first real lookup.
  * The regular VRAM and palette generation checks still apply to that hit. */
 bool texcache_variant_space(void) {
-    return cache.stats.bytes < BUDGET - 9 * 1024 * 1024;
+    return cache.stats.bytes < cache.budget - 9 * 1024 * 1024;
 }
 
 bool texcache_spare(void) {
     return cache.upload && cache.paced && cache.available &&
-           cache.uploads<8 && cache.pixels<36*1024 && cache.stats.bytes<PREFETCH_LIMIT;
+           cache.uploads<8 && cache.pixels<36*1024 && cache.stats.bytes<cache.budget-PREFETCH_RESERVE;
 }
 
 void texcache_prefetch(const uint16_t *vram, TextureKey key, CacheUpload upload_map) {

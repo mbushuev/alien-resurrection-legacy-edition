@@ -21,6 +21,7 @@ typedef struct CacheStats {
     unsigned hits, uploads, fallback, magnified, evictions, bytes, peak, deferred;
 } CacheStats;
 void texcache_init(int scale, CacheUpload upload, CacheRelease release);
+void texcache_expand(void);
 CacheStats texcache_shutdown(void);
 CacheStats texcache_stats(void);
 /* Once per guest VBlank, even without presentation or tracing. */
