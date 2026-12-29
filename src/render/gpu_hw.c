@@ -355,7 +355,48 @@ static struct {
     int inflight_pos;
     bool hold_aspect;
     float held_aspect;
+    // Keep game VRAM, movies and premultiplied interface formats independent
+    // from changes to the monitor transfer function.
+    SDL_GPUTextureFormat ui_format, output_format;
+    OutputMode output;
+    SDL_GPUTexture *linear_frame, *ui_frame;
+    SDL_GPUGraphicsPipeline *linear_pipe, *output_pipe, *preview_pipe, *proof_pipe, *off_preview_pipe;
+    SDL_GPUTexture *proof;
+    Uint32 color_w, color_h;
+    bool calibration, ui_drawn, movie_frame, refresh_color, chart_saved;
+    int last_request;
+    bool last_hdr;
+    char status[96];
 } H;
+
+static bool wide_frame(void) {
+    return H.output==COLOR_SCRGB || H.output==COLOR_PQ || H.cfg.hdr_proof;
+}
+
+const char *render_output_name(void) {
+    return H.output==COLOR_SCRGB ? "scRGB" : H.output==COLOR_PQ ? "HDR10 PQ" : "SDR";
+}
+const char *render_output_status(void) { return H.status; }
+SDL_GPUTextureFormat render_ui_format(void) { return H.ui_format; }
+void render_display_changed(void) { H.refresh_color=true; }
+void render_calibration(bool enabled) { H.calibration=enabled; }
+void render_update_color(const DisplayColor *settings) {
+    if (H.cfg.color.mode!=settings->mode) H.refresh_color=true;
+    H.cfg.color=*settings;
+}
+static SDL_GPUSwapchainComposition composition(OutputMode mode) {
+    if (mode==COLOR_SCRGB) return SDL_GPU_SWAPCHAINCOMPOSITION_HDR_EXTENDED_LINEAR;
+    if (mode==COLOR_PQ) return SDL_GPU_SWAPCHAINCOMPOSITION_HDR10_ST2084;
+    return SDL_GPU_SWAPCHAINCOMPOSITION_SDR;
+}
+static bool set_present_mode(bool vsync);
+static void release_color_targets(void) {
+    if(H.linear_frame) SDL_ReleaseGPUTexture(H.dev,H.linear_frame);
+    if(H.ui_frame) SDL_ReleaseGPUTexture(H.dev,H.ui_frame);
+    if(H.proof) SDL_ReleaseGPUTexture(H.dev,H.proof);
+    H.linear_frame=H.ui_frame=H.proof=NULL;
+    H.color_w=H.color_h=0;
+}
 
 static SDL_GPUShader *make_shader_ex(const ShaderBlob *b, SDL_GPUShaderStage stage,
                                      int samplers, int storage_buffers, int uniforms) {
@@ -591,7 +632,7 @@ static SDL_GPUGraphicsPipeline *make_display_pipeline(SDL_GPUTextureFormat fmt, 
     bool direct=fragment==&k_direct_rt_frag;
     bool pair=direct || fragment==&k_path_trace_frag ||
               fragment==&k_reflection_filter_frag;
-    int samplers = pair ? 2 : fragment == &k_disp_frag ? 6 :
+    int samplers = (pair || fragment==&k_output_frag) ? 2 : fragment == &k_disp_frag ? 6 :
                    (fragment == &k_room_probe_frag || fragment == &k_region_frag) ? 1 :
                    fragment == &k_optics_frag || fragment == &k_reflection_frag ? 4 : 3;
     int uniforms = fragment == &k_region_frag ? 0 : 1;
@@ -2663,6 +2704,8 @@ static void flush_draws(void) {
                 sfu.light_count = s6->light_count;
                 sfu.cell_count = want_s6 == 1 ? s6->cell_count : 0;
                 sfu.flags = STAGE6_F_ENABLE_LIGHTING;
+                if (wide_frame() && want_s6==1 && lighting_scene() && !title_background() && !movie_inset())
+                    sfu.flags|=512u;
                 if (g_contrast_lighting) sfu.flags |= STAGE6_F_CONTRAST;
                 if (!g_disable_light_specular) sfu.flags |= STAGE6_F_ENABLE_SPECULAR;
                 if (!g_disable_light_specular && !g_disable_reflections) sfu.flags |= STAGE6_F_REFLECTIONS;
@@ -3936,9 +3979,7 @@ static float display_aspect(const DisplayInfo *d) {
 
 static void init_hd_overlay(void) {
     if (H.cfg.software || !hd_text_needs_gpu()) return;
-    SDL_GPUTextureFormat wf = H.win && !H.cfg.headless
-        ? SDL_GetGPUSwapchainTextureFormat(H.dev, H.win)
-        : SDL_GPU_TEXTUREFORMAT_INVALID;
+    SDL_GPUTextureFormat wf = H.win ? H.ui_format : SDL_GPU_TEXTUREFORMAT_INVALID;
     if (!hd_text_gpu_init(H.dev, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, wf, H.image_sampler))
         fatal("HD overlay: %s", SDL_GetError());
 }
@@ -4211,6 +4252,7 @@ static bool prepare_glow(const DisplayInfo *d, SDL_GPUTexture **coverage,
         SDL_BindGPUFragmentSamplers(rp, 0, rays, 4);
         // Section paths have already had a temporal and spatial resolve.
         panels->traced=traced ? (traced==H.radiance ? 1.0f : 2.0f) : 0.0f;
+        panels->reserved[0]=wide_frame() ? 1.0f : 0.0f;
         panels->specular=!g_disable_reflections && !g_disable_light_specular;
         memcpy(panels->rect, params, sizeof panels->rect);
         memcpy(panels->camera, params+4, sizeof panels->camera);
@@ -4237,11 +4279,74 @@ typedef struct {
     bool glow;
 } SceneLight;
 
+static SDL_GPUTexture *color_texture(SDL_GPUTextureFormat fmt, Uint32 w, Uint32 h) {
+    SDL_GPUTextureCreateInfo ci={.type=SDL_GPU_TEXTURETYPE_2D,.format=fmt,
+        .usage=SDL_GPU_TEXTUREUSAGE_COLOR_TARGET|SDL_GPU_TEXTUREUSAGE_SAMPLER,
+        .width=w,.height=h,.layer_count_or_depth=1,.num_levels=1};
+    return SDL_CreateGPUTexture(H.dev,&ci);
+}
+
+static bool color_targets(Uint32 w,Uint32 h) {
+    const SDL_GPUTextureFormat fp=SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT;
+    if(w!=H.color_w || h!=H.color_h) release_color_targets();
+    if (!H.linear_frame) {
+        H.linear_frame=color_texture(fp,w,h);
+        H.ui_frame=color_texture(H.ui_format,w,h);
+        if(H.cfg.hdr_proof) H.proof=color_texture(fp,w,h);
+        if (!H.linear_frame || !H.ui_frame || (H.cfg.hdr_proof && !H.proof)) {
+            release_color_targets();
+            return false;
+        }
+        H.color_w=w; H.color_h=h;
+    }
+    if(!H.linear_pipe) H.linear_pipe=make_display_pipeline(fp,&k_disp_frag);
+    H.ui_drawn=H.movie_frame=false;
+    return true;
+}
+
+static SDL_GPURenderPass *begin_interface(void) {
+    SDL_GPUColorTargetInfo target={.texture=H.ui_frame,.load_op=SDL_GPU_LOADOP_CLEAR,
+        .store_op=SDL_GPU_STOREOP_STORE,.clear_color={0,0,0,0}};
+    H.ui_drawn=true;
+    return SDL_BeginGPURenderPass(H.cmd,&target,1,NULL);
+}
+
+static void encode_output(SDL_GPUCommandBuffer *cmd, SDL_GPUTexture *dst, OutputMode mode) {
+    bool proof=dst==H.proof;
+    bool offscreen=dst==H.offscreen;
+    SDL_GPUGraphicsPipeline **pipe=proof ? &H.proof_pipe : offscreen ? &H.off_preview_pipe :
+                                   mode==COLOR_SDR ? &H.preview_pipe : &H.output_pipe;
+    SDL_GPUTextureFormat fmt=proof ? SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT :
+                             offscreen ? SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM :
+                             mode==COLOR_SDR ? H.ui_format : H.output_format;
+    if (!*pipe) *pipe=make_display_pipeline(fmt,&k_output_frag);
+    SDL_GPUColorTargetInfo ct={.texture=dst,.load_op=SDL_GPU_LOADOP_DONT_CARE,
+                              .store_op=SDL_GPU_STOREOP_STORE};
+    SDL_GPURenderPass *rp=SDL_BeginGPURenderPass(cmd,&ct,1,NULL);
+    SDL_BindGPUGraphicsPipeline(rp,*pipe);
+    SDL_GPUTextureSamplerBinding textures[]={{H.linear_frame,H.nearest},
+        {H.ui_drawn ? H.ui_frame : H.linear_frame,H.nearest}};
+    SDL_BindGPUFragmentSamplers(rp,0,textures,2);
+    DisplayColor *c=&H.cfg.color;
+    float unit=80.0f; // scRGB, Windows
+#ifdef __APPLE__
+    unit=(float)c->paper; // EDR uses diffuse white at 1.0
+#endif
+    struct {float levels[4]; Uint32 flags[4]; float trim[4];} u={
+        {c->peak,c->paper,c->hud,unit},{mode,H.ui_drawn,H.calibration,H.movie_frame},
+        {exp2f(c->black*0.05f),exp2f(c->exposure*0.1f),0.01f*c->knee}};
+    SDL_PushGPUFragmentUniformData(cmd,0,&u,sizeof u);
+    SDL_DrawGPUPrimitives(rp,3,1,0,0);
+    SDL_EndGPURenderPass(rp);
+}
+
 static void display_pass(SDL_GPUTexture *target, SDL_GPUGraphicsPipeline *pipe,
                          int tw, int th, const SceneLight *ready) {
     DisplayInfo d;
     gpu_display_info(&d);
     float dw = (float)tw, dh = (float)th;
+    bool linear=target==H.linear_frame;
+    if (linear) H.movie_frame=(d.rgb24 || movie_inset());
     bool hd_ready = false;
     if (d.enabled) {
         if (!ready) {
@@ -4263,7 +4368,7 @@ static void display_pass(SDL_GPUTexture *target, SDL_GPUGraphicsPipeline *pipe,
             dh = (float)th;
             dw = dh * aspect;
         }
-        if (hd_text_has_frame_draws()) {
+        if (!H.calibration && hd_text_has_frame_draws()) {
             hd_text_prepare(H.dev, H.cmd, dw, dh, d.w, d.h,
                             g_ws_wide_display && !d.rgb24);
             hd_ready = true;
@@ -4303,11 +4408,18 @@ static void display_pass(SDL_GPUTexture *target, SDL_GPUGraphicsPipeline *pipe,
             mode = SCALE_LINEAR;
         /* A local switch must not change the halo of every other lamp. */
         float gain = glow && g_contrast_lighting ? 1.0f : 0.0f;
-        struct { float rect[4]; float scale; uint32_t rgb24, filter, down; float size[3]; uint32_t fx; } u = {
+        struct { float rect[4]; float scale; uint32_t rgb24, filter, down; float size[3]; uint32_t fx; float levels[4], gain[4]; } u = {
             {(float)d.x, (float)d.y, (float)d.w, (float)d.h},
             (float)H.S, d.rgb24 ? 1u : 0u, (unsigned)mode, (unsigned)H.cfg.video.downsample,
             {dw, dh, gain}, (glow ? 1u : 0u) | (coverage ? 2u : 0u) | (reflection ? 4u : 0u) |
-                            (gain && g_color_grading ? 8u : 0u) | (glow && title_background() ? 16u : 0u)};
+                            (gain && g_color_grading ? 8u : 0u) | (glow && title_background() ? 16u : 0u),{0},{0}};
+        DisplayColor *color=&H.cfg.color;
+        u.levels[0]=color->peak; u.levels[1]=color->paper;
+        u.levels[2]=0.01f*color->knee; u.levels[3]=exp2f(0.05f*color->black);
+        u.gain[0]=exp2f(0.1f*color->exposure);
+        if(linear && !H.movie_frame) u.fx|=64u;
+        if(!d.rgb24 && !movie_inset() && !hd_screen_is_active() && lighting_scene() &&
+           g_modern_lighting && !title_background()) u.fx|=128u;
         if(auriga_shot) u.fx|=32u|((uint32_t)(255.f*auriga_fade())<<8);
         SDL_PushGPUFragmentUniformData(H.cmd, 0, &u, sizeof u);
         SDL_DrawGPUPrimitives(rp, 3, 1, 0, 0);
@@ -4324,11 +4436,38 @@ static void display_pass(SDL_GPUTexture *target, SDL_GPUGraphicsPipeline *pipe,
             SDL_PushGPUFragmentUniformData(H.cmd,0,&u,sizeof u);
             SDL_DrawGPUPrimitives(rp,3,1,0,0);
         }
-        if (hd_ready)
-            hd_text_draw(rp, H.cmd, dw, dh, pipe == H.disp_off_pipe);
+        if (hd_ready) {
+            if (linear) {
+                SDL_EndGPURenderPass(rp);
+                rp=begin_interface();
+                SDL_SetGPUViewport(rp,&vp);
+            }
+            hd_text_draw(rp, H.cmd, dw, dh, pipe == H.disp_off_pipe || (linear && !H.win));
+        }
     }
     SDL_EndGPURenderPass(rp);
     if (movie_inset() && movie_external()) movie_present(H.cmd,target,tw,th);
+}
+
+static void color_frame(SDL_GPUTexture *dst,int w,int h,const SceneLight *ready,bool preview) {
+    if (!color_targets(w,h)) {
+        // Do not feed SDR codes to a wide swapchain on allocation failure.
+        LOGW("display","No room for HDR targets, falling back to SDR");
+        H.cfg.color.mode=COLOR_SDR;
+        H.refresh_color=true;
+        SDL_GPUColorTargetInfo ct={.texture=dst,.load_op=SDL_GPU_LOADOP_CLEAR,
+            .store_op=SDL_GPU_STOREOP_STORE,.clear_color={0,0,0,1}};
+        SDL_EndGPURenderPass(SDL_BeginGPURenderPass(H.cmd,&ct,1,NULL));
+        return;
+    }
+    display_pass(H.linear_frame,H.linear_pipe,w,h,ready);
+    // Save thumbnails and F12 capture the game without a paused F2 menu.
+    if(H.overlay && dst!=H.offscreen) {
+        if (!H.ui_drawn) SDL_EndGPURenderPass(begin_interface());
+        H.overlay(H.cmd,H.ui_frame,w,h);
+    }
+    if (H.cfg.hdr_proof) encode_output(H.cmd,H.proof,COLOR_AUTO);
+    encode_output(H.cmd,dst,preview ? COLOR_SDR : H.output);
 }
 
 static void upload_full_vram(void) {
@@ -4399,6 +4538,8 @@ static void present_split(Uint64 *at, unsigned *us) {
 void render_present(void) {
     if (!H.dev)
         return;
+    if(H.refresh_color && !H.cfg.headless && !set_present_mode(H.cfg.vsync))
+        LOGW("display","Cannot refresh output mode: %s",SDL_GetError());
     Uint64 at = H.cfg.trace_perf ? SDL_GetTicksNS() : 0;
     present_prepare();
     if (auriga_show && !auriga_shot && !H.capture_wanted) {
@@ -4416,15 +4557,22 @@ void render_present(void) {
             SDL_GPUTexture *sw=NULL;
             Uint32 w=0,h=0;
             if(SDL_WaitAndAcquireGPUSwapchainTexture(H.cmd,H.win,&sw,&w,&h) && sw) {
+                bool wide=wide_frame();
+                if(wide && !color_targets(w,h)) {submit_frame();return;}
                 float progress=fminf(1.f,(float)step/(first_load ? 2060 : 1100));
                 hd_text_chapter(H.dev,H.cmd,(float)w,(float)h,progress);
                 SDL_GPUColorTargetInfo target={
-                    .texture=sw, .load_op=SDL_GPU_LOADOP_CLEAR,
+                    .texture=wide ? H.linear_frame : sw, .load_op=SDL_GPU_LOADOP_CLEAR,
                     .store_op=SDL_GPU_STOREOP_STORE, .clear_color={0,0,0,1}
                 };
                 SDL_GPURenderPass *rp=SDL_BeginGPURenderPass(H.cmd,&target,1,NULL);
+                if(wide) {
+                    SDL_EndGPURenderPass(rp);
+                    rp=begin_interface();
+                }
                 hd_text_draw(rp,H.cmd,(float)w,(float)h,false);
                 SDL_EndGPURenderPass(rp);
+                if(wide) encode_output(H.cmd,sw,H.output);
             }
         }
         submit_frame();
@@ -4467,9 +4615,11 @@ void render_present(void) {
         present_split(&at, &H.timing.acquire_us);
         if (sw) {
             H.timing.width=w; H.timing.height=h;
-            display_pass(sw, H.disp_pipe, (int)w, (int)h, ready);
-            if (H.overlay)
-                H.overlay(H.cmd, sw, (int)w, (int)h);
+            if(wide_frame() || H.calibration) color_frame(sw,(int)w,(int)h,ready,false);
+            else {
+                display_pass(sw, H.disp_pipe, (int)w, (int)h, ready);
+                if (H.overlay) H.overlay(H.cmd, sw, (int)w, (int)h);
+            }
         }
         present_split(&at, &H.timing.display_us);
     } else if (H.capture_wanted || (H.cfg.headless && g_trace_hud_layout)) {
@@ -4479,7 +4629,8 @@ void render_present(void) {
         int w = (int)((float)h * (g_ws_enabled ? g_ws_aspect : 4.0f / 3.0f) + 0.5f);
         ensure_offscreen(w, h);
         if (H.capture_wanted) ensure_download(w, h);
-        display_pass(H.offscreen, H.disp_off_pipe, w, h, NULL);
+        if (wide_frame() || H.calibration) color_frame(H.offscreen,w,h,NULL,true);
+        else display_pass(H.offscreen, H.disp_off_pipe, w, h, NULL);
         if (g_trace_hud_layout)
             LOGI("layout", "%d %d %d %d %d", w, h, d.enabled, d.rgb24, hd_screen_is_active());
         if (!H.capture_wanted) {
@@ -4542,6 +4693,53 @@ SDL_GPUTextureFormat render_window_format(void) {
     return SDL_GetGPUSwapchainTextureFormat(H.dev, H.win);
 }
 
+// Off the timed path. Row-major little-endian RGBA16F, linear D65
+// Rec.709 in cd/m². Dimensions match the companion SDR PNG.
+static bool write_hdr_plane(const char *png,const char *suffix,OutputMode mode) {
+    char path[1450];
+    if(snprintf(path,sizeof path,"%s.%s",png,suffix)>=(int)sizeof path) return false;
+    Uint32 bytes=H.color_w*H.color_h*8;
+    SDL_GPUTransferBufferCreateInfo info={.usage=SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD,.size=bytes};
+    SDL_GPUTransferBuffer *buf=SDL_CreateGPUTransferBuffer(H.dev,&info);
+    if(!buf) return false;
+    SDL_GPUCommandBuffer *cmd=SDL_AcquireGPUCommandBuffer(H.dev);
+    if(!cmd){SDL_ReleaseGPUTransferBuffer(H.dev,buf);return false;}
+    if (mode!=COLOR_AUTO) {
+        // Replay the same final transfer shader into FP16 for checking
+        // the codes independently of the OS and panel quantization.
+        encode_output(cmd,H.proof,mode);
+    }
+    SDL_GPUCopyPass *cp=SDL_BeginGPUCopyPass(cmd);
+    SDL_GPUTextureRegion r={.texture=H.proof,.w=H.color_w,.h=H.color_h,.d=1};
+    SDL_GPUTextureTransferInfo dest={buf,0,H.color_w,H.color_h};
+    SDL_DownloadFromGPUTexture(cp,&r,&dest);
+    SDL_EndGPUCopyPass(cp);
+    SDL_GPUFence *f=SDL_SubmitGPUCommandBufferAndAcquireFence(cmd);
+    bool ok=false;
+    if(f && SDL_WaitForGPUFences(H.dev,true,&f,1)){
+        void *data=SDL_MapGPUTransferBuffer(H.dev,buf,false);
+        if(data){
+            ok=SDL_SaveFile(path,data,bytes);
+            SDL_UnmapGPUTransferBuffer(H.dev,buf);
+        }
+    }
+    if(f) SDL_ReleaseGPUFence(H.dev,f);
+    SDL_ReleaseGPUTransferBuffer(H.dev,buf);
+    return ok;
+}
+
+bool render_write_hdr(const char *png) {
+    if (!H.cfg.hdr_proof) return true;
+    if (H.cmd || !H.proof || !H.color_w || !H.color_h) return false;
+    if (!write_hdr_plane(png,"rgba16f",COLOR_AUTO)) return false;
+    if (H.calibration && !H.chart_saved) {
+        if (!write_hdr_plane(png,"scrgb16f",COLOR_SCRGB) ||
+            !write_hdr_plane(png,"pq16f",COLOR_PQ)) return false;
+        H.chart_saved=true;
+    }
+    return true;
+}
+
 bool render_capture_window(uint8_t **rgb, int *w, int *h) {
     if (!H.dev || !H.win || H.cfg.headless || !H.disp_pipe)
         return false;
@@ -4549,7 +4747,7 @@ bool render_capture_window(uint8_t **rgb, int *w, int *h) {
     SDL_GetWindowSizeInPixels(H.win, &pw, &ph);
     if (pw <= 0 || ph <= 0)
         return false;
-    SDL_GPUTextureFormat fmt = render_window_format();
+    SDL_GPUTextureFormat fmt = H.ui_format;
     SDL_GPUTextureCreateInfo ti = {
         .type = SDL_GPU_TEXTURETYPE_2D,
         .format = fmt,
@@ -4570,9 +4768,11 @@ bool render_capture_window(uint8_t **rgb, int *w, int *h) {
         return false;
     }
     present_prepare();
-    display_pass(t, H.disp_pipe, pw, ph, NULL);
-    if (H.overlay)
-        H.overlay(H.cmd, t, pw, ph);
+    if(wide_frame() || H.calibration) color_frame(t,pw,ph,NULL,true);
+    else {
+        display_pass(t, H.disp_pipe, pw, ph, NULL);
+        if (H.overlay) H.overlay(H.cmd, t, pw, ph);
+    }
     SDL_GPUCopyPass *cp = SDL_BeginGPUCopyPass(H.cmd);
     SDL_GPUTextureRegion r = {.texture = t, .w = (Uint32)pw, .h = (Uint32)ph, .d = 1};
     SDL_GPUTextureTransferInfo dst = {tb, 0, (Uint32)pw, (Uint32)ph};
@@ -4758,8 +4958,52 @@ static bool set_present_mode(bool vsync) {
         else if (SDL_WindowSupportsGPUPresentMode(H.dev, H.win, SDL_GPU_PRESENTMODE_IMMEDIATE))
             pm = SDL_GPU_PRESENTMODE_IMMEDIATE;
     }
-    if (!SDL_SetGPUSwapchainParameters(H.dev, H.win, SDL_GPU_SWAPCHAINCOMPOSITION_SDR, pm))
+    SDL_PropertiesID props=SDL_GetWindowProperties(H.win);
+    bool hdr=SDL_GetBooleanProperty(props,SDL_PROP_WINDOW_HDR_ENABLED_BOOLEAN,false);
+    const int request=H.cfg.color.mode;
+    bool capable=SDL_GPUTextureSupportsFormat(H.dev,SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT,
+                     SDL_GPU_TEXTURETYPE_2D,SDL_GPU_TEXTUREUSAGE_COLOR_TARGET|SDL_GPU_TEXTUREUSAGE_SAMPLER);
+    OutputMode choice=COLOR_SDR;
+    if (hdr && capable && request!=COLOR_SDR && !H.cfg.software) {
+        if (request!=COLOR_PQ && SDL_WindowSupportsGPUSwapchainComposition(H.dev,H.win,composition(COLOR_SCRGB)))
+            choice=COLOR_SCRGB;
+        else if (request!=COLOR_SCRGB && SDL_WindowSupportsGPUSwapchainComposition(H.dev,H.win,composition(COLOR_PQ)))
+            choice=COLOR_PQ;
+    }
+    H.refresh_color=false;
+    bool same=H.output==choice && H.output_format!=SDL_GPU_TEXTUREFORMAT_INVALID && H.cfg.vsync==vsync &&
+              H.output_format==SDL_GetGPUSwapchainTextureFormat(H.dev,H.win);
+    if (same && H.last_hdr==hdr && H.last_request==request) return true;
+    H.last_hdr=hdr;
+    H.last_request=request;
+    if (choice!=COLOR_SDR) {
+        if (!SDL_SetGPUSwapchainParameters(H.dev,H.win,composition(choice),pm)) {
+            LOGW("display","HDR unavailable: %s",SDL_GetError());
+            choice=COLOR_SDR;
+        } else {
+            SDL_GPUTextureFormat fmt=SDL_GetGPUSwapchainTextureFormat(H.dev,H.win);
+            if ((choice==COLOR_SCRGB && fmt!=SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT) ||
+                (choice==COLOR_PQ && fmt!=SDL_GPU_TEXTUREFORMAT_R10G10B10A2_UNORM))
+                choice=COLOR_SDR;
+        }
+    }
+    if (choice==COLOR_SDR && !SDL_SetGPUSwapchainParameters(H.dev,H.win,composition(COLOR_SDR),pm))
         return false;
+    H.output=choice;
+    SDL_GPUTextureFormat actual=SDL_GetGPUSwapchainTextureFormat(H.dev,H.win);
+    if (actual!=H.output_format) {
+        if (H.output_pipe) SDL_ReleaseGPUGraphicsPipeline(H.dev,H.output_pipe);
+        H.output_pipe=NULL;
+        H.output_format=actual;
+    }
+    if (choice==COLOR_SDR) release_color_targets();
+    const char *detail=choice==COLOR_SCRGB ? "Linear / Rec.709 / FP16" :
+                       choice==COLOR_PQ ? "ST 2084 / Rec.2020 / 10-bit" :
+                       request==COLOR_SDR ? "sRGB" : !hdr ? "sRGB / OS HDR OFF" : "sRGB / HDR unavailable";
+    snprintf(H.status,sizeof H.status,"%s   %s",render_output_name(),detail);
+    LOGI("display","%s, request=%d format=%d white=%.3f headroom=%.3f",H.status,
+         request,(int)actual,SDL_GetFloatProperty(props,SDL_PROP_WINDOW_SDR_WHITE_LEVEL_FLOAT,1),
+         SDL_GetFloatProperty(props,SDL_PROP_WINDOW_HDR_HEADROOM_FLOAT,1));
     LOGI("render", "present mode: %s", pm == SDL_GPU_PRESENTMODE_VSYNC ? "vsync" :
          pm == SDL_GPU_PRESENTMODE_MAILBOX ? "mailbox" : "immediate");
     return true;
@@ -4829,6 +5073,10 @@ bool render_reconfigure(int scale, const VideoOptions *v) {
 bool render_init(SDL_Window *win, const RenderConfig *cfg) {
     memset(&H, 0, sizeof H);
     H.cfg = *cfg;
+    H.output=COLOR_SDR;
+    H.ui_format=SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+    H.calibration=cfg->calibration;
+    if (!H.cfg.color.paper) H.cfg.color=display_defaults();
     H.S = cfg->software ? 1 : (cfg->scale < 1 ? 1 : cfg->scale);
     H.win = win;
     static const ShaderBlob *const shaders[] = {&k_draw_vert, &k_draw_frag, &k_blit_vert,
@@ -4851,6 +5099,7 @@ bool render_init(SDL_Window *win, const RenderConfig *cfg) {
             LOGE("render", "claim window: %s", SDL_GetError());
             return false;
         }
+        H.ui_format=SDL_GetGPUSwapchainTextureFormat(H.dev,win);
         if (!set_present_mode(cfg->vsync)) return false;
     }
     int W = 1024 * H.S, Ht = 512 * H.S;
@@ -4887,7 +5136,7 @@ bool render_init(SDL_Window *win, const RenderConfig *cfg) {
         ensure_optics();
     H.disp_off_pipe = make_display_pipeline(SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, &k_disp_frag);
     if (win && !cfg->headless)
-        H.disp_pipe = make_display_pipeline(SDL_GetGPUSwapchainTextureFormat(H.dev, win), &k_disp_frag);
+        H.disp_pipe = make_display_pipeline(H.ui_format, &k_disp_frag);
     init_hd_overlay();
 
     /* clear VRAM textures */
@@ -4935,6 +5184,12 @@ void render_shutdown(void) {
     if (stats.uploads || stats.fallback)
         LOGI("render", "Cache hits=%u uploads=%u bypass=%u MMPX=%u evictions=%u peak_bytes=%u deferred=%u",
             stats.hits, stats.uploads, stats.fallback, stats.magnified, stats.evictions, stats.peak, stats.deferred);
+    release_color_targets();
+    if (H.linear_pipe) SDL_ReleaseGPUGraphicsPipeline(H.dev,H.linear_pipe);
+    if (H.preview_pipe) SDL_ReleaseGPUGraphicsPipeline(H.dev,H.preview_pipe);
+    if (H.off_preview_pipe) SDL_ReleaseGPUGraphicsPipeline(H.dev,H.off_preview_pipe);
+    if (H.output_pipe) SDL_ReleaseGPUGraphicsPipeline(H.dev,H.output_pipe);
+    if (H.proof_pipe) SDL_ReleaseGPUGraphicsPipeline(H.dev,H.proof_pipe);
     hd_text_gpu_shutdown(H.dev);
     for (int i = 0; i < 2; ++i) {
         if (H.receivers[i].panel_depth) SDL_ReleaseGPUTexture(H.dev, H.receivers[i].panel_depth);

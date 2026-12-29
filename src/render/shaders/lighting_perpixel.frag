@@ -3,6 +3,7 @@
 // Stage 6 — Modern Per-Pixel Lighting, 2048x2048 Reverse-Z bilinear PCF Flashlight Shadows,
 // Screen-Space Micro-Normal Bump, Energy-Conserving GGX/Fresnel Reflections & Fog.
 #include "oled.glsl"
+#include "display_color.glsl"
 layout(location = 0) noperspective in vec4 v_col;
 layout(location = 1) in vec2 v_uv;
 layout(location = 2) flat in uvec4 v_info;
@@ -548,6 +549,15 @@ void main() {
         // diffuse paint. One shoulder bounds overlapping sources.
         float energy = max(emitters.r, max(emitters.g, emitters.b));
         rgb += emitters * ((1.0 - mapped_peak) * cavity / (1.0 + 2.8 * energy));
+        // Preserve the energy before the SDR shoulder. Native VRAM and
+        // PSX blending still use their original format. Pack the world
+        // into that page, unroll it before the FP16 display resolve.
+        if ((u.flags&512u)!=0u) {
+            vec3 spec=lit_spec/(1.0+0.32*lit_spec);
+            vec3 wide=sqrt(max(vec3(0),floor_rgb*floor_rgb+spec))-0.075;
+            wide+=air/(1.0+air)+emitters*(cavity/(1.0+0.55*energy));
+            rgb=pack_light(sane(wide));
+        }
     }
 
     if (v_view_pos.w > 0.5 && (LIGHT_FLAGS & F_ENABLE_FOG) != 0u && u.fog_end > u.fog_start) {

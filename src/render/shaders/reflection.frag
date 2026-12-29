@@ -340,5 +340,11 @@ void main() {
     sum = valid*(sum + fill) + (0.135 * LAB_SHAFTS)*air/(1.0+0.35*air);
     if (u.traced>0.0) sum+=valid*environment_light(z,coat,plane_slope);
     // Mark temporally resolved section samples for the final filter.
-    o_col = vec4(sum / (1.0 + 2.2 * max(sum.r,max(sum.g,sum.b))), u.traced>1.5 ? -z : z);
+    // Preserve highlight headroom in the FP16 branch.
+    // A near-monochromatic reflection has no neutral specular core.
+    // Roll off that excess before the final grade in either output mode.
+    float peak=max(sum.r,max(sum.g,sum.b));
+    float narrow=smoothstep(0.35,0.84,(peak-max(min(sum.r,sum.g),min(max(sum.r,sum.g),sum.b)))/max(peak,0.01));
+    vec3 resolved=sum/(1.0+mix(u.reserved.x>0.0 ? 1.86 : 2.2,4.2,narrow)*peak);
+    o_col = vec4(resolved, u.traced>1.5 ? -z : z);
 }

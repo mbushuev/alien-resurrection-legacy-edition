@@ -59,6 +59,7 @@ typedef struct Settings {
     int view_distance;       /* fade-to-black distance, % of the game's (100 = original) */
     int internal_scale;      /* GPU internal resolution multiplier */
     VideoOptions video;
+    DisplayColor color;
     bool pgxp, pgxp_cpu, pgxp_cache, pgxp_cull, pgxp_depth, pgxp_world;
     float pgxp_tolerance;
     bool hd_textures;        /* texture pack: high resolution replacements */

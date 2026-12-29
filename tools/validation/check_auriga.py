@@ -15,6 +15,8 @@ parser.add_argument("--compare", type=Path)
 parser.add_argument("--html", type=Path)
 parser.add_argument("--identical", action="store_true")
 parser.add_argument("--require-fullscreen", action="store_true", help="Reject windowed or legacy timing reports")
+parser.add_argument("--require-output", choices=("sdr", "scrgb", "pq"),
+                    help="Check the actual presentation mode, including fallback")
 args = parser.parse_args()
 
 
@@ -72,6 +74,12 @@ def verify(folder):
 
 
 first, keys = verify(args.run)
+if args.require_output:
+    selected = {"sdr": "SDR", "scrgb": "scRGB", "pq": "HDR10 PQ"}[args.require_output]
+    active = first.get("output") or {}
+    require(active.get("composition") == selected, f"Expected {selected}, got {active}")
+    if args.require_output != "sdr":
+        require(active.get("window_hdr"), "HDR not enabled on the window")
 if args.compare:
     second, other = verify(args.compare)
     require(keys == other and all(first[k] == second[k] for k in ("view", "route", "mode")),
@@ -81,7 +89,7 @@ if args.compare:
             print("Changed output", first.get("output"), "->", second.get("output"))
         for setting in ("device", "driver", "backend", "fullscreen", "width", "height", "refresh_hz",
                         "vsync", "scale", "msaa", "af", "texture_filter", "path_tracing", "reflections",
-                        "shadows", "path_shadows", "extra_lights", "flashlight_cues", "contrast", "lens_flares"):
+                        "shadows", "path_shadows", "extra_lights", "flashlight_cues", "contrast", "lens_flares", "color"):
             if first.get(setting) != second.get(setting):
                 print("Changed", setting, first.get(setting), "->", second.get(setting))
         print("Changes from first to second")

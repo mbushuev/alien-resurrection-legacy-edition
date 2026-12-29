@@ -91,7 +91,7 @@ static struct {
     float aspect;
     bool no_vsync;
     bool show_fps;
-    bool trace_av, trace_game, trace_actors, trace_perf, pace_test, window_test, fullscreen_test;
+    bool trace_av, trace_game, trace_actors, trace_perf, pace_test, window_test, fullscreen_test, hdr_proof, calibration;
     bool no_pgxp;
     const char *save_dir;
     const char *import_card;
@@ -166,7 +166,7 @@ void platform_state_done(bool save, bool ok, const char *message) {
     LOGI("state", "frame %ld: %s", g_frame, text);
     if (g_win && g_gpu_ok) {
         toast_state(text, sizeof text, g_cfg.loc_lang, slot, save, ok, message);
-        toast_show(g_win, render_gpu_device(), render_window_format(), text, !ok);
+        toast_show(g_win, render_gpu_device(), render_ui_format(), text, !ok);
     }
 }
 
@@ -1044,6 +1044,7 @@ static void apply_live(void) {
         (settings_profile(c)==PRESET_VANILLA) != (settings_profile(a)==PRESET_VANILLA))
         spu_set_mix(settings_profile(c)==PRESET_VANILLA ? 0 : c->audio_mode,trace_spatial);
     apply_precision(c);
+    render_update_color(&c->color);
     if (!render_live_video(&c->video, c->vsync)) {
         LOGW("overlay", "VSync change failed: %s", SDL_GetError());
         c->vsync = g_cfg.vsync = g_saved.vsync = a->vsync;
@@ -1373,7 +1374,7 @@ static void update_game_overlays(void) {
     AutomapView view;
     g_map_open = g_map_open && automap_view(&view);
     if (g_map_open)
-        toast_prepare(g_win, render_gpu_device(), render_window_format());
+        toast_prepare(g_win, render_gpu_device(), render_ui_format());
     render_set_overlay(toast_frame(g_map_open ? &view : NULL) ? toast_render : NULL);
 }
 
@@ -1383,7 +1384,7 @@ static void update_game_overlays(void) {
 static void run_overlay(void) {
     if (!g_gpu_ok || !g_win)
         return;
-    if (!overlay_open(g_win, render_gpu_device(), render_window_format(), &g_cfg, &g_saved,
+    if (!overlay_open(g_win, render_gpu_device(), render_ui_format(), &g_cfg, &g_saved,
                       settings_path(), &g_overlay_info)) {
         LOGW("overlay", "cannot open the overlay (no GPU device)");
         return;
@@ -1422,6 +1423,8 @@ static void run_overlay(void) {
             default:
                 break;
             }
+            if (e.type==SDL_EVENT_WINDOW_HDR_STATE_CHANGED || e.type==SDL_EVENT_WINDOW_DISPLAY_CHANGED)
+                render_display_changed();
             overlay_event(&e);
         }
         if (result != OVERLAY_OPEN)
@@ -1448,6 +1451,7 @@ static void run_overlay(void) {
             next = now;
     }
     overlay_close();
+    render_calibration(false);
     render_set_overlay(NULL);
     render_hold_display_aspect(false);
     if (result != OVERLAY_QUIT) commit_video();
@@ -1911,7 +1915,11 @@ void platform_vblank(void) {
         case SDL_EVENT_MOUSE_BUTTON_UP:
             g_mouse_buttons &= ~SDL_BUTTON_MASK(e.button.button);
             break;
+        case SDL_EVENT_WINDOW_HDR_STATE_CHANGED:
+            if(g_win && e.window.windowID==SDL_GetWindowID(g_win)) render_display_changed();
+            break;
         case SDL_EVENT_WINDOW_DISPLAY_CHANGED:
+            if(g_win && e.window.windowID==SDL_GetWindowID(g_win)) render_display_changed();
             if (g_win && e.window.windowID == SDL_GetWindowID(g_win))
                 update_pacing(!opt.no_vsync);
             break;
@@ -2063,6 +2071,9 @@ static void parse_args(int argc, char **argv) {
                    "  --auriga-reference      omit flashlight cues or the mist study effects\n"
                    "  --auriga        live cinematic through campaign sections (US disc)\n"
                    "  --auriga-study  separate fog and moving point light study\n"
+                   "  --output auto|sdr|scrgb|pq  requested display encoding, falls back to SDR\n"
+                   "  --hdr-proof       --auriga-capture with linear FP16 data and SDR previews\n"
+                   "  --calibration     display OLED reference patches\n"
                    "  --auriga-displays  10 s chase then 18 s hall monitor and reflection study\n"
                    "  --auriga-stress  pursuit and explosion (21 s)\n"
                    "  --auriga-stress-v1  archived hall sweep (28 s)\n"
@@ -2381,6 +2392,18 @@ static void parse_args(int argc, char **argv) {
         } else if (!strcmp(a, "--sharp")) {
             g_cfg.smooth = false;
             g_cfg.video.scaler = SCALE_NEAREST;
+        } else if (!strcmp(a,"--output")) {
+            if (!v) fatal("Missing --output mode");
+            if (!strcmp(v,"auto")) g_cfg.color.mode=COLOR_AUTO;
+            else if (!strcmp(v,"sdr")) g_cfg.color.mode=COLOR_SDR;
+            else if (!strcmp(v,"scrgb")) g_cfg.color.mode=COLOR_SCRGB;
+            else if (!strcmp(v,"pq")) g_cfg.color.mode=COLOR_PQ;
+            else fatal("Unknown --output encoding: %s",v);
+            ++i;
+        } else if (!strcmp(a,"--hdr-proof")) {
+            opt.hdr_proof=true;
+        } else if (!strcmp(a,"--calibration")) {
+            opt.calibration=true;
         } else if (!strcmp(a, "--fullscreen")) {
             opt.fullscreen_test = true;
             g_cfg.fullscreen = true;
@@ -2718,6 +2741,7 @@ int main(int argc, char **argv) {
         if (!strncmp(argv[i],"--auriga",8)) { auriga_preset();break; }
     }
     parse_args(argc, argv);
+    if (opt.hdr_proof && !auriga_capture) fatal("--hdr-proof requires --auriga-capture");
     if (auriga_report_dir) {
         if (!auriga_show || !opt.save_dir || opt.software || opt.pace_test ||
             opt.trace_perf || opt.nshots || opt.nstates || opt.npokes || opt.record.count ||
@@ -2908,7 +2932,8 @@ int main(int argc, char **argv) {
              g_vsync_paced ? "vsync paced" : "timer paced, vsync presentation");
     }
     if (want_gpu) {
-        RenderConfig rc = {.video = g_cfg.video, .scale = opt.render_scale, .software = opt.software,
+        RenderConfig rc = {.color=g_cfg.color, .hdr_proof=opt.hdr_proof, .calibration=opt.calibration,
+                           .video = g_cfg.video, .scale = opt.render_scale, .software = opt.software,
                            .headless = opt.headless, .smooth = opt.smooth,
                            .vsync = !opt.no_vsync, .vsync_paced = g_vsync_paced, .trace_perf = opt.trace_perf || (auriga_report_dir && !auriga_capture)};
         static char driver[16]; /* the API this run uses (the overlay compares) */

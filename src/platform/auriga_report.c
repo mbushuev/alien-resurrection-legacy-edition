@@ -88,6 +88,7 @@ void auriga_report_snapshot(void) {
     uint8_t *pixels=NULL;
     int w=0,h=0;
     if (!render_capture(&pixels,&w,&h)) fatal("AURIGA readback failed");
+    if(!render_write_hdr(path)) fatal("AURIGA HDR capture failed: %s",path);
     int result=png_write_rgb(path,pixels,w,h);
     free(pixels);
     if (result) fatal("AURIGA image write failed: %s",path);
@@ -176,9 +177,9 @@ void auriga_report_finish(SDL_Window *window,const Settings *s,double target,boo
         SDL_GPUDevice *dev=render_gpu_device();
         bool linear=SDL_WindowSupportsGPUSwapchainComposition(dev,window,SDL_GPU_SWAPCHAINCOMPOSITION_HDR_EXTENDED_LINEAR);
         bool pq=SDL_WindowSupportsGPUSwapchainComposition(dev,window,SDL_GPU_SWAPCHAINCOMPOSITION_HDR10_ST2084);
-        fprintf(out,",\"output\":{\"composition\":\"SDR\",\"sdl_format\":%u,"
+        fprintf(out,",\"output\":{\"composition\":\"%s\",\"sdl_format\":%u,"
                     "\"supports_hdr_linear\":%s,\"supports_hdr10_pq\":%s,\"window_hdr\":",
-                (unsigned)format,linear?"true":"false",pq?"true":"false");
+                render_output_name(),(unsigned)format,linear?"true":"false",pq?"true":"false");
         if (SDL_HasProperty(props,SDL_PROP_WINDOW_HDR_ENABLED_BOOLEAN))
             fputs(SDL_GetBooleanProperty(props,SDL_PROP_WINDOW_HDR_ENABLED_BOOLEAN,false)?"true":"false",out);
         else fputs("null",out);
@@ -188,6 +189,9 @@ void auriga_report_finish(SDL_Window *window,const Settings *s,double target,boo
         if (isfinite(headroom) && headroom>0) fprintf(out,",\"headroom\":%.4f",headroom);
         fputc('}',out);
     } else fputs(",\"output\":null",out);
+    fprintf(out,",\"color\":{\"requested\":%d,\"peak_nits\":%d,\"paper_white\":%d,"
+                "\"hud_nits\":%d,\"highlight_knee\":%d,\"near_black\":%d,\"exposure_tenths\":%d}",
+            s->color.mode,s->color.peak,s->color.paper,s->color.hud,s->color.knee,s->color.black,s->color.exposure);
     fprintf(out,",\"driver\":"); json_string(out,SDL_GetGPUDeviceDriver(render_gpu_device()));
     fprintf(out,",\"mode\":\"%s\",\"view\":\"%s\",\"complete\":%s,\"consistent_output\":%s,"
                 "\"target_hz\":%.6f,\"refresh_hz\":%.3f,\"vsync\":%d,\"scale\":%d,\"msaa\":%d,"

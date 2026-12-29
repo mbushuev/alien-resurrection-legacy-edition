@@ -33,6 +33,8 @@ void *render_compile_hlsl(const char *src, const char *profile, size_t *size);
 
 typedef struct RenderConfig {
     VideoOptions video;
+    DisplayColor color;
+    bool hdr_proof, calibration;
     int scale;          /* internal resolution multiplier (1 = native) */
     bool software;      /* use the software rasterizer, GPU only presents */
     bool headless;      /* no window: render offscreen (screenshots) */
@@ -72,6 +74,13 @@ int render_add_image(const void *rgba, int w, int h, int pitch);
 void render_load_texture_pack(const char *dir);
 SDL_GPUDevice *render_gpu_device(void);
 SDL_GPUTextureFormat render_window_format(void);
+SDL_GPUTextureFormat render_ui_format(void);
+void render_update_color(const DisplayColor *settings);
+void render_display_changed(void);
+const char *render_output_name(void);
+const char *render_output_status(void);
+void render_calibration(bool enabled);
+bool render_write_hdr(const char *png_path);
 /* Read back the window contents (game image + overlay) at the window's
  * pixel size as RGB24 (caller frees). */
 bool render_capture_window(uint8_t **rgb, int *w, int *h);

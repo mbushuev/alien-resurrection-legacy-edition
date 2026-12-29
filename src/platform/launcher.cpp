@@ -108,6 +108,8 @@ struct Launcher {
     int script_tick = 0;
 
     /* in-game overlay */
+    bool calibrating = false;
+    int colour_row = 0;
     bool ingame = false;
     bool imgui_ready = false;   /* the overlay's ImGui context exists */
     OverlayInfo info = {};
@@ -1101,6 +1103,85 @@ void description(ImDrawList *dl, const ImRect &r) {
 }
 
 /* ---- settings page ---- */
+struct ColourControl {
+    const char *name;
+    int DisplayColor::*value;
+    int lo, hi, step;
+    const char *units, *description;
+};
+static const ColourControl controls[] = {
+    {"Peak luminance", &DisplayColor::peak, 300,4000,50,"%.0f nit",
+     "Match the brightest small highlights your HDR panel can show."},
+    {"Paper white", &DisplayColor::paper, 80,300,5,"%.0f nit",
+     "Sets ordinary white in HDR. Lower this if the whole scene is bright."},
+    {"HUD luminance", &DisplayColor::hud, 40,300,5,"%.0f nit",
+     "White level of HD text, HUD and menus, independent of the scene."},
+    {"Highlight roll-off", &DisplayColor::knee, 20,90,5,"%.0f",
+     "Higher values delay compression of bright highlights."},
+    {"Near black", &DisplayColor::black, -20,20,1,"%.0f",
+     "Adjust the first shadow steps. Absolute black stays black."},
+    {"Exposure", &DisplayColor::exposure, -20,20,1,"%.1f EV",
+     "Manual scene exposure in stops. Does not affect the interface."}
+};
+static float colour_scale(int i) { return i==5 ? 0.1f : 1.f; }
+
+void draw_colour_settings(Settings *c) {
+    section("HDR / OLED");
+    static const char *const names[]={"Auto","SDR","scRGB","HDR10 PQ"};
+    if (choice("Output mode",&c->color.mode,names,4,
+               "Auto uses HDR only when the system and display support it. Otherwise the game uses SDR."))
+        mark(&c->color.mode);
+    if (L.ingame) {
+        section(render_output_status());
+        if (row("Calibration chart","Compare black, grey, white, HUD and highlight steps. Use arrows to adjust.").pressed) {
+            L.calibrating=true;
+            L.colour_row=0;
+        }
+    }
+    for (int i=0;i<6;i++) {
+        if (i==0) begin_children(c->color.mode!=COLOR_SDR);
+        auto &ctl=controls[i];
+        int *field=&(c->color.*ctl.value);
+        float k=colour_scale(i), v=k*(*field);
+        if (slider(ctl.name,&v,k*ctl.lo,k*ctl.hi,k*ctl.step,ctl.units,ctl.description)) {
+            *field=(int)lroundf(v/k);
+            mark(field);
+        }
+        if (i==3) end_children();
+    }
+    if(row("Reset display settings","Restore only HDR, OLED and exposure defaults.").pressed) {
+        c->color=display_defaults();
+        mark(&c->color);
+    }
+}
+
+void draw_calibration(ImDrawList *dl) {
+    DisplayColor &color=L.cfg->color;
+    int &idx=L.colour_row;
+    if(nav_up()) idx=(idx+5)%6;
+    if(nav_down()) idx=(idx+1)%6;
+    auto &ctl=controls[idx];
+    int &v=color.*ctl.value;
+    int step=int(key_right())-int(key_left());
+    if(step) {
+        v=SDL_clamp(v+step*ctl.step,ctl.lo,ctl.hi);
+        mark(&v);
+    }
+    float unit=L.U;
+    auto text=[&](const char *s,float y,ImU32 col,float sz){
+        float fs=sz*unit;
+        dl->AddText(L.f_label,fs,ImVec2((L.S.x-text_size(L.f_label,fs,s).x)*.5f,L.S.y*y),col,s);
+    };
+    text(render_output_status(),.028f,C_ACCENT,18);
+    text(tr("Black steps     /     Grey     /     White and HUD     /     Peak     /     RGB"),.069f,C_TEXT,16);
+    char number[50],caption[180];
+    snprintf(number,sizeof number,tr(ctl.units),double(v*colour_scale(idx)));
+    snprintf(caption,sizeof caption,"%d / 6     %s     <  %s  >",idx+1,tr(ctl.name),number);
+    text(caption,.866f,C_ACCENT,22);
+    text(tr("Up / Down to select     Left / Right to change     Esc to return"),.929f,C_TEXT,16);
+    if (nav_back() || nav_accept()) { L.calibrating=false; save_if_dirty(); }
+}
+
 void draw_settings(ImDrawList *dl) {
     Settings *c = L.cfg;
     nav_begin();
@@ -1253,6 +1334,7 @@ void draw_settings(ImDrawList *dl) {
         }
         ImGui::EndDisabled();
     }
+    draw_colour_settings(c);
     section("GRAPHICS");
     ImGui::BeginDisabled(hw_only);
     hw_only_tag();
@@ -2008,6 +2090,12 @@ void frame() {
     wf |= ImGuiWindowFlags_NoNav;
     ImGui::Begin("launcher", nullptr, wf);
     ImDrawList *bg = ImGui::GetBackgroundDrawList();
+    if (L.ingame) render_calibration(L.calibrating);
+    if (L.ingame && L.calibrating) {
+        draw_calibration(ImGui::GetWindowDrawList());
+        ImGui::End();
+        return;
+    }
     if (L.ingame) {
         /* the paused game stays visible behind the menu */
         bg->AddRectFilled(ImVec2(0, 0), L.S, IM_COL32(0, 0, 0, L.page == PAGE_MAIN ? 165 : 185));
@@ -2264,6 +2352,7 @@ extern "C" bool overlay_open(SDL_Window *win, SDL_GPUDevice *dev, SDL_GPUTexture
     io.ClearInputKeys();
     io.ClearInputMouse();
     L.ingame = true;
+    L.calibrating=false;
     L.page = PAGE_MAIN;
     L.menu_sel = 0;
     L.quit_sel = 0;

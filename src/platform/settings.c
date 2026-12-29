@@ -174,6 +174,7 @@ void settings_defaults(Settings *s) {
     s->pgxp_tolerance = 2.0f;
     s->hd_textures = false;
     s->vsync = true;
+    s->color = display_defaults();
     snprintf(s->gpu_driver, sizeof s->gpu_driver, "auto");
     s->smooth = false;
     s->extra_ammo = false;
@@ -523,6 +524,13 @@ bool settings_load(Settings *s, const char *path) {
             else if (!strcmp(k, "fmv_scaler")) s->video.fmv_scaler = clampi(video_option(v,scaler_names),0,SCALE_LANCZOS);
             else if (!strcmp(k, "downsample")) s->video.downsample = clampi(video_option(v,downsample_names),0,DOWN_LANCZOS);
             else if (!strcmp(k, "hd_textures")) s->hd_textures = parse_bool(v);
+            else if (!strcmp(k, "output_mode")) s->color.mode = clampi(atoi(v), 0, 3);
+            else if (!strcmp(k, "peak_nits")) s->color.peak = clampi(atoi(v), 300, 4000);
+            else if (!strcmp(k, "paper_white")) s->color.paper = clampi(atoi(v), 80, 300);
+            else if (!strcmp(k, "hud_nits")) s->color.hud = clampi(atoi(v), 40, 300);
+            else if (!strcmp(k, "highlight_knee")) s->color.knee = clampi(atoi(v), 20, 90);
+            else if (!strcmp(k, "near_black")) s->color.black = clampi(atoi(v), -20, 20);
+            else if (!strcmp(k, "exposure_tenths")) s->color.exposure = clampi(atoi(v), -20, 20);
             else if (!strcmp(k, "vsync")) s->vsync = parse_bool(v);
             else if (!strcmp(k, "smooth")) s->smooth = parse_bool(v);
             else if (!strcmp(k, "fullscreen")) s->fullscreen = parse_bool(v);
@@ -660,6 +668,9 @@ bool settings_save(const Settings *s, const char *path) {
             tf[s->widescreen], s->aspect_w, s->aspect_h, fov, s->view_distance, s->internal_scale,
             tf[s->pgxp], tf[s->hd_textures], tf[s->vsync], tf[s->smooth], tf[s->fullscreen], tf[s->show_fps],
             s->gpu_driver, s->rt_software ? "software" : "auto");
+    fprintf(f, "output_mode = %d\npeak_nits = %d\npaper_white = %d\nhud_nits = %d\nhighlight_knee = %d\nnear_black = %d\nexposure_tenths = %d\n",
+            s->color.mode, s->color.peak, s->color.paper, s->color.hud,
+            s->color.knee, s->color.black, s->color.exposure);
     const VideoOptions *v = &s->video;
     fprintf(f, "pgxp_world = %s\n", tf[s->pgxp_world]);
     fprintf(f, "pgxp_cpu = %s\npgxp_cull = %s\npgxp_cache = %s\npgxp_depth = %s\npgxp_tolerance = %.3f\n",

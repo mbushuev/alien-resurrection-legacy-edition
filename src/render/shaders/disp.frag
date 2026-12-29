@@ -1,6 +1,7 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "oled.glsl"
+#include "display_color.glsl"
 layout(location = 0) in vec2 v_uv;
 layout(location = 0) out vec4 o_col;
 layout(set = 2, binding = 0) uniform sampler2D vram;
@@ -12,7 +13,9 @@ layout(set = 2, binding = 5) uniform sampler2D reflections;
 layout(set = 3, binding = 0) uniform DUni {
     vec4 rect;
     float scale; uint rgb24; uint filter_id; uint downsample;
-    vec2 output_size; float glow; uint fx; // glow, weapon coverage, reflections
+    vec2 output_size; float glow; uint fx;
+    vec4 levels; // peak nits, paper white nits, knee, near black multiplier
+    vec4 gain;   // manual linear exposure
 } u;
 #include "common.glsl"
 
@@ -145,8 +148,54 @@ vec3 grade_scene(vec3 c, vec2 uv) {
     return result + LAB_GRAIN*noise*smoothstep(0.0,0.014,peak)*(1.0-luma);
 }
 
+// PSX codes carry a compact highlight shoulder. Keep the existing OLED
+// toe for diffuse detail. The scene-linear path has its own highlight
+// branch and receives radiance before any SDR display clipping.
+vec3 hdr_scene(vec3 code,vec2 uv) {
+    vec3 lighting=vec3(0),reflected=vec3(0);
+    if ((u.fx&1u)!=0u) {
+        float visible=1.;
+        if ((u.fx&2u)!=0u) {
+            vec2 xy=vec2(mod(u.rect.x,384.0),u.rect.y)+uv*u.rect.zw;
+            visible-=smoothstep(0.0,0.78,texture(weapon_mask,xy/vec2(384,240)).r);
+        }
+        float peak=max3(code);
+        float sat=peak-min(code.r,min(code.g,code.b));
+        vec3 glow=.70*texture(glow_near,uv).rgb+.50*texture(glow_wide,uv).rgb;
+        float relief=mix(.13,1.,smoothstep(.015,.26,peak));
+        lighting=visible*(glow*(1.65*LAB_BLOOM*u.glow)*(1.-.97*smoothstep(.1,.4,sat))
+                  +texture(optics,uv).rgb*mix(.58,1.,relief));
+        if((u.fx&4u)!=0u) reflected=visible*texture(reflections,uv).rgb;
+    }
+    // Translate deltas authored in display codes into linear light at
+    // their receiver. Diffuse fill and reflection do not amplify one
+    // another. Limit saturated indirect energy on matt dark surfaces.
+    float room=1.-max3(code);
+    vec3 base=linear_srgb(code);
+    vec3 halo=max(linear_srgb(code+lighting*room)-base,vec3(0));
+    vec3 spec=linear_srgb(code+reflected*(0.96*room/(room+max(.23,max3(reflected)))))-base;
+    vec3 ambient=sane(base+halo+spec);
+    vec3 low=ambient;
+    if((u.fx&8u)!=0u) low=linear_srgb(grade_scene(encode_srgb(ambient),uv));
+    vec3 hot=linear_srgb(unpack_light(code))+halo+max(vec3(0),spec);
+    // Blend by radiance rather than one saturated channel. Blue and red
+    // paint should not trigger white emitter expansion in the shadows.
+    float lum=dot(ambient,vec3(.2126,.7152,.0722));
+    float source=smoothstep(.13,.55,lum);
+    vec3 scene=mix(low,hot,source);
+    scene=sane(scene*u.gain.x);
+    scene*=mix(u.levels.w,1.,smoothstep(0.,.035,max3(scene)));
+    return roll_peak(scene*u.levels.y,u.levels.x,min(u.levels.y*(.45+u.levels.z),.85*u.levels.x));
+}
+
 void main() {
     resolve_scene();
+    if ((u.fx&192u)==192u) {
+        vec3 scene=hdr_scene(clamp(o_col.rgb,0.,1.),v_uv);
+        if ((u.fx&32u)!=0u) scene*=pow(float((u.fx>>8u)&255u)/255.,2.2);
+        o_col=vec4(sane(scene),1.);
+        return;
+    }
     if ((u.fx & 1u) != 0u) {
         vec3 original = o_col.rgb;
         vec4 lens = texture(optics, v_uv);
@@ -191,6 +240,13 @@ void main() {
         if ((u.fx & 16u) != 0u)
             o_col.rgb=mix(original,o_col.rgb,smoothstep(0.27,0.30,min(v_uv.y,1.0-v_uv.y)));
     }
+    if ((u.fx&128u)!=0u && (u.gain.x!=1.0 || u.levels.w!=1.0)) {
+        vec3 lin=linear_srgb(o_col.rgb)*u.gain.x;
+        lin*=mix(u.levels.w,1.0,smoothstep(0.0,0.035,max3(lin)));
+        o_col.rgb=encode_srgb(clamp(lin,0.0,1.0));
+    }
+    // Title, menu, legacy and unlit backgrounds retain their SDR appearance.
+    if ((u.fx&64u)!=0u) o_col.rgb=linear_srgb(o_col.rgb)*u.levels.y;
     // Transition opacity only. Colour and contrast are shared with gameplay.
     if ((u.fx&32u)!=0u) o_col.rgb*=float((u.fx>>8u)&255u)/255.;
 }

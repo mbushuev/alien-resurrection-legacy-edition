@@ -38,6 +38,8 @@ int main(int argc, char **argv) {
     fclose(f);
     Settings s, t;
     settings_defaults(&s);
+    assert(s.color.mode == COLOR_AUTO && s.color.peak == 800 && s.color.paper == 120);
+    assert(s.color.hud == 100 && s.color.knee == 55 && !s.color.black && !s.color.exposure);
     assert(s.crosshair == 4 && s.dynamic_shadows && s.path_shadows);
     assert(settings_profile(&s) == PRESET_VANILLA && !s.extras);
     assert(settings_load(&s,argv[1]) && s.automap && s.enemy_damage_pct == 33);
@@ -100,6 +102,7 @@ int main(int argc, char **argv) {
     assert(s.cpu_pct == 100);
     assert(s.audio_mode == 1);
     s.audio_mode = 2;
+    s.color = (DisplayColor){COLOR_PQ, 1050, 125, 90, 65, -3, 2};
     s.crosshair = 3;
     s.lens_flares = false;
     s.contrast_lighting = false;
@@ -113,6 +116,7 @@ int main(int argc, char **argv) {
     assert(settings_save(&s,argv[1]));
     settings_defaults(&t);
     assert(settings_load(&t,argv[1]));
+    assert(!memcmp(&s.color,&t.color,sizeof s.color));
     assert(!memcmp(&s.video,&t.video,sizeof s.video) && t.pgxp_depth && !t.pgxp_world && t.extras && t.automap);
     assert(t.legacy_60 && t.legacy_balance);
     assert(modern_pad_active(&t) && t.invert_stick_y && t.stick_direct);
