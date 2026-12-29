@@ -246,54 +246,61 @@ void main() {
         // on the true normal, including its material Fresnel response.
         // Blend back to the receiver plane for cross-lighting. A
         // wall fixture must not project its footprint along a floor.
-        float aligned = smoothstep(0.82,0.96,-dot(D,n));
-        vec3 tangent = delta - n*facing;
-        float reach = extent*1.16 + 0.26*mix(facing,local.z,aligned);
-        float radial = mix(dot(tangent,tangent),dot(local.xy,local.xy),aligned)/(reach*reach);
-        // Project the specular ray onto the actual rectangular light.
-        // On a miss, solve for the closest point of the projected
-        // rectangle instead of rounding both ends to the same radius.
-        vec2 half_size = vec2(light.axis_u.w, light.axis_v.w);
-        float projected = dot(delta,ray);
-        vec2 along = vec2(dot(ray,T),dot(ray,B));
-        vec2 offset = clamp(local.xy+along*max(0.0,projected),-half_size,half_size);
-        // Constrained least squares in the plane normal to the ray.
-        for (int pass_i=0; pass_i<2; ++pass_i) {
-            float t = (projected + along.y*offset.y + along.x*local.x) / max(0.001,1.0-along.x*along.x);
-            offset.x = clamp(local.x+along.x*max(0.0,t),-half_size.x,half_size.x);
-            t = (projected + along.x*offset.x + along.y*local.y) / max(0.001,1.0-along.y*along.y);
-            offset.y = clamp(local.y+along.y*max(0.0,t),-half_size.y,half_size.y);
+        float response = 0.0;
+        if (coat > 0.0 && u.specular > 0.0) {
+            float aligned = smoothstep(0.82,0.96,-dot(D,n));
+            vec3 tangent = delta - n*facing;
+            float reach = extent*1.16 + 0.26*mix(facing,local.z,aligned);
+            float radial = mix(dot(tangent,tangent),dot(local.xy,local.xy),aligned)/(reach*reach);
+            vec2 half_size = vec2(light.axis_u.w, light.axis_v.w);
+            // A thin strip has less angular coverage than a square
+            // panel. Spread its response across the roughness footprint.
+            float strip = 1.0-min(half_size.x,half_size.y)/max(1.0,max(half_size.x,half_size.y));
+            // Concentrate the mirror core on polished steel, preserving
+            // the rough shoulder and the footprint of the actual lamp.
+            float focus = u.traced>1.5 ? smoothstep(0.14,0.91,coat) : 0.0;
+            float projected = dot(delta,ray);
+            float spec = 0.0;
+            // Project the specular ray onto the actual rectangular light.
+            // On a miss, solve for the closest point of the projected
+            // rectangle instead of rounding both ends to the same radius.
+            // The projected smoothstep below is zero behind the ray.
+            if (projected > 0.0) {
+                vec2 along = vec2(dot(ray,T),dot(ray,B));
+                vec2 offset = clamp(local.xy+along*max(0.0,projected),-half_size,half_size);
+                // Constrained least squares in the plane normal to the ray.
+                for (int pass_i=0; pass_i<2; ++pass_i) {
+                    float t = (projected + along.y*offset.y + along.x*local.x) / max(0.001,1.0-along.x*along.x);
+                    offset.x = clamp(local.x+along.x*max(0.0,t),-half_size.x,half_size.x);
+                    t = (projected + along.x*offset.x + along.y*local.y) / max(0.001,1.0-along.y*along.y);
+                    offset.y = clamp(local.y+along.y*max(0.0,t),-half_size.y,half_size.y);
+                }
+                vec3 to_patch = delta + offset.x*T + offset.y*B;
+                vec3 miss = to_patch - ray*max(0.0,dot(to_patch,ray));
+                float width = extent*0.24 + dist*(mix(0.078,0.034,coat)+0.040*strip);
+                width *= 1.0-0.39*focus;
+                float q = dot(miss,miss)/(width*width);
+                spec = smoothstep(0.0,extent*0.5,projected)/((1.0+q)*(1.0+q));
+            }
+            float pool = 1.0/((1.0+radial)*(1.0+radial));
+            // Include the broad reflection under long fluorescent tubes.
+            // On end-on views their narrow image alone loses most of the
+            // energy to the housing. Keep the skirt local to the footprint.
+            float footprint_lobe = (0.36 + (0.42 + 0.15*aligned)*strip*strip)*pool;
+            spec *= 1.0+0.52*focus;
+            float lobe = footprint_lobe + 0.88*spec;
+            float falloff = 1.0-mix(nv,clamp(abs(dot(incoming,D)),0.0,1.0),aligned);
+            float energy = footprint_lobe * (0.16 + 0.84*falloff*falloff) + 0.88*spec*fresnel;
+            // Suppress long low-intensity tails on rough panels.
+            float glossy = u.specular * energy * smoothstep(0.0,0.075,lobe) * coat *
+                           (extent/(extent+0.055*dist)) * smoothstep(0.0,extent*0.65,facing) * sqrt(emit);
+            // Concentrate the extra energy at the image of the lamp.
+            // Leave the rough, weak skirt alone to keep unlit decking matte.
+            response = glossy * LAB_REFLECTION * (2.04 + 1.72*smoothstep(0.04,0.38,lobe));
+            // A small luminous strip has little diffuse footprint but can
+            // remain visible at grazing angles well beyond the near field.
+            response *= 1.0 + 0.42*smoothstep(0.70,2.4,range)*smoothstep(0.05,0.42,spec);
         }
-        vec3 to_patch = delta + offset.x*T + offset.y*B;
-        vec3 miss = to_patch - ray*max(0.0,dot(to_patch,ray));
-        // A thin strip has less angular coverage than a square
-        // panel. Spread its response across the roughness footprint.
-        float strip = 1.0-min(half_size.x,half_size.y)/max(1.0,max(half_size.x,half_size.y));
-        float width = extent*0.24 + dist*(mix(0.078,0.034,coat)+0.040*strip);
-        // Concentrate the mirror core on polished steel, preserving
-        // the rough shoulder and the footprint of the actual lamp.
-        float focus = u.traced>1.5 ? smoothstep(0.14,0.91,coat) : 0.0;
-        width *= 1.0-0.39*focus;
-        float q = dot(miss,miss)/(width*width);
-        float spec = smoothstep(0.0,extent*0.5,projected)/((1.0+q)*(1.0+q));
-        float pool = 1.0/((1.0+radial)*(1.0+radial));
-        // Include the broad reflection under long fluorescent tubes.
-        // On end-on views their narrow image alone loses most of the
-        // energy to the housing. Keep the skirt local to the footprint.
-        float footprint_lobe = (0.36 + (0.42 + 0.15*aligned)*strip*strip)*pool;
-        spec *= 1.0+0.52*focus;
-        float lobe = footprint_lobe + 0.88*spec;
-        float falloff = 1.0-mix(nv,clamp(abs(dot(incoming,D)),0.0,1.0),aligned);
-        float energy = footprint_lobe * (0.16 + 0.84*falloff*falloff) + 0.88*spec*fresnel;
-        // Suppress long low-intensity tails on rough panels.
-        float glossy = u.specular * energy * smoothstep(0.0,0.075,lobe) * coat *
-                       (extent/(extent+0.055*dist)) * smoothstep(0.0,extent*0.65,facing) * sqrt(emit);
-        // Concentrate the extra energy at the image of the lamp.
-        // Leave the rough, weak skirt alone to keep unlit decking matte.
-        float response = glossy * LAB_REFLECTION * (2.04 + 1.72*smoothstep(0.04,0.38,lobe));
-        // A small luminous strip has little diffuse footprint but can
-        // remain visible at grazing angles well beyond the near field.
-        response *= 1.0 + 0.42*smoothstep(0.70,2.4,range)*smoothstep(0.05,0.42,spec);
         if (weight*max(response,irradiance) < 0.00015) continue;
         vec3 local_n = vec3(dot(T,n),dot(B,n),dot(D,n));
         float vis = visibility(i,local,local_n,extent);

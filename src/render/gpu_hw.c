@@ -2506,6 +2506,10 @@ static void emit(const HwVertex *v, int n, uint32_t flags, uint16_t tpage,
         // TPage only occupies bits 0..8. Bits 29..31 already belong
         // to the panel atlas page masks and flashlight casters.
         uint32_t panel = source && source->texels ? 1u<<15 : 0;
+        // Bits 13:14 encode a constant nearest alpha class. A mixed tile
+        // or a single hole must retain the per-fragment classification.
+        if (passes == (TEX_COVERED | TEX_SOLID)) panel |= 0x2000u;
+        if (passes == (TEX_COVERED | TEX_BLEND)) panel |= 0x4000u;
         for (int i = 0; i < n; i++)
             H.verts[first + (uint32_t)i].info[0] |= panel | 1u << 23 | (material ? 1u << 25 : 0u) |
                 (H.cfg.video.texture_filter == TEX_JINC ? 1u << 24 : 0u);

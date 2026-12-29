@@ -34,10 +34,12 @@ void texcache_write(int x, int y, int w, int h, bool gpu_only);
 void texcache_copy(int x, int y, int w, int h, int dx, int dy);
 /* For a textured PS1 semi-transparent primitive, which passes can
  * produce any fragments? Unknown VRAM must keep both. */
-enum { TEX_SOLID = 1, TEX_BLEND = 2, TEX_BOTH = TEX_SOLID | TEX_BLEND };
+enum { TEX_SOLID = 1, TEX_BLEND = 2, TEX_BOTH = TEX_SOLID | TEX_BLEND, TEX_COVERED = 4 };
 SDL_GPUTexture *texcache_get(const uint16_t *vram, uint16_t page, uint16_t clut,
                               uint32_t rect, bool prominent, unsigned *passes);
-/* Optional companion map keyed and invalidated with the decoded colour. */
+/* Optional companion map keyed and invalidated with the decoded colour.
+ * Only this API also reports TEX_COVERED for tiles without transparent
+ * holes. Combined with a single pass this implies constant mask/alpha. */
 SDL_GPUTexture *texcache_surface(const uint16_t *vram, uint16_t page, uint16_t clut,
                                 uint32_t rect, bool prominent, unsigned *passes,
                                 CacheUpload upload_map, SDL_GPUTexture **map);

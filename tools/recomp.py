@@ -78,15 +78,15 @@ class FuncEmitter:
         if (i.mnem in ("addu", "or") and (not i.rs or not i.rt)) or (
                 i.mnem in ("addi", "addiu", "ori") and not (i.word & 0xffff)):
             source = i.rs if i.op else i.rs or i.rt
-            return (f"{{ uint32_t v_ = {expr}; if (unlikely(g_pgxp)) "
+            return (f"{{ uint32_t v_ = {expr}; if (g_pgxp) "
                     f"g_pgxp_gpr[{dst}] = g_pgxp_gpr[{source}]; {self.W(dst, 'v_')} }}")
         # These instructions have no tag-producing path in pgxp_tagged_alu.
         if (i.mnem in ("lui", "slt", "sltu", "slti", "sltiu", "xor", "xori", "nor", "mfhi", "mflo")
                 or (i.op and not i.rs)):
-            return (f"{{ uint32_t v_ = {expr}; if (unlikely(g_pgxp)) "
+            return (f"{{ uint32_t v_ = {expr}; if (g_pgxp) "
                     f"g_pgxp_gpr[{dst}] = (PgxpWord){{0}}; {self.W(dst, 'v_')} }}")
         # Read both operands before a write to either source register.
-        return (f"{{ uint32_t v_ = {expr}; if (unlikely(g_pgxp)) "
+        return (f"{{ uint32_t v_ = {expr}; if (g_pgxp) "
                 f"shadow_alu({hx(i.word)}, {i.rs}, {i.rt if i.op == 0 else 0}, {dst}, {self.R(i.rs)}, {self.R(i.rt)}, v_); "
                 f"{self.W(dst, 'v_')} }}")
 
@@ -108,7 +108,7 @@ class FuncEmitter:
                 return ""
             expr = f"shadow_load({hx(i.word)}, {address}, NULL)"
             action = f"sh_ = {expr}" if wr_override else f"g_pgxp_gpr[{rt}] = {expr}"
-            return f"if (unlikely(g_pgxp)) {action};"
+            return f"if (g_pgxp) {action};"
 
         k = i.kind
         if k == "alu":
@@ -184,7 +184,7 @@ class FuncEmitter:
             fn = {"sb": "MEM_W8", "sh": "MEM_W16", "sw": "MEM_W32",
                   "swl": "mem_swl", "swr": "mem_swr"}
             return (f"{{ uint32_t a_ = {ea}; {fn[m]}(a_, {R(rt)}); "
-                    f"if (unlikely(g_pgxp)) shadow_store({hx(i.word)}, a_); }}")
+                    f"if (g_pgxp) shadow_store({hx(i.word)}, a_); }}")
         if k == "lwc2":
             if 12 <= rt <= 15:
                 return (f"{{ uint32_t a_ = {ea}; gte_write_data(c, {rt}, "
@@ -253,7 +253,7 @@ class FuncEmitter:
                 code += self.emit_simple(nxt) + " "
                 if i.rt not in wr:
                     code += self.W(i.rt, "ld_")
-                    code += f" if (unlikely(g_pgxp)) g_pgxp_gpr[{i.rt}] = sh_;"
+                    code += f" if (g_pgxp) g_pgxp_gpr[{i.rt}] = sh_;"
                 code += " }"
                 return code, True
         return self.emit_simple(i), False

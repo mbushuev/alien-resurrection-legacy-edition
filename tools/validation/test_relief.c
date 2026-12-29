@@ -58,6 +58,20 @@ int main(void) {
     assert(releases == 2 && colors == 2 && materials == 2);
     texcache_write(0,0,1,1,true);
     assert(!texcache_surface(ram, 256, 0, box, true, NULL, detail, &m) && !m);
+    unsigned passes = 0;
+    for (int i = 0; i < 4; ++i) {
+        static const unsigned expect[] = {TEX_COVERED | TEX_SOLID, TEX_SOLID,
+                                          TEX_COVERED | TEX_BLEND, TEX_COVERED | TEX_BOTH};
+        for (int y = 0; y < 4; ++y)
+            for (int x = 0; x < 4; ++x) ram[y*1024+x] = i < 2 ? 31 : 0x8000;
+        if (i == 1) ram[3] = 0;
+        if (i == 3) ram[3] = 31;
+        texcache_write(0,0,4,4,false);
+        c = texcache_surface(ram, 256, 0, box, true, &passes, NULL, NULL);
+        assert(c && passes == expect[i]);
+        assert(texcache_get(ram, 256, 0, box, true, &passes) == c && passes == (expect[i] & TEX_BOTH));
+        assert(texcache_surface(ram, 256, 0, box, true, &passes, NULL, NULL) == c && passes == expect[i]);
+    }
     texcache_shutdown();
     assert(releases == colors + materials);
     return 0;

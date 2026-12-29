@@ -72,18 +72,23 @@
      SDL_GPUTextureSamplerBinding tex[]={{H.receivers[page].color,H.nearest},
 --- a/src/render/section_scene.c
 +++ b/src/render/section_scene.c
-@@ -581,5 +581,10 @@
+@@ -552,5 +552,5 @@
+     *stats=(DynamicStats){0};
+     use_materials(ram,vram,generation);
+-    RayFace *moving=ray_scene_staging();
++    RayFace *moving=dest->face;
+     struct Entry { unsigned id; float d; } order[96];
+     unsigned entries=0, count=0;
+@@ -593,4 +593,8 @@
      }
      stats->total=count;
 -    return ray_scene_index(dest->node,dest->face,moving,count,false);
 +    // Hardware visits the live faces. Keep the offset of the separately
 +    // traced alpha layers nonzero whenever the live mesh is present.
 +    if (!count) return 0;
-+    memcpy(dest->face,moving,count*sizeof *moving);
 +    dest->node[0]=(RayNode){0};
 +    return 1;
  }
-
 --- a/src/render/shaders/room_ray.glsl
 +++ b/src/render/shaders/room_ray.glsl
 @@ -19,4 +19,7 @@

@@ -518,7 +518,10 @@ void main() {
             vec2 uv = (v_uv - bounds.xy) / extent;
             ivec2 size = textureSize(decoded, 0);
             ivec2 center = clamp(ivec2(floor(uv * vec2(size))), ivec2(0), size - 1);
-            float code = texelFetch(decoded, center, 0).a;
+            // Constant nearest class only. Keep the filtered alpha for RGB.
+            float code = (v_info.x & 0x6000u) != 0u
+                ? ((v_info.x & 0x4000u) != 0u ? 1.0 : 0.5)
+                : texelFetch(decoded, center, 0).a;
             vec4 colour = texture(decoded, uv);
             if (mapped)
                 material = textureGrad(material_map, uv, duvdx / extent, duvdy / extent);

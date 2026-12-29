@@ -87,6 +87,7 @@ enum { MATERIALS=SECTION_MATERIALS };
 typedef struct {
     PanelSeed seed;
     int x,y,w,h;
+    uint32_t coverage[2];
     uint32_t stp[128];
 } Material;
 
@@ -115,6 +116,9 @@ static bool decode(Material *out, const uint8_t *uv, const uint16_t *vram, uint1
     }
     out->x=l; out->y=t; out->w=r-l+1; out->h=b-t+1;
     out->seed=texcache_proxy(raw,out->w,out->h,l,t);
+    out->coverage[0]=out->coverage[1]=0;
+    for (unsigned k=0;k<64;k++)
+        if ((out->seed.tile[k]>>24)>114) out->coverage[k>>5]|=1u<<(k&31);
     memset(out->stp,0,sizeof out->stp);
     for (unsigned j=0;j<4096;j++) {
         unsigned row=(2*(j>>6)+1)*out->h/128, col=(2*(j&63)+1)*out->w/128;
@@ -214,8 +218,7 @@ SectionTree *section_build(const uint8_t *ram, const uint16_t *vram,
             }
             memcpy(f->texel,item->seed.tile,sizeof f->texel);
             memcpy(f->cut,item->seed.cut,sizeof f->cut);
-            for (int k=0;k<64;k++)
-                if ((f->texel[k]>>24)>114) f->mask[k>>5]|=1u<<(k&31);
+            memcpy(f->mask,item->coverage,sizeof f->mask);
             if (word(poly+(four ? 10 : 18))&0x200)
                 split_layer(f,item,(word(ram+atlas+id+6)>>5)&3,s);
             if (emit && item->seed.texels) {
@@ -308,9 +311,7 @@ static void finish_face(RayFace *f,Material *material,unsigned shade) {
     f->a[3]=f->ab[3]=f->ac[3]=(float)shade;
     memcpy(f->texel,material->seed.tile,sizeof f->texel);
     memcpy(f->cut,material->seed.cut,sizeof f->cut);
-    f->mask[0]=f->mask[1]=0;
-    for (int k=0;k<64;k++)
-        if ((f->texel[k]>>24)>114) f->mask[k>>5]|=1u<<(k&31);
+    memcpy(f->mask,material->coverage,sizeof f->mask);
 }
 
 // 0x74fc4 builds one or two sliding panels from a door style, current

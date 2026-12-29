@@ -315,7 +315,9 @@ const PanelSeed *texcache_panel(uint16_t page, uint16_t clut, uint32_t rect, SDL
 
 SDL_GPUTexture *texcache_get(const uint16_t *vram, uint16_t page, uint16_t clut,
                               uint32_t rect, bool prominent, unsigned *passes) {
-    return texcache_surface(vram, page, clut, rect, prominent, passes, NULL, NULL);
+    SDL_GPUTexture *t = texcache_surface(vram, page, clut, rect, prominent, passes, NULL, NULL);
+    if (passes) *passes &= TEX_BOTH;
+    return t;
 }
 
 SDL_GPUTexture *texcache_surface(const uint16_t *vram, uint16_t page, uint16_t clut,
@@ -361,7 +363,7 @@ SDL_GPUTexture *texcache_surface(const uint16_t *vram, uint16_t page, uint16_t c
     uint16_t *pixels = decoded;
     /* MMPX only copies existing texels. The shader takes its discard
      * and STP bits from level zero, even when colour uses filtered mips. */
-    unsigned kinds = 0;
+    unsigned kinds = TEX_COVERED;
     uint64_t hash = UINT64_C(14695981039346656037);
     for (int j = 0; j < h; j++) for (int i = 0; i < w; i++) {
         int col = u+i;
@@ -371,6 +373,7 @@ SDL_GPUTexture *texcache_surface(const uint16_t *vram, uint16_t page, uint16_t c
             p = vram[cy*WIDTH + cx + (int)index];
         }
         if (p) kinds |= p & 0x8000 ? TEX_BLEND : TEX_SOLID;
+        else kinds &= ~TEX_COVERED;
         pixels[j*w+i] = p;
         hash = (hash ^ p) * UINT64_C(1099511628211);
     }
