@@ -51,6 +51,7 @@ bool render_reconfigure(int scale, const VideoOptions *video);
 void render_present(void);
 void render_benchmark(void);
 typedef struct RenderPerf {
+    unsigned width, height; /* acquired output, zero on a skipped present */
     unsigned passes, draws, uploads, evictions, cache_kb, deferred;
     unsigned prepare_us, light_us, scene_us, acquire_us, display_us, submit_us, fence_us;
 } RenderPerf;

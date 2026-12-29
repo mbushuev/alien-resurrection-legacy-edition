@@ -10,7 +10,11 @@
  */
 #include <string.h>
 
+#ifdef REBORN_NATIVE_ONLY
+#define LOGW(tag, ...) SDL_LogWarn(SDL_LOG_CATEGORY_GPU, __VA_ARGS__)
+#else
 #include "../runtime/psx.h"
+#endif
 #include "render.h"
 #include "shader_blob.h"
 
@@ -58,11 +62,13 @@ static SDL_GPUDevice *try_device(SDL_GPUShaderFormat fmt, const char *name) {
                            (fmt & SDL_GPU_SHADERFORMAT_SPIRV) != 0);
     SDL_SetBooleanProperty(p, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_DXBC_BOOLEAN,
                            (fmt & SDL_GPU_SHADERFORMAT_DXBC) != 0);
+#ifndef REBORN_NATIVE_ONLY
     /* Keep D3D12 Tier 1 compatibility when modern lighting SSBO is off. */
     extern bool g_modern_lighting;
     if (!g_modern_lighting)
         SDL_SetBooleanProperty(p, SDL_PROP_GPU_DEVICE_CREATE_D3D12_ALLOW_FEWER_RESOURCE_SLOTS_BOOLEAN,
                                true);
+#endif
     SDL_GPUDevice *d = NULL;
     if (!SDL_GPUSupportsProperties(p))
         LOGW("render", "%s: not supported on this system", name);
@@ -141,7 +147,7 @@ SDL_GPUShader *render_create_shader_ex(SDL_GPUDevice *dev, const ShaderBlob *b,
     return s;
 }
 
-#ifndef _WIN32
+#if !defined(_WIN32) || defined(REBORN_NATIVE_ONLY)
 bool render_hlsl_available(void) { return false; }
 void *render_compile_hlsl(const char *src, const char *profile, size_t *size) {
     (void)src, (void)profile, (void)size;

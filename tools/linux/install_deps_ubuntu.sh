@@ -6,7 +6,7 @@ set -e
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
 apt-get install -y --no-install-recommends \
-    build-essential cmake ninja-build pkg-config curl ca-certificates tar zip file \
+    build-essential cmake ninja-build glslc pkg-config curl ca-certificates tar zip file \
     libasound2-dev libpulse-dev libpipewire-0.3-dev libjack-dev libsndio-dev \
     libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev \
     libxss-dev libxtst-dev libxkbcommon-dev libdrm-dev libgbm-dev \

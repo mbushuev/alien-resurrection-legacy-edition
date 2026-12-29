@@ -2,6 +2,7 @@
  * Stage 5: HD UTF-8 Typography & Dynamic Button Icon Overlay Renderer.
  */
 #include "hd_text.h"
+#include "../runtime/auriga.h"
 #include "../platform/settings.h"
 #include "render.h"
 #include "shaders_gen.h"
@@ -2914,28 +2915,48 @@ static void emit_2k_screen(float vp_w, float vp_h) {
     }
 }
 
+static void upload_text(SDL_GPUDevice *dev, SDL_GPUCommandBuffer *cmd) {
+    if (T.nverts == 0) return;
+    uint32_t bytes = T.nverts * (uint32_t)sizeof(HdQuadVert);
+    void *dst = SDL_MapGPUTransferBuffer(dev, T.vtb, true);
+    if (!dst) return;
+    memcpy(dst, T.verts, bytes);
+    SDL_UnmapGPUTransferBuffer(dev, T.vtb);
+    SDL_GPUCopyPass *cp = SDL_BeginGPUCopyPass(cmd);
+    SDL_GPUTransferBufferLocation src = {T.vtb, 0};
+    SDL_GPUBufferRegion region = {T.vbuf, 0, bytes};
+    SDL_UploadToGPUBuffer(cp, &src, &region, true);
+    SDL_EndGPUCopyPass(cp);
+}
+
+// Interstitial only. Draw into a cleared swapchain target so the last
+// gameplay HUD, menu and loading graphics can never flash between shots.
+void hd_text_chapter(SDL_GPUDevice *dev, SDL_GPUCommandBuffer *cmd, float w, float h,
+                     float progress) {
+    T.nverts=T.nbatches=0;
+    if(!T.pipe_win || !T.font_tex || !T.vtb || !T.loc_ready)return;
+    float x=w*.5f, y=h*.5f, u=fminf(h/720.f,w/960.f);
+    unsigned section=auriga_section();
+    char code[48];
+    snprintf(code,sizeof code,"%02u  /  %02u      +      %02u.%02u",
+             auriga_chapter+1,AURIGA_DIVE+1,section&255,section>>8);
+    draw_ui_string_mid("U S M    A U R I G A",1,28*u,x,y-22*u,2,196,224,217,250);
+    draw_ui_string_mid(code,1,15*u,x,y+32*u,2,108,161,153,235);
+    draw_solid_rect(x-125*u,y+6*u,x+125*u,y+7*u,38,66,59,255);
+    draw_solid_rect(x-125*u,y+6*u,x+(-125+250*progress)*u,y+7*u,131,218,190,255);
+    upload_text(dev,cmd);
+}
+
 void hd_text_prepare(SDL_GPUDevice *dev, SDL_GPUCommandBuffer *cmd,
                      float vp_w, float vp_h, int disp_w, int disp_h,
                      bool widescreen_43_safe) {
     T.nverts = 0;
     T.nbatches = 0;
-    if (!hd_text_has_frame_draws()) return;
+    if (auriga_shot || !hd_text_has_frame_draws()) return;
 
     if (hd_screen_is_active()) {
         emit_2k_screen(vp_w, vp_h);
-        if (T.nverts > 0) {
-            uint32_t bytes = T.nverts * (uint32_t)sizeof(HdQuadVert);
-            void *dst = SDL_MapGPUTransferBuffer(dev, T.vtb, true);
-            if (dst) {
-                memcpy(dst, T.verts, bytes);
-                SDL_UnmapGPUTransferBuffer(dev, T.vtb);
-                SDL_GPUCopyPass *cp = SDL_BeginGPUCopyPass(cmd);
-                SDL_GPUTransferBufferLocation src = {T.vtb, 0};
-                SDL_GPUBufferRegion region = {T.vbuf, 0, bytes};
-                SDL_UploadToGPUBuffer(cp, &src, &region, true);
-                SDL_EndGPUCopyPass(cp);
-            }
-        }
+        upload_text(dev, cmd);
         return;
     }
 
@@ -3186,17 +3207,7 @@ void hd_text_prepare(SDL_GPUDevice *dev, SDL_GPUCommandBuffer *cmd,
 
     emit_stage4_hud(vp_w, vp_h, dw, dh);
 
-    if (T.nverts == 0) return;
-    uint32_t bytes = T.nverts * (uint32_t)sizeof(HdQuadVert);
-    void *dst = SDL_MapGPUTransferBuffer(dev, T.vtb, true);
-    if (!dst) return;
-    memcpy(dst, T.verts, bytes);
-    SDL_UnmapGPUTransferBuffer(dev, T.vtb);
-    SDL_GPUCopyPass *cp = SDL_BeginGPUCopyPass(cmd);
-    SDL_GPUTransferBufferLocation src = {T.vtb, 0};
-    SDL_GPUBufferRegion region = {T.vbuf, 0, bytes};
-    SDL_UploadToGPUBuffer(cp, &src, &region, true);
-    SDL_EndGPUCopyPass(cp);
+    upload_text(dev, cmd);
 }
 
 void hd_text_draw(SDL_GPURenderPass *rp, SDL_GPUCommandBuffer *cmd,

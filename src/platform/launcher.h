@@ -20,7 +20,8 @@ extern "C" {
  * true) or quits (false). `cfg` holds the settings for this run and is
  * edited in place; every change is also applied to `saved` (the contents
  * of config.ini, without command-line overrides) and written to `path`.
- * On success cfg->disc holds the validated .cue path. */
+ * When the test location is selected the caller must dispatch it before\n * opening a disc. A normal game start validates cfg->disc as usual. */
+bool launcher_auriga_selected(void);
 bool launcher_run(SDL_Window *win, Settings *cfg, Settings *saved, const char *path);
 
 /* Error dialog when no GPU API can be used (main.c) */

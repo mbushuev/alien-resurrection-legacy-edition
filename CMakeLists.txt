@@ -1,4 +1,12 @@
 cmake_minimum_required(VERSION 3.20)
+option(REBORN_SHOWCASE_ONLY "Build only the independent Vulkan facility demo" OFF)
+if(REBORN_SHOWCASE_ONLY)
+  project(RebornEngine LANGUAGES C CXX)
+  enable_testing()
+  add_subdirectory(showcase)
+  return()
+endif()
+
 file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION" ARLE_VERSION LIMIT_COUNT 1)
 if(NOT ARLE_VERSION MATCHES "^([0-9]+\\.[0-9]+\\.[0-9]+)(-[0-9A-Za-z.-]+)?$")
   message(FATAL_ERROR "Invalid Reborn version")
@@ -149,6 +157,8 @@ set(RUNTIME_SRC
   src/render/gpu_device.c
   src/render/hd_text.c
   src/render/stage6_gpu.c
+  src/runtime/auriga.c
+  src/platform/auriga_report.c
   src/render/texpack.c
   src/render/texcache.c
   src/platform/main.c
@@ -227,11 +237,15 @@ if(GAME_CODE_MODE STREQUAL "installer")
   return()
 endif()
 
+if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  include(showcase/game.cmake)
+endif()
+
 # Optional local integration test, never part of packages.
 add_executable(legacy_guest_test EXCLUDE_FROM_ALL ${RUNTIME_SRC}
   ${CMAKE_BINARY_DIR}/overrides_table.c tools/validation/test_guest.c)
 target_compile_definitions(legacy_guest_test PRIVATE ARLE_TEST_GUEST
-  $<TARGET_PROPERTY:AlienResurrectionReborn,COMPILE_DEFINITIONS>)
+  $<FILTER:$<TARGET_PROPERTY:AlienResurrectionReborn,COMPILE_DEFINITIONS>,EXCLUDE,^REBORN_GAME_FACILITY$>)
 target_include_directories(legacy_guest_test PRIVATE src/runtime src/hw "${PROJECT_BINARY_DIR}")
 target_compile_options(legacy_guest_test PRIVATE -fno-strict-aliasing)
 target_link_libraries(legacy_guest_test PRIVATE game_code imgui SDL3::SDL3 m)

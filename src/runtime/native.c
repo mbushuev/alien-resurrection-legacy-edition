@@ -6,6 +6,7 @@
 #include <stdlib.h>
 
 #include "camera.h"
+#include "auriga.h"
 #include "sound_path.h"
 #include "enemy_damage.h"
 #include "pgxp.h"
@@ -536,6 +537,9 @@ static bool damage_enabled(void) {
 void ALIEN_8004DEA8__orig(CPU *c);
 void ALIEN_8004DEA8(CPU *c) {
     uint32_t msg = c->r[5];
+    if(auriga_shot && auriga_trace && msg && (mem_r16(msg+MSG_CODE)==4 || mem_r16(msg+MSG_CODE)==7 || mem_r16(msg+MSG_CODE)==402))
+        LOGI("impact","%u type %u to %u hp %d dmg %d",auriga_ticks,mem_r16(msg+MSG_TYPE),
+              mem_r16(c->r[4]+322),(int16_t)mem_r16(c->r[4]+328),(int)mem_r32(msg+MSG_DAMAGE));
     if (damage_enabled() && msg && hurts_player(c->r[4])) {
         uint32_t code = mem_r16(msg + MSG_CODE);
         if ((code == 4 || code == 7 || code == 402) && mem_r32(msg + MSG_SENDER) != c->r[4]) {
@@ -556,6 +560,7 @@ void ALIEN_8004DEA8(CPU *c) {
 
 void ALIEN_800519D0__orig(CPU *c);
 void ALIEN_800519D0(CPU *c) {
+    if (auriga_shot && hurts_player(c->r[4])) { c->r[2]=0; return; }
     if (damage_enabled() && c->r[6] == 2 && hurts_player(c->r[4])) {
         uint32_t a = c->r[5];
         c->r[5] = enemy_damage(a, DMG_ACID);
@@ -799,7 +804,7 @@ void camera_settle_eye(bool reset) {
     uint32_t tick = mem_r32(0xa86a8);
     uint32_t area = mem_r16(0xa4612);
     for (int j = 0; j < 3; j++) g_camera.step[j] = 0;
-    if (!g_modern_controls || !g_pgxp_cpu || g_region != REGION_USA ||
+    if (auriga_shot || !g_modern_controls || !g_pgxp_cpu || g_region != REGION_USA ||
         p < 0x10000 || p > 0x1ffe00 || cam < 0x10000 || cam > 0x1fffc0 ||
         mem_r8(p + 0x171) != 0 || !stage4_is_gameplay_live()) {
         actor = 0;
@@ -865,6 +870,7 @@ void ALIEN_8001EEC0(CPU *c) {
 
 void ALIEN_80020848__orig(CPU *c);
 void ALIEN_80020848(CPU *c) {
+    if (auriga_shot) return;
     bool old = g_camera.drawing_weapon;
     g_camera.drawing_weapon = g_pgxp;
     if (g_camera.fov_deg <= 0) {
@@ -1412,7 +1418,9 @@ bool native_enabled(uint32_t addr) {
     case 0x80062F04: return g_modern_controls;
     case 0x800625CC: return g_infinite_flashlight;
     case 0x800524F0: return g_extra_ammo;
-    case 0x8004DEA8: case 0x800519D0: return damage_enabled();
+    case 0x8001F4D0: case 0x800308B0: return auriga_show && g_region == REGION_USA;
+    case 0x8004DEA8: return auriga_show || damage_enabled();
+    case 0x800519D0: return auriga_show || damage_enabled();
     case 0x80032530: return g_stick_direct || g_modern_controls;
     case 0x8005ECBC: return g_stick_direct || g_mouse_look || g_scripted_mouse || g_modern_controls;
     case 0x8001EEC0:

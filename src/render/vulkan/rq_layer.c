@@ -2,6 +2,9 @@
 // enables this layer only for its own Vulkan device creation.
 #ifdef _WIN32
 #include <windows.h>
+#include <fcntl.h>
+#include <io.h>
+#include <sys/stat.h>
 #define RQ_EXPORT __declspec(dllexport)
 #else
 #define RQ_EXPORT __attribute__((visibility("default")))
@@ -728,8 +731,14 @@ static VkResult VKAPI_CALL createDev(VkPhysicalDevice p, const VkDeviceCreateInf
     VkPhysicalDeviceProperties prop;
     ((PFN_vkGetPhysicalDeviceProperties)gi(instance, "vkGetPhysicalDeviceProperties"))(p, &prop);
     period = prop.limits.timestampPeriod;
-    if (getenv("REBORN_RQ_TIMING") && prop.limits.timestampComputeAndGraphics)
+    if (getenv("REBORN_RQ_TIMING") && prop.limits.timestampComputeAndGraphics) {
+#ifdef _WIN32
+        int fd = _open("ticks.csv", _O_WRONLY | _O_CREAT | _O_EXCL | _O_TEXT, _S_IREAD | _S_IWRITE);
+        if (fd >= 0 && !(file = _fdopen(fd, "w"))) _close(fd);
+#else
         file = fopen("ticks.csv", "wx");
+#endif
+    }
     if (file)
         fprintf(file, "monotonic_us,pass,w,h,draws,verts,us,elapsed\n");
     return r;

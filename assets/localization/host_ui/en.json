@@ -373,6 +373,7 @@
     "Strafe left": "Strafe left",
     "Strafe right": "Strafe right",
     "Synchronise with the display to avoid tearing.": "Synchronise with the display to avoid tearing.",
+    "LIVE SCENE   /   AURIGA": "LIVE SCENE   /   AURIGA",
     "Target 60 FPS during USA gameplay with timing corrections. Menus and demos keep their original pace.": "Target 60 FPS during USA gameplay with timing corrections. Menus and demos keep their original pace.",
     "Target 60 FPS in USA gameplay and menus. With PGXP, the hardware renderer smooths demo camera motion between recorded updates.": "Target 60 FPS in USA gameplay and menus. With PGXP, the hardware renderer smooths demo camera motion between recorded updates.",
     "Test projected triangle winding before rounding.": "Test projected triangle winding before rounding.",

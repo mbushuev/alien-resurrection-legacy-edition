@@ -8,6 +8,14 @@ Choose **Reborn** for widescreen, modern controls, dynamic lighting, Path Tracin
 
 **Development preview · v0.1.0-dev** · [Main](https://github.com/mbushuev/alien-resurrection-reborn/tree/main) · [Development](https://github.com/mbushuev/alien-resurrection-reborn/tree/reborn-dev) · [Original fork point](https://github.com/mbushuev/alien-resurrection-reborn/tree/upstream-baseline) · [Credits](CREDITS.md)
 
+## In-game lighting showcase
+
+Choose **Live Scene / AURIGA** in the launcher, or run `AlienResurrectionReborn --auriga --disc PATH --save-dir PROFILE` with a US disc image. [AURIGA](docs/AURIGA.md) uses four live campaign sections for directed camera shots, repeatable performance measurements and matching visual checkpoints. Try `--auriga-ambush` for the feeding room or `--auriga-dive` for the flooded bay and hatching sequence.
+
+## Standalone technology demonstration
+
+[MERIDIAN](showcase/README.md) is an original two-minute Reborn Engine showcase with a free camera, synchronized comparison and full-resolution capture. It builds independently and runs without a game disc. A separate benchmark uses a fixed route.
+
 ## Start playing
 
 You need your own legally obtained disc image. The public interpreter reads the game from that image. RebornSetup can also build a private executable from your own USA disc. See [Windows x64](docs/LOCAL_SETUP.md) or [Linux x86_64 and Steam Deck](docs/LINUX_SETUP.md) for installation, updates and rollback. Keep the installation directory and its backups private.

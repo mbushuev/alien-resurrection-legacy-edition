@@ -126,95 +126,7 @@ vec4 jinc2(vec2 pos, ivec2 size) {
     return clamp(sum / max(0.001, weights), 0.0, 1.0);
 }
 
-// Reverse-Z on a triangle is affine in projected UV. Reconstruct the
-// receiving plane at EACH gathered texel, including fractional offsets.
-// SW, SE, NE, NW. Positive residuals are nearer than the surface.
-vec4 blockers(vec4 depths, vec2 st, vec2 offset, float z, vec2 slope) {
-    vec2 delta = floor(st + offset) - st;
-    float first = z + dot(delta, slope);
-    return depths - (first + vec4(slope.y, slope.x + slope.y, slope.x, 0.0));
-}
-
-float filtered_visibility(vec4 gap, vec2 st) {
-    vec4 lit = step(gap, vec4(0.0));
-    vec2 f = fract(st);
-    return mix(mix(lit.w, lit.z, f.x), mix(lit.x, lit.y, f.x), f.y);
-}
-
-// Gather at the exact footprint centre. On hardware rounding sampler
-// coordinates to fixed point, floor(uv * size) can disagree by one
-// column with the actual gather at texel boundaries.
-vec4 beam_depths(vec2 st) {
-    return textureGather(shadow_map, (floor(st) + 1.0) * u.shadow_texel_size);
-}
-
-float beam_tap(vec2 st, vec2 off, float z, vec2 slope) {
-    vec4 d = beam_depths(st + off);
-    return filtered_visibility(blockers(d, st, off, z, slope), st + off);
-}
-
-float sample_flashlight_shadow(vec4 sc, vec3 Ng, vec3 ray, vec3 axis, bool trim) {
-    if (sc.w <= 0.001) return 1.0;
-    vec3 proj = sc.xyz / sc.w;
-    vec2 uv = vec2(proj.x * 0.5 + 0.5, 0.5 - proj.y * 0.5);
-    if (any(greaterThan(abs(uv - 0.5), vec2(0.497))) || proj.z <= 0.0 || proj.z >= 1.0)
-        return 1.0;
-
-    // Project the unperturbed face normal into the lamp basis. Avoid
-    // derivatives across alpha tests and divergent light loops.
-    vec3 right = normalize(vec3(axis.z, 0.0, -axis.x));
-    vec3 down = cross(axis, right);
-    float q = proj.z + u.shadow_near_ratio;
-    float du = 2.0 * u.shadow_texel_size * u.lamp_tan_half;
-    vec2 slope = vec2(dot(Ng, right), dot(Ng, down)) *
-                 (du * q * sc.w / min(dot(Ng, ray), -0.01 * sc.w));
-    // Allow only interpolation round-off and subpixel raster snapping.
-    float z = proj.z + q * 0.000055 + 0.030 * length(slope);
-    // Front and side strips share edges with each other and their backing.
-    // Allow one small depth tolerance on the receiver only. Keep the same
-    // shadow casters, including the rungs and objects in front of the rail.
-    if (trim) z += q * min(0.012, 9.0 / max(sc.w, 1.0)) + 0.95 * length(slope);
-    vec2 st = uv / u.shadow_texel_size - 0.5;
-    vec4 gap = blockers(beam_depths(st), st, vec2(0), z, slope);
-    float center = filtered_visibility(gap, st);
-    bool soft = (LIGHT_FLAGS & F_CONTRAST) != 0u && !trim;
-    if (soft) {
-        // Estimate light size on BOTH sides of a silhouette. Bilinear
-        // weighting keeps the radius continuous across shadow texels.
-        float sum = 0.0;
-        for (int i=0; i<4; ++i) {
-            vec2 off = vec2((i&1)!=0 ? 1.65 : -1.65, (i&2)!=0 ? 1.65 : -1.65);
-            vec4 g = blockers(beam_depths(st+off),st,off,z,slope);
-            vec4 rel = clamp(g/q,vec4(0),vec4(0.42));
-            vec2 f = fract(st+off);
-            sum += mix(mix(rel.w,rel.z,f.x),mix(rel.x,rel.y,f.x),f.y);
-        }
-        float width = smoothstep(0.004,0.225,0.25*sum);
-        // Fixed interleaved rings avoid frame noise and stay inside the
-        // shadow map even at the edge of the light's usable projection.
-        float r = 0.42 + 3.65 * width;
-        vec2 a = r * vec2(0.48,0.18);
-        vec2 b = vec2(-a.y,a.x);
-        vec2 c = r * vec2(0.42,0.89);
-        vec2 d = vec2(-c.y,c.x);
-        float inner = beam_tap(st,a,z,slope) + beam_tap(st,-a,z,slope)
-                    + beam_tap(st,b,z,slope) + beam_tap(st,-b,z,slope);
-        float outer = beam_tap(st,c,z,slope) + beam_tap(st,-c,z,slope)
-                    + beam_tap(st,d,z,slope) + beam_tap(st,-d,z,slope);
-        return center * 0.12 + inner * 0.13 + outer * 0.09;
-    }
-    // Relative blocker separation (receiverZ / blockerZ - 1). Keep
-    // contact edges tight, widen only behind a genuinely closer blocker.
-    float separation = dot(max(gap, vec4(0.0)), vec4(0.25)) / q;
-    float penumbra = smoothstep(0.0, 0.28, separation);
-    float radius = (LIGHT_FLAGS & F_CONTRAST) != 0u ? 0.26 + 0.88 * penumbra
-                                               : 0.38 + 1.85 * penumbra;
-    vec2 dx = radius * vec2(0.924, 0.383);
-    vec2 dy = vec2(-dx.y, dx.x);
-    float edges = beam_tap(st, dx, z, slope) + beam_tap(st, -dx, z, slope)
-                + beam_tap(st, dy, z, slope) + beam_tap(st, -dy, z, slope);
-    return 0.24 * center + 0.19 * edges;
-}
+#include "lamp_filter.glsl"
 
 // Integrate an optically thin medium over the visible part of the ray.
 // Interpolate in homogeneous light space, before the perspective divide.
@@ -419,76 +331,7 @@ float room_visibility(vec3 ray, vec3 N, float radius, uint slot) {
     return visibility * 0.2;
 }
 
-// Mikkelsen screen-space derivative micro-normal from texture luminance gradient
-// Brings rivets, grates, corrugated steel floors, and xeno carapace into crisp per-pixel relief.
-vec3 perturb_micro_normal(vec3 N, vec3 pos, float height, float strength) {
-    if (strength <= 0.001)
-        return N;
-    vec3 dpdx = dFdx(pos);
-    vec3 dpdy = dFdy(pos);
-    float dhdx = clamp(dFdx(height), -0.35, 0.35);
-    float dhdy = clamp(dFdy(height), -0.35, 0.35);
-
-    vec3 r1 = cross(dpdy, N);
-    vec3 r2 = cross(N, dpdx);
-    float det = dot(dpdx, r1);
-    if (abs(det) < 1e-4)
-        return N;
-    vec3 surf_grad = sign(det) * (dhdx * r1 + dhdy * r2) / max(abs(det), 1e-3);
-    // Clamp perturbation length so sharp UV seams never flip the normal
-    float glen = length(surf_grad);
-    if (glen > 1.25)
-        surf_grad *= (1.25 / glen);
-    return normalize(N - surf_grad * strength);
-}
-
-// Physically based GGX Microfacet Specular BRDF (Trowbridge-Reitz + Smith-Schlick + Schlick Fresnel)
-float eval_ggx_specular(vec3 N, vec3 V, vec3 L, float roughness, float F0) {
-    float ndotv = max(dot(N, V), 0.001);
-    float ndotl = max(dot(N, L), 0.0);
-    if (ndotl <= 0.0)
-        return 0.0;
-
-    vec3 H = (L + V) / max(length(L + V), 1e-5);
-    float ndoth = clamp(dot(N, H), 0.0, 1.0);
-    float vdoth = clamp(dot(V, H), 0.0, 1.0);
-
-    float a = roughness * roughness;
-    float a2 = a * a;
-    float denom = ndoth * ndoth * (a2 - 1.0) + 1.0;
-    float D = a2 / max(PI * denom * denom, 1e-5);
-
-    float k = (roughness + 1.0);
-    k = (k * k) * 0.125;
-    float Gv = ndotv / (ndotv * (1.0 - k) + k);
-    float Gl = ndotl / (ndotl * (1.0 - k) + k);
-    float G = Gv * Gl;
-
-    // This dielectric response is achromatic. Apply the source tint
-    // once after evaluating Schlick, including for coloured lights.
-    float v = 1.0 - vdoth;
-    float v2 = v*v;
-    float F = F0 + (1.0 - F0) * (v2*v2*v);
-    float spec = (D * G * F) / max(4.0 * ndotv * ndotl, 0.05);
-    // Soft cap prevents harsh single-pixel aliasing sparkles on low-res PS1 geometry
-    return min(spec, 1.8) * ndotl;
-}
-
-// UV handedness can flip between mirrored trims. Use the actual triangle
-// derivatives for both axes. Degenerate UVs leave the face normal intact.
-vec3 mapped_normal(vec3 N, vec2 slope, vec3 dx, vec3 dy, vec2 ux, vec2 uy) {
-    float det = ux.x * uy.y - ux.y * uy.x;
-    vec3 T = dx * uy.y - dy * ux.y;
-    vec3 B = dy * ux.x - dx * uy.x;
-    T -= N * dot(N, T);
-    B -= N * dot(N, B);
-    float tt = dot(T,T);
-    float bb = dot(B,B);
-    if (abs(det) < 1e-10 || min(tt, bb) < 1e-14) return N;
-    T *= inversesqrt(tt);
-    B *= inversesqrt(bb);
-    return normalize(N - sign(det) * (T * slope.x + B * slope.y));
-}
+#include "surface_brdf.glsl"
 
 void main() {
     uint pflags = v_info.x >> 16;
@@ -708,6 +551,59 @@ void main() {
         float cam_dist = length(v_view_pos.xyz);
         float fog_f = clamp((cam_dist - u.fog_start) / (u.fog_end - u.fog_start), 0.0, 0.78);
         rgb = mix(rgb, u.fog_rgb, fog_f * fog_f);
+        // Intersect the visible segment with the free surface in MAP space.
+        // Only the portion on the wet side contributes to extinction.
+        if (u.pad0>0.0) {
+            float t=u.pad0;
+            vec3 eye=vec3(u.cube_axis[0].w,u.cube_axis[1].w,u.cube_axis[2].w);
+            vec3 delta=v_world_pos-eye;
+            vec3 ray=delta/max(0.01,length(delta));
+            float surface=1010.+1.4*sin(.85*t);
+            float before=eye.y-surface, after=v_world_pos.y-surface;
+            float split=clamp(-before/(abs(delta.y)<.001?.001:delta.y),0.,1.);
+            bool hit=(before<0.)!=(after<0.);
+            float wet=before<0. ? (hit?split:1.) : (hit?1.-split:0.);
+            vec3 through=exp(-vec3(.0042,.00165,.00126)*(wet*length(delta)));
+            vec2 p=(v_world_pos.xz+v_world_pos.y*vec2(.54,.65))*.037;
+            vec2 a=p+vec2(sin(.78*p.y+.56*t),sin(.65*p.x-.77*t));
+            float ridge=sin(a.x+.43*t)+cos(1.16*a.y-.5*t)+.47*sin(a.x+a.y+t);
+            float caustic=exp(-6.*ridge*ridge);
+            float cone=smoothstep(.77,.995,v_view_pos.z/max(1.,cam_dist));
+            vec3 scatter=vec3(.036,.235,.269)*(.48+.52*cone);
+            rgb+=smoothstep(0.,28.,-after)*(rgb*.3*caustic+albedo*vec3(.023,.116,.13)*(.45+caustic));
+            rgb=rgb*through+scatter*(1.-through);
+            if(hit) {
+                vec3 at=eye+delta*split;
+                vec2 q=at.xz;
+                vec3 wave=cos(vec3(dot(q,vec2(.054,.023))-.85*t,
+                                   dot(q,vec2(.016,-.086))+1.13*t,
+                                   dot(q,vec2(.095,.13))+.74*sin(.091*q.x+t)+1.51*t));
+                vec2 slope=mat3x2(vec2(.035,.015),vec2(.009,-.046),vec2(.018,.025))*wave;
+                vec3 normal=normalize(vec3(slope.x,1.,slope.y));
+                float nv=abs(dot(normal,ray));
+                float fresnel=.024+.976*pow(1.-nv,5.);
+                vec3 r=reflect(ray,normal);
+                vec3 lamp=normalize(vec3(5060.,1125.,2310.)-at);
+                float glint=pow(max(0.,dot(lamp,r)),52.);
+                float pool=pow(max(0.,dot(normalize(vec3(4830.,1200.,2690.)-at),r)),13.);
+                // Project the reflection onto the local enclosure. The
+                // grille pitch and rails stay fixed when the eye moves.
+                vec3 bounds=mix(vec3(4390,780,1742),vec3(5520,1270,2766),step(vec3(0),r));
+                vec3 dist=abs(bounds-at)/max(abs(r),vec3(.001));
+                vec3 wall=at+r*min(dist.x,min(dist.y,dist.z));
+                float x=wall.x+wall.z;
+                float rail=exp(-.0016*pow(abs(wall.y-(before<0.?830.:1165.)),2.));
+                float grating=.55+.28*cos(x*.092)+.17*cos(x*.25);
+                float aperture=exp(-.000026*pow(abs(x-7716.),2.));
+                float shimmer=grating*rail+.55*aperture;
+                vec3 reflected=vec3(.04,.125,.133)+vec3(.34,.84,.79)*glint+
+                    vec3(.34,.59,.78)*pool+vec3(.19,.42,.4)*shimmer;
+                float edge=smoothstep(0.,8.,abs(after))*smoothstep(0.,12.,abs(before));
+                float reflection=before<0. ? 1.-smoothstep(.56,.75,nv) : .25+.75*fresnel;
+                vec3 tint=before<0.?through:vec3(1.);
+                rgb=mix(rgb,reflected*tint+scatter*(1.-tint),edge*reflection);
+            }
+        }
     }
 
     if ((LIGHT_FLAGS & F_DITHER_PS1) != 0u) {

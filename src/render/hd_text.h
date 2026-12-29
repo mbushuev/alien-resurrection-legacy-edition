@@ -64,6 +64,7 @@ bool hd_text_is_skip_screen(void);
 
 /* GPU submission from gpu_hw.c display_pass */
 bool hd_text_has_frame_draws(void);
+void hd_text_chapter(SDL_GPUDevice *, SDL_GPUCommandBuffer *, float, float, float);
 void hd_text_prepare(SDL_GPUDevice *dev, SDL_GPUCommandBuffer *cmd,
                      float vp_w, float vp_h, int disp_w, int disp_h,
                      bool widescreen_43_safe);

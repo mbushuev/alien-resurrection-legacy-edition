@@ -373,6 +373,7 @@
     "Strafe left": "Шаг влево",
     "Strafe right": "Шаг вправо",
     "Synchronise with the display to avoid tearing.": "Синхронизирует вывод с частотой монитора, убирая разрывы кадра.",
+    "LIVE SCENE   /   AURIGA": "ЖИВАЯ СЦЕНА   /   AURIGA",
     "Target 60 FPS during USA gameplay with timing corrections. Menus and demos keep their original pace.": "Целевая частота 60 кадров/с с коррекцией игровых таймеров (версия США). Меню и демо сохраняют исходный темп.",
     "Target 60 FPS in USA gameplay and menus. With PGXP, the hardware renderer smooths demo camera motion between recorded updates.": "В американской версии цель — 60 кадров/с в игре и меню. В деморежиме аппаратный рендерер с PGXP сглаживает движение камеры между кадрами записи.",
     "Test projected triangle winding before rounding.": "Определяет видимую сторону треугольника до округления экранных координат.",

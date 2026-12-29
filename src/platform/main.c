@@ -40,7 +40,12 @@
 #include "../runtime/widescreen.h"
 #include "discinfo.h"
 #include "launcher.h"
+#include "../runtime/auriga.h"
+#ifdef REBORN_GAME_FACILITY
+#include "../render/facility_host.h"
+#endif
 #include "save_slots.h"
+#include "auriga_report.h"
 #include "settings.h"
 
 int png_write_rgb(const char *path, const uint8_t *rgb, int w, int h);
@@ -113,7 +118,8 @@ static uint64_t g_frame_end_ns; /* when the last frame was presented and paced *
 static uint64_t g_divided_frame_ns; /* 60 Hz gameplay on 120/180/240 Hz displays */
 static bool g_vsync_paced;  /* display refresh ~= PS1 refresh: let vsync pace */
 static uint64_t g_frame_ns = (uint64_t)FRAME_NS; /* host time per emulated frame */
-static bool g_quit;
+static bool g_quit,auriga_single,auriga_ambush;
+static long auriga_load;
 static bool g_turbo;
 static long g_frame;
 static uint8_t *g_rgb;      /* display conversion buffer (RGB24) */
@@ -442,7 +448,25 @@ static void close_pad(void) {
     g_pad = NULL;
 }
 
+static void auriga_handoff(void) {
+    auriga_show = auriga_shot = false;
+    g_stage6_force_flashlight = false;
+    g_input_hold = true;
+    g_mouse_dx = g_mouse_dy = 0;
+    g_mouse_resume = g_mouse_look;
+    if (g_win) SDL_SetWindowTitle(g_win, ARLE_TITLE);
+    LOGI("Auriga","control returned at frame %ld, %u directed ticks",g_frame,auriga_ticks);
+}
+
 static void poll_input(void) {
+    if (auriga_show) {
+        long tick=g_frame-auriga_load;
+        bool enter=auriga_load ? tick>=1000 && tick<1006 :
+            (tick>=865 && tick<873) || (tick>=1920 && tick<1926);
+        pad_set_buttons(0,enter ? PAD_CROSS : 0);
+        pad_set_analog(0,128,128,128,128);
+        return;
+    }
 #ifdef __linux__
     input_deck_latch();
 #endif
@@ -1567,6 +1591,7 @@ static void timed_present(void) {
     }
     if (opt.pace_test) render_benchmark();
     else render_present();
+    uint64_t submitted=auriga_report_dir ? SDL_GetTicksNS() : 0;
     if (opt.trace_perf) trace_perf(work_end);
     audio_rate_control();
     /* pacing: a timer caps the frame rate (at the display refresh when it is
@@ -1593,9 +1618,18 @@ static void timed_present(void) {
     } else if (now - g_next_frame_ns > 100000000ull) {
         g_next_frame_ns = now; /* fell behind: resync */
     }
+    uint64_t previous=g_frame_end_ns;
     g_frame_end_ns = SDL_GetTicksNS();
+    if(auriga_report_dir && !auriga_capture) {
+        uint64_t thread=0;
 #ifdef frame_thread_time_us
-    if (opt.trace_perf) g_frame_thread_us = frame_thread_time_us();
+        uint64_t now_thread=frame_thread_time_us();
+        if (g_frame_thread_us && now_thread>=g_frame_thread_us)thread=now_thread-g_frame_thread_us;
+#endif
+        auriga_report_frame(g_frame,previous,work_end,submitted,g_frame_end_ns,period,thread,render_perf());
+    }
+#ifdef frame_thread_time_us
+    if (opt.trace_perf || auriga_report_dir) g_frame_thread_us = frame_thread_time_us();
 #endif
     if (opt.pace_test || opt.window_test)
         LOGI("pace", "%ld %llu %lld", g_frame, (unsigned long long)(g_frame_end_ns/1000),
@@ -1606,6 +1640,56 @@ void platform_vblank(void) {
     flush_audio();
     if (opt.trace_perf) g_vblank_ns = SDL_GetTicksNS();
     g_frame++;
+    if (auriga_show && g_region == REGION_USA) {
+        unsigned elapsed=(unsigned)(g_frame-auriga_load);
+        unsigned section=auriga_section();
+        if(!auriga_shot){
+            if(!auriga_load && elapsed==874 && mem_r16(0xa4612)==0x401){
+                mem_w16(0xa4612,section);
+                mem_w16(0x96bbe,section);
+            }
+            if(auriga_load && elapsed<180 && mem_r16(0xa4612)==(section==0x201?0x102:(0x100|(section&255)))){
+                mem_w16(0xa4612,section);
+                mem_w16(0x96bbe,section);
+            }
+            if(elapsed>=(auriga_load?1100:2060) && mem_r16(0xa4612)==section && stage4_is_gameplay_live()){
+                g_turbo=false;
+                g_next_frame_ns=g_frame_end_ns=0;
+                if(g_win) SDL_SetWindowTitle(g_win, auriga_report_dir ?
+                    ARLE_TITLE " / AURIGA    Benchmark    [Esc] Stop" :
+                    ARLE_TITLE " / AURIGA    [Tab] Play    [Space] Pause");
+                LOGI("Auriga","begin %04x at %ld",section,g_frame);
+                if(auriga_ambush)auriga_ticks=auriga_ambush_start();
+                auriga_trace=opt.trace_actors;
+                auriga_shot=true;
+            }else if(elapsed>2600) fatal("AURIGA could not start section %04x",section);
+        }
+        if(auriga_shot){
+            if(auriga_ticks>=auriga_duration()){
+                LOGI("Auriga","end %04x at %ld",section,g_frame);
+                if(auriga_single || auriga_chapter==AURIGA_DIVE) {
+                    auriga_report_finish(g_win,&g_applied,FRAME_HZ,!opt.no_vsync,true);
+                    exit(0);
+                }
+                auriga_chapter++;
+                if(g_win) SDL_SetWindowTitle(g_win, ARLE_TITLE " / AURIGA    Loading...");
+                auriga_load=g_frame;
+                auriga_ticks=0;
+                auriga_shot=false;
+                g_turbo=true;
+                // The USA level-complete path loads the following level
+                // and its overlays. Pick the destination during its load.
+                mem_w16(0xa4612,auriga_section()==0x201 ? 0x101 : 0xff+(auriga_section()&255));
+                mem_w16(0xa4610,0);
+                mem_w32(0xa4630,3);
+                mem_w16(0xa45d6,0x1000);
+            }else {
+                ++auriga_ticks;
+                auriga_place();
+            }
+        }
+    }
+    if (auriga_capture) auriga_report_snapshot();
     if (g_gpu_ok && g_region == REGION_USA) {
         DisplayInfo d;
         gpu_display_info(&d);
@@ -1735,6 +1819,7 @@ void platform_vblank(void) {
         }
     if (opt.max_frames >= 0 && g_frame >= opt.max_frames) {
         movie_stop();
+        auriga_report_finish(g_win,&g_applied,FRAME_HZ,!opt.no_vsync,false);
         if (g_gpu_ok && opt.headless) render_shutdown();
         LOGI("main", "reached frame limit %ld", g_frame);
         exit(0);
@@ -1760,7 +1845,7 @@ void platform_vblank(void) {
      * mouse motion arriving during the wait reaches that same update.
      * Poll the whole queue once to keep buttons, wheels and focus changes
      * ordered. Leave title, pause and movie handling on their usual path. */
-    bool live_view = !g_modern_controls || (!movie_inset() && stage4_is_gameplay_live());
+    bool live_view = !auriga_show && (!g_modern_controls || (!movie_inset() && stage4_is_gameplay_live()));
     bool late_input = g_legacy_60 && g_legacy_active && g_modern_controls &&
                       (g_mouse_look || g_scripted_mouse) && live_view;
     if (late_input) {
@@ -1832,6 +1917,35 @@ void platform_vblank(void) {
             release_mouse(false);
             break;
         case SDL_EVENT_KEY_DOWN:
+            if (auriga_show && e.key.scancode == SDL_SCANCODE_ESCAPE) {
+                g_quit=true;
+                break;
+            }
+            if (auriga_report_dir) break;
+            if (auriga_shot && !e.key.repeat && e.key.scancode==SDL_SCANCODE_B) {
+                auriga_reference=!auriga_reference;
+                break;
+            }
+            if (auriga_shot && !e.key.repeat && e.key.scancode==SDL_SCANCODE_TAB) {
+                auriga_handoff();
+                break;
+            }
+            if (auriga_shot && !e.key.repeat && e.key.scancode==SDL_SCANCODE_SPACE) {
+                if (g_audio) SDL_PauseAudioStreamDevice(g_audio);
+                SDL_Event pause;
+                while (SDL_WaitEvent(&pause)) {
+                    if (pause.type==SDL_EVENT_QUIT || pause.type==SDL_EVENT_WINDOW_CLOSE_REQUESTED) {
+                        g_quit=true;break;
+                    }
+                    if (pause.type!=SDL_EVENT_KEY_DOWN || pause.key.repeat) continue;
+                    if (pause.key.scancode==SDL_SCANCODE_ESCAPE) { g_quit=true;break; }
+                    if (pause.key.scancode==SDL_SCANCODE_TAB) { auriga_handoff(); break; }
+                    if (pause.key.scancode==SDL_SCANCODE_SPACE) break;
+                }
+                if (g_audio) SDL_ResumeAudioStreamDevice(g_audio);
+                g_next_frame_ns=g_frame_end_ns=0;
+                break;
+            }
             if (e.key.scancode == SDL_SCANCODE_F1) {
                 release_mouse(false);
             } else if (e.key.scancode == SDL_SCANCODE_LALT || e.key.scancode == SDL_SCANCODE_RALT) {
@@ -1859,6 +1973,7 @@ void platform_vblank(void) {
         }
     }
     if (g_quit) {
+        auriga_report_finish(g_win,&g_applied,FRAME_HZ,!opt.no_vsync,false);
         LOGI("main", "quit requested");
         exit(0);
     }
@@ -1902,6 +2017,17 @@ static uint16_t button_by_name(const char *n) {
     exit(1);
 }
 
+static void auriga_preset(void) {
+    settings_preset(&g_cfg, PRESET_LEGACY);
+    g_cfg.skip_intro = true;
+    g_cfg.pgxp_depth = true;
+    g_cfg.video.msaa = 2;
+    g_cfg.video.texture_filter = TEX_MMPX4;
+    g_cfg.video.anisotropy = 16;
+    g_cfg.internal_scale = 3;
+    g_cfg.audio_mode = 2;
+}
+
 static void parse_args(int argc, char **argv) {
     for (int i = 1; i < argc; i++) {
         const char *a = argv[i];
@@ -1923,9 +2049,22 @@ static void parse_args(int argc, char **argv) {
                    "  --import-card PATH  import a raw card to an empty slot and exit\n"
                    "Without options the launcher opens (disc image, settings, controls).\n"
                    "Settings given here override config.ini for this run.\n"
+#ifdef REBORN_GAME_FACILITY
+                   "  --facility      enter the MERIDIAN test location without opening a disc\n"
+#endif
                    "  --play          start the game directly (no launcher)\n"
                    "  --disc PATH     disc image: the .cue file or the folder containing it\n"
                    "  --audio-mode N  0 classic PS1, 1 enhanced, 2 headphones\n"
+                   "  --auriga-benchmark DIR  measure paced frames, new report folder\n"
+                   "  --auriga-capture DIR    capture fixed replay ticks with --headless\n"
+                   "  --auriga-hold | --auriga-sweep   fixed camera or rapid pan\n"
+                   "  --auriga-reference      omit extra practicals, water treatment and toe\n"
+                   "  --auriga        live cinematic through campaign sections (US disc)\n"
+                   "  --auriga-hall   first mission and marine encounter\n"
+                   "  --auriga-incident   first mission, lower decks\n"
+                   "  --auriga-ambush  mission 2 feeding room\n"
+                   "  --auriga-corridor   ventilation shafts and ambush\n"
+                   "  --auriga-dive   dive and surface in the pump room\n"
                    "  --skip-intro    skip the boot loader and intro movies\n"
                    "  --language ID   European disc: en, fr, de, it or es\n"
                    "  --fullscreen    start in fullscreen\n"
@@ -2238,6 +2377,24 @@ static void parse_args(int argc, char **argv) {
             g_cfg.video.scaler = SCALE_NEAREST;
         } else if (!strcmp(a, "--fullscreen")) {
             g_cfg.fullscreen = true;
+        } else if (v && (!strcmp(a,"--auriga-benchmark") || !strcmp(a,"--auriga-capture"))) {
+            if(auriga_report_dir)fatal("One report mode per run");
+            auriga_report_dir=v;
+            auriga_capture=!strcmp(a,"--auriga-capture");
+            ++i;
+        } else if (!strcmp(a,"--auriga-hold")) {
+            auriga_hold=true;
+        } else if (!strcmp(a,"--auriga-sweep")) {
+            auriga_sweep=true;
+        } else if (!strcmp(a,"--auriga-reference")) {
+            auriga_reference=true;
+        } else if (!strcmp(a,"--auriga") || !strcmp(a,"--auriga-dive") || !strcmp(a,"--auriga-corridor") || !strcmp(a,"--auriga-hall") || !strcmp(a,"--auriga-incident") || !strcmp(a,"--auriga-ambush")) {
+            auriga_ambush=!strcmp(a,"--auriga-ambush");
+            auriga_single=strcmp(a,"--auriga")!=0;
+            auriga_chapter=!strcmp(a,"--auriga-incident")?AURIGA_INCIDENT:
+                           !strcmp(a,"--auriga-dive")?AURIGA_DIVE:
+                           (auriga_ambush || !strcmp(a,"--auriga-corridor"))?AURIGA_CORRIDOR:AURIGA_HALL;
+            auriga_show = opt.no_launcher = true;
         } else if (!strcmp(a, "--skip-intro")) {
             g_cfg.skip_intro = true;
         } else if (!strcmp(a, "--language") && v) {
@@ -2377,7 +2534,8 @@ static void parse_args(int argc, char **argv) {
             opt.overlay_shot = v, i++;
         } else if ((!strcmp(a, "--shot") || !strcmp(a, "--vram-shot")) && v) {
             const char *colon = strchr(v, ':');
-            if (colon && opt.nshots < 64) {
+            if (colon && opt.nshots >= 64) fatal("At most 64 --shot / --vram-shot captures per run");
+            if (colon) {
                 opt.shots[opt.nshots].frame = atol(v);
                 snprintf(opt.shots[opt.nshots].path, 512, "%s", colon + 1);
                 opt.shots[opt.nshots].vram = !strcmp(a, "--vram-shot");
@@ -2500,6 +2658,10 @@ int main(int argc, char **argv) {
     extern int legacy_guest_test(int, char **);
     return legacy_guest_test(argc, argv);
 #endif
+#ifdef REBORN_GAME_FACILITY
+    if (argc > 1 && (!strcmp(argv[1], "--facility") || !strcmp(argv[1], "--showcase")))
+        return facility_run(argc - 1, argv + 1);
+#endif
     /* settings: defaults, then config.ini (interactive runs only, so test
      * runs are reproducible), then command-line overrides */
     SDL_SetAppMetadata(ARLE_TITLE, ARLE_BUILD, "org.alien-resurrection-reborn.AlienResurrectionReborn");
@@ -2537,7 +2699,20 @@ int main(int argc, char **argv) {
         settings_load(&g_cfg, settings_path());
     }
     g_saved = g_cfg;
+    // Apply the cinematic defaults before CLI overrides. Explicit backend,
+    // MSAA, scale and individual feature choices must survive startup.
+    for (int i=1;i<argc;i++) {
+        if (!strncmp(argv[i],"--auriga",8)) { auriga_preset();break; }
+    }
     parse_args(argc, argv);
+    if (auriga_report_dir) {
+        if (!auriga_show || !opt.save_dir || opt.software || opt.pace_test ||
+            opt.trace_perf || opt.nshots || opt.nstates || opt.npokes || opt.record.count ||
+            opt.headless!=auriga_capture)
+            fatal("Use --auriga, --renderer hw and --save-dir. Only --auriga-capture requires --headless. Do not combine with traces, shots or states.");
+        auriga_report_start();
+    }
+    if (auriga_hold && auriga_sweep) fatal("Choose either --auriga-hold or --auriga-sweep");
     if (opt.import_card)
         return memcard_import(opt.import_card) ? 0 : 1;
     if (!g_cfg.disc[0]) {
@@ -2610,6 +2785,16 @@ int main(int argc, char **argv) {
         g_render_driver = driver;
         if (!launcher_run(g_win, &g_cfg, &g_saved, settings_path()))
             return 0;
+        auriga_show=launcher_auriga_selected();
+    }
+    if (auriga_show) {
+        if(launcher)auriga_preset();
+        g_stage6_force_flashlight = true;
+        g_turbo = true;
+        if (g_win) {
+            if (!g_cfg.fullscreen) SDL_SetWindowSize(g_win,1280,720);
+            SDL_SetWindowTitle(g_win, ARLE_TITLE " / AURIGA    Loading...");
+        }
     }
     g_applied = g_cfg;
     settings_gate_extras(&g_applied);
@@ -2643,6 +2828,7 @@ int main(int argc, char **argv) {
             return 1;
         }
         LOGI("main", "disc: %s", what);
+        if (auriga_show && g_region != REGION_USA) fatal("AURIGA requires SLUS-00633");
         /* the recompiled code is the USA program's: the European one is
          * interpreted from the disc */
         if (g_region == REGION_EUROPE && !g_interp_only) {
@@ -2709,7 +2895,7 @@ int main(int argc, char **argv) {
     if (want_gpu) {
         RenderConfig rc = {.video = g_cfg.video, .scale = opt.render_scale, .software = opt.software,
                            .headless = opt.headless, .smooth = opt.smooth,
-                           .vsync = !opt.no_vsync, .vsync_paced = g_vsync_paced, .trace_perf = opt.trace_perf};
+                           .vsync = !opt.no_vsync, .vsync_paced = g_vsync_paced, .trace_perf = opt.trace_perf || (auriga_report_dir && !auriga_capture)};
         static char driver[16]; /* the API this run uses (the overlay compares) */
         snprintf(driver, sizeof driver, "%s", g_cfg.gpu_driver);
         g_render_driver = driver;

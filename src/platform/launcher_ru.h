@@ -177,6 +177,7 @@ static const char *launcher_ru(const char *text) {
         {"Keep precision through integer and halfword operations.", "Сохраняет точность координат при целочисленных и 16-битных операциях ЦП."},
         {"Keyboard & mouse", "Клавиатура и мышь"},
         {"LIGHTING AND SHADOWS", "СВЕТ И ТЕНИ"},
+        {"LIVE SCENE   /   AURIGA", "ЖИВАЯ СЦЕНА   /   AURIGA"},
         {"LOAD", "ЗАГРУЗИТЬ"},
         {"LOAD BACKUP", "ЗАГРУЗИТЬ КОПИЮ"},
         {"LOAD GAME", "ЗАГРУЗИТЬ ИГРУ"},

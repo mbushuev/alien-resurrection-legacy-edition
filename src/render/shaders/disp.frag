@@ -192,4 +192,12 @@ void main() {
         if ((u.fx & 16u) != 0u)
             o_col.rgb=mix(original,o_col.rgb,smoothstep(0.27,0.30,min(v_uv.y,1.0-v_uv.y)));
     }
+    // The cinematic uses a darker toe, retaining highlights at the
+    // diffuser, flame and lens without lifting the unlit hull.
+    if ((u.fx&64u)!=0u) o_col.rgb*=float((u.fx>>8u)&255u)/255.;
+    if ((u.fx&32u)!=0u) {
+        float peak=max(o_col.r,max(o_col.g,o_col.b));
+        float toe=smoothstep(.007,.108,peak);
+        o_col.rgb*=toe*mix(.76,1.,smoothstep(.22,.79,peak))*float((u.fx>>8u)&255u)/255.;
+    }
 }

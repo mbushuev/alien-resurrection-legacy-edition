@@ -589,12 +589,16 @@ void draw_modes(ImDrawList *dl) {
 }
 
 void draw_main(ImDrawList *dl) {
-    enum { M_START, M_DISC, M_MODE, M_SETTINGS, M_CONTROLS, M_ABOUT, M_QUIT, M_COUNT };
+    enum { M_START, M_DISC, M_MODE, M_SETTINGS, M_CONTROLS, M_ABOUT,
+           M_AURIGA,
+           M_QUIT, M_COUNT };
     const int preset = settings_profile(L.cfg);
     const char *mode = preset == PRESET_LEGACY ? tr("PLAY MODE   /   REBORN") :
                        preset == PRESET_VANILLA ? tr("PLAY MODE   /   VANILLA") : tr("PLAY MODE   /   CUSTOM");
     const char *const items[M_COUNT] = {tr("START GAME"), tr("SELECT DISC IMAGE"), mode, tr("SETTINGS"),
-                                               tr("CONTROLS"), tr("ABOUT"), tr("QUIT")};
+                                               tr("CONTROLS"), tr("ABOUT"),
+                                               tr("LIVE SCENE   /   AURIGA"),
+                                               tr("QUIT")};
     const bool ok = L.disc == DISC_OK;
     const float size = 25;
     float step = size * L.U * 1.38f;
@@ -632,6 +636,10 @@ void draw_main(ImDrawList *dl) {
         SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_INFORMATION, tr("About " ARLE_TITLE), body.c_str(), L.win);
         break;
     }
+    case M_AURIGA:
+        if (ok) L.result = 2;
+        else open_disc_dialog();
+        break;
     case M_QUIT: L.result = 0; break;
     default: break;
     }
@@ -2227,8 +2235,10 @@ extern "C" bool launcher_run(SDL_Window *win, Settings *cfg, Settings *saved, co
     SDL_ReleaseWindowFromGPUDevice(L.dev, win);
     SDL_DestroyGPUDevice(L.dev);
     L.dev = nullptr;
-    return L.result == 1;
+    return L.result > 0;
 }
+
+extern "C" bool launcher_auriga_selected(void) { return L.result == 2; }
 
 /* ---- in-game overlay ---- */
 

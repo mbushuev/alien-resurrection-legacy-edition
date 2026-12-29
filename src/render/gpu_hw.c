@@ -167,15 +167,8 @@ static RenderLayer classify_layer(uint32_t flags) {
     return (flags & PRIM_SEMI) ? LAYER_TRANSPARENT_3D : LAYER_WORLD_3D;
 }
 
-typedef struct {
-    float x, y;
-    float view_pos[4];
-    float normal[3];
-    uint8_t r, g, b, a;
-    float u, v;
-    uint32_t info[4];
-    float w;        /* 1 = affine; otherwise depth for perspective (PGXP) */
-} HwVertex;
+#include "facility_host.h"
+#include "../runtime/auriga.h"
 
 typedef struct {
     uint32_t first, count;
@@ -2622,6 +2615,11 @@ static void flush_draws(void) {
                 sfu.fog_end = s6->fog_end;
                 sfu.shadow_near_ratio = STAGE6_LAMP_NEAR / (STAGE6_LAMP_RANGE - STAGE6_LAMP_NEAR);
                 memcpy(sfu.cube_axis, s6->cube_axis, sizeof sfu.cube_axis);
+                if (auriga_shot && !auriga_reference && auriga_chapter==AURIGA_DIVE &&
+                    auriga_room()==3) {
+                    sfu.pad0=auriga_ticks/60.f;
+                    for(int j=0;j<3;j++)sfu.cube_axis[j][3]=s6->view_to_world[j][3];
+                }
                 sfu.lamp_tan_half = tanf(STAGE6_LAMP_FOV * 0.5f);
                 sfu.shadow_texel_size = 1.0f / 2048.0f;
                 sfu.light_count = s6->light_count;
@@ -4272,6 +4270,7 @@ static void display_pass(SDL_GPUTexture *target, SDL_GPUGraphicsPipeline *pipe,
             (float)H.S, d.rgb24 ? 1u : 0u, (unsigned)mode, (unsigned)H.cfg.video.downsample,
             {dw, dh, gain}, (glow ? 1u : 0u) | (coverage ? 2u : 0u) | (reflection ? 4u : 0u) |
                             (gain && g_color_grading ? 8u : 0u) | (glow && title_background() ? 16u : 0u)};
+        if(auriga_shot) u.fx|=(auriga_reference?64u:32u)|((uint32_t)(255.f*auriga_fade())<<8);
         SDL_PushGPUFragmentUniformData(H.cmd, 0, &u, sizeof u);
         SDL_DrawGPUPrimitives(rp, 3, 1, 0, 0);
         if (movie_inset() && g_ws_enabled && !movie_external()) {
@@ -4364,6 +4363,35 @@ void render_present(void) {
         return;
     Uint64 at = H.cfg.trace_perf ? SDL_GetTicksNS() : 0;
     present_prepare();
+    if (auriga_show && !auriga_shot && !H.capture_wanted) {
+        // During fast-forward don't wait on the display at every emulated
+        // refresh. The load interval is outside the recorded workload.
+        static unsigned last_chapter=~0u, step;
+        static bool first_load=true;
+        if(last_chapter!=auriga_chapter){
+            first_load=last_chapter==~0u;
+            last_chapter=auriga_chapter;
+            step=0;
+        }
+        if(H.win && !H.cfg.headless && !H.cfg.software && (step++ % 32)==0){
+            init_hd_overlay();
+            SDL_GPUTexture *sw=NULL;
+            Uint32 w=0,h=0;
+            if(SDL_WaitAndAcquireGPUSwapchainTexture(H.cmd,H.win,&sw,&w,&h) && sw) {
+                float progress=fminf(1.f,(float)step/(first_load ? 2060 : 1100));
+                hd_text_chapter(H.dev,H.cmd,(float)w,(float)h,progress);
+                SDL_GPUColorTargetInfo target={
+                    .texture=sw, .load_op=SDL_GPU_LOADOP_CLEAR,
+                    .store_op=SDL_GPU_STOREOP_STORE, .clear_color={0,0,0,1}
+                };
+                SDL_GPURenderPass *rp=SDL_BeginGPURenderPass(H.cmd,&target,1,NULL);
+                hd_text_draw(rp,H.cmd,(float)w,(float)h,false);
+                SDL_EndGPURenderPass(rp);
+            }
+        }
+        submit_frame();
+        return;
+    }
     if (H.win && !H.cfg.headless) {
         present_split(&at, &H.timing.prepare_us);
         SceneLight light={0};
@@ -4400,6 +4428,7 @@ void render_present(void) {
         }
         present_split(&at, &H.timing.acquire_us);
         if (sw) {
+            H.timing.width=w; H.timing.height=h;
             display_pass(sw, H.disp_pipe, (int)w, (int)h, ready);
             if (H.overlay)
                 H.overlay(H.cmd, sw, (int)w, (int)h);
@@ -4941,3 +4970,31 @@ void render_shutdown(void) {
     g_rt_hardware = false;
     H.dev = NULL;
 }
+
+#ifdef REBORN_GAME_FACILITY
+bool render_facility_init(SDL_Window *window, bool offscreen, FacilityHost *host) {
+    // Fresh process, before any disc or guest is opened. The lab submits
+    // native world meshes, so it has no BSP or guest acceleration structure.
+    g_render_driver = "vulkan";
+    g_modern_lighting = true;
+    g_contrast_lighting = true;
+    g_rt_software = true;
+    RenderConfig cfg = {.scale = 1, .vsync = true, .headless = offscreen};
+    if (!render_init(window, &cfg)) return false;
+    if (H.d3d12 || !H.shadow_pipe || !H.variants[H.samples].s6_pipe[1][0] || !H.glow_pipe) {
+        render_shutdown();
+        return SDL_SetError("The facility requires the Vulkan world renderer");
+    }
+    *host = (FacilityHost){
+        .opaque = H.variants[H.samples].s6_pipe[1][0],
+        .prefill = H.variants[H.samples].opaque_depth,
+        .shadow = H.shadow_pipe, .lamp = H.shadow_depth,
+        .lights = H.light_ssbo, .upload = H.light_tb,
+        .glow = H.glow_pipe, .display = H.disp_off_pipe,
+        .glow_format = H.receiver_pipe ? SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT
+                                       : SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM
+    };
+    SDL_Log("MERIDIAN / gpu_hw world + Stage 6 + flashlight shadow + glow + display");
+    return true;
+}
+#endif

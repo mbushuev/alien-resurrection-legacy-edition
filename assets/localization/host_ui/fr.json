@@ -373,6 +373,7 @@
     "Strafe left": "Pas latéral gauche",
     "Strafe right": "Pas latéral droit",
     "Synchronise with the display to avoid tearing.": "Synchronise l'affichage avec l'écran pour éviter les déchirures.",
+    "LIVE SCENE   /   AURIGA": "SCÈNE EN DIRECT   /   AURIGA",
     "Target 60 FPS during USA gameplay with timing corrections. Menus and demos keep their original pace.": "Objectif 60 FPS en jeu (version US) avec corrections de timing. Menus et démos gardent le rythme d'origine.",
     "Target 60 FPS in USA gameplay and menus. With PGXP, the hardware renderer smooths demo camera motion between recorded updates.": "Vise 60 IPS dans le jeu américain et les menus. Le rendu matériel avec PGXP fluidifie la caméra des démos.",
     "Test projected triangle winding before rounding.": "Teste l'orientation des triangles avant l'arrondi des coordonnées écran.",
