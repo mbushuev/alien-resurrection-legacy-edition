@@ -283,10 +283,19 @@ static void layer(int column, unsigned flags, float left, float right, unsigned 
         v[i].u = column == 6;
         if (column >= 7) {
             v[i].grid = true;
-            v[i].uv_rect = rgb;
+            /* Markings use textured world triangles. A grid flag alone
+             * must not promote an ordinary solid behind the wall. */
+            if (column != 10) {
+                unsigned u = rgb == 0xf80000 ? 2 : 3;
+                v[i].grid_u = v[i].u = u;
+                v[i].uv_rect = u | (u << 16);
+                flags |= PRIM_TEXTURED | PRIM_RAW;
+            } else {
+                v[i].uv_rect = rgb;
+            }
         }
     }
-    g_gpu_backend->triangle(&s, v, flags | PRIM_WORLD, 0, 0x10a);
+    g_gpu_backend->triangle(&s, v, flags | PRIM_WORLD, 0, 0x10c);
 }
 
 static int depth_test(void) {
@@ -297,8 +306,8 @@ static int depth_test(void) {
     g_render_driver = "vulkan";
     CHECK(render_init(NULL, &cfg));
     GpuState s = {0};
-    const uint16_t green[2] = {0x83e0, 0x03e0};
-    g_gpu_backend->vram_write(&s, 640, 0, 2, 1, green);
+    const uint16_t texels[] = {0x83e0, 0x03e0, 0x001f, 0x7c00};
+    g_gpu_backend->vram_write(&s, 768, 0, 4, 1, texels);
     const unsigned red = 0xf80000, blue = 0xf8, semi = PRIM_SEMI;
     for (int i = 0; i <= 6; i++)
         layer(i, 0, 256, 256, red);
@@ -320,9 +329,11 @@ static int depth_test(void) {
     layer(8, 0, 256.125f, 256.125f, blue);
     layer(9, 0, 256, 256, red);
     layer(9, 0, 128, 2048, blue);
-    g_gpu_backend->vram_sync(0, 0, 640, 16);
-    unsigned near[10], far[10];
-    for (int i = 0; i < 10; i++) {
+    layer(10, 0, 256, 256, red);
+    layer(10, 0, 256.001f, 256.001f, blue);
+    g_gpu_backend->vram_sync(0, 0, 704, 16);
+    unsigned near[11], far[11];
+    for (int i = 0; i < 11; i++) {
         near[i] = g_vram[8*VRAM_W+64*i+8] & 0x7fff;
         far[i] = g_vram[8*VRAM_W+64*i+48] & 0x7fff;
         printf("column %d pixels %04x %04x\n", i, near[i], far[i]);
@@ -333,6 +344,7 @@ static int depth_test(void) {
     CHECK(near[7] == 0x7c00 && far[7] == 0x7c00);
     CHECK(near[8] == 31 && far[8] == 31);
     CHECK(near[9] == 0x7c00 && far[9] == 31);
+    CHECK(near[10] == 31 && far[10] == 31);
     CHECK(near[1] > 31 && (near[1] & 31) && far[1] == 31);
     CHECK(near[2] == near[1] && near[3] == near[1]);
     CHECK(near[4] == 0x7c00 && near[5] == 0x7c00 && near[6] == 0x03e0);
