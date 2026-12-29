@@ -427,7 +427,25 @@ static void menu_input(uint16_t *buttons, bool accept, bool back, bool click) {
     *buttons = b;
 }
 
+static void open_pad(SDL_JoystickID id) {
+    g_pad = SDL_OpenGamepad(id);
+#ifdef __linux__
+    if (input_deck_start(g_pad)) LOGI("input", "native Deck polling active");
+#endif
+}
+
+static void close_pad(void) {
+#ifdef __linux__
+    input_deck_stop();
+#endif
+    SDL_CloseGamepad(g_pad);
+    g_pad = NULL;
+}
+
 static void poll_input(void) {
+#ifdef __linux__
+    input_deck_latch();
+#endif
     bool sprint = false, map = false;
     bool s4_int = false, s4_rel = false, s4_fl = false;
     bool s4_ww = false, s4_iw = false, s4_wn = false, s4_quick = false;
@@ -1369,12 +1387,11 @@ static void run_overlay(void) {
                 break;
             case SDL_EVENT_GAMEPAD_ADDED:
                 if (!g_pad)
-                    g_pad = SDL_OpenGamepad(e.gdevice.which);
+                    open_pad(e.gdevice.which);
                 break;
             case SDL_EVENT_GAMEPAD_REMOVED:
-                if (g_pad && SDL_GetGamepadID(g_pad) == e.gdevice.which) {
-                    SDL_CloseGamepad(g_pad);
-                    g_pad = NULL;
+                if (g_pad && input_pad_id(g_pad) == e.gdevice.which) {
+                    close_pad();
                     g_deck_touch.tracking = false;
                 }
                 break;
@@ -1766,12 +1783,11 @@ void platform_vblank(void) {
             break;
         case SDL_EVENT_GAMEPAD_ADDED:
             if (!g_pad)
-                g_pad = SDL_OpenGamepad(e.gdevice.which);
+                open_pad(e.gdevice.which);
             break;
         case SDL_EVENT_GAMEPAD_REMOVED:
-            if (g_pad && SDL_GetGamepadID(g_pad) == e.gdevice.which) {
-                SDL_CloseGamepad(g_pad);
-                g_pad = NULL;
+            if (g_pad && input_pad_id(g_pad) == e.gdevice.which) {
+                close_pad();
                 g_deck_touch.tracking = false;
             }
             break;
@@ -1787,7 +1803,7 @@ void platform_vblank(void) {
         case SDL_EVENT_GAMEPAD_TOUCHPAD_DOWN:
         case SDL_EVENT_GAMEPAD_TOUCHPAD_UP:
             /* A lift and re-touch can both occur between two polls. */
-            if (g_pad && e.gtouchpad.which == SDL_GetGamepadID(g_pad) && e.gtouchpad.touchpad == 1)
+            if (g_pad && e.gtouchpad.which == input_pad_id(g_pad) && e.gtouchpad.touchpad == 1)
                 g_deck_touch.tracking = false;
             break;
         case SDL_EVENT_MOUSE_MOTION:
@@ -2672,7 +2688,7 @@ int main(int argc, char **argv) {
         if (g_script.uses_pad)
             g_pad = SDL_OpenGamepad(script_attach_pad());
         else if (n > 0)
-            g_pad = SDL_OpenGamepad(pads[0]);
+            open_pad(pads[0]);
         SDL_free(pads);
     }
     if (g_win && !opt.no_vsync) {

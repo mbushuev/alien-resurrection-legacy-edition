@@ -723,13 +723,121 @@ static uint8_t axis8(int16_t v) {
     return (uint8_t)(a < 0 ? 0 : (a > 255 ? 255 : a));
 }
 
+/* The native Steam Deck HID driver services its desktop-mode watchdog
+ * synchronously during SDL_UpdateJoysticks. Keep the 7-8 ms USB exchange
+ * off the frame thread. Never hold the publication lock during SDL calls. */
+#ifdef __linux__
+typedef struct {
+    Sint16 axis[SDL_GAMEPAD_AXIS_COUNT];
+    bool button[SDL_GAMEPAD_BUTTON_COUNT];
+    bool touch;
+    float x, y;
+} DeckSample;
+
+static struct {
+    SDL_Thread *thread;
+    SDL_Semaphore *stop;
+    SDL_Gamepad *pad;
+    SDL_JoystickID id;
+    SDL_SpinLock lock;
+    DeckSample latest, frame;
+} deck;
+
+static DeckSample deck_sample(SDL_Gamepad *pad) {
+    DeckSample s = {0};
+    for (int i = 0; i < SDL_GAMEPAD_AXIS_COUNT; ++i)
+        s.axis[i] = SDL_GetGamepadAxis(pad, (SDL_GamepadAxis)i);
+    for (int i = 0; i < SDL_GAMEPAD_BUTTON_COUNT; ++i)
+        s.button[i] = SDL_GetGamepadButton(pad, (SDL_GamepadButton)i);
+    if (SDL_GetNumGamepadTouchpads(pad) >= 2)
+        SDL_GetGamepadTouchpadFinger(pad, 1, 0, &s.touch, &s.x, &s.y, NULL);
+    return s;
+}
+
+static int SDLCALL deck_poll(void *data) {
+    SDL_Gamepad *pad = data;
+    do {
+        SDL_UpdateJoysticks();
+        DeckSample s = deck_sample(pad);
+        SDL_LockSpinlock(&deck.lock);
+        deck.latest = s;
+        SDL_UnlockSpinlock(&deck.lock);
+    } while (!SDL_WaitSemaphoreTimeout(deck.stop, 4));
+    return 0;
+}
+
+void input_deck_stop(void) {
+    if (!deck.stop) return;
+    if (deck.thread) {
+        SDL_SignalSemaphore(deck.stop);
+        SDL_WaitThread(deck.thread, NULL);
+    }
+    SDL_DestroySemaphore(deck.stop);
+    SDL_ResetHint(SDL_HINT_AUTO_UPDATE_JOYSTICKS);
+    memset(&deck, 0, sizeof deck);
+}
+
+bool input_deck_start(SDL_Gamepad *pad) {
+    static bool registered;
+    if (!pad || deck.stop || SDL_GetGamepadVendor(pad) != 0x28de ||
+        SDL_GetGamepadProduct(pad) != 0x1205 || SDL_GetHint(SDL_HINT_AUTO_UPDATE_JOYSTICKS))
+        return false;
+    if (!registered && atexit(input_deck_stop) != 0) return false;
+    registered = true;
+    deck.stop = SDL_CreateSemaphore(0);
+    if (!deck.stop) return false;
+    if (!SDL_SetHint(SDL_HINT_AUTO_UPDATE_JOYSTICKS, "0")) {
+        SDL_DestroySemaphore(deck.stop);
+        deck.stop = NULL;
+        return false;
+    }
+    deck.pad = pad;
+    deck.id = SDL_GetGamepadID(pad);
+    deck.latest = deck.frame = deck_sample(pad);
+    deck.thread = SDL_CreateThread(deck_poll, "Deck input", pad);
+    if (!deck.thread) input_deck_stop();
+    return deck.thread != NULL;
+}
+
+void input_deck_latch(void) {
+    if (!deck.thread) return;
+    SDL_LockSpinlock(&deck.lock);
+    deck.frame = deck.latest;
+    SDL_UnlockSpinlock(&deck.lock);
+}
+#endif
+
+SDL_JoystickID input_pad_id(SDL_Gamepad *pad) {
+#ifdef __linux__
+    if (pad && pad == deck.pad) return deck.id;
+#endif
+    return pad ? SDL_GetGamepadID(pad) : 0;
+}
+
+static bool native_deck(SDL_Gamepad *pad) {
+#ifdef __linux__
+    if (pad == deck.pad) return true;
+#endif
+    return SDL_GetGamepadVendor(pad) == 0x28de && SDL_GetGamepadProduct(pad) == 0x1205;
+}
+
+static Sint16 pad_axis(SDL_Gamepad *pad, SDL_GamepadAxis axis) {
+#ifdef __linux__
+    if (pad && pad == deck.pad) return deck.frame.axis[axis];
+#endif
+    return SDL_GetGamepadAxis(pad, axis);
+}
+
 static bool pad_held(SDL_Gamepad *pad, int code) {
     if (!pad || code < 0)
         return false;
     if (code == PAD_TRIGGER_L)
-        return SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER) > 16000;
+        return pad_axis(pad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER) > 16000;
     if (code == PAD_TRIGGER_R)
-        return SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) > 16000;
+        return pad_axis(pad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) > 16000;
+#ifdef __linux__
+    if (pad == deck.pad) return code < SDL_GAMEPAD_BUTTON_COUNT && deck.frame.button[code];
+#endif
     return code < SDL_GAMEPAD_BUTTON_COUNT && SDL_GetGamepadButton(pad, (SDL_GamepadButton)code);
 }
 
@@ -778,7 +886,7 @@ static uint64_t read_buttons(SDL_Gamepad *pad, bool modern, bool live, bool *any
     static SDL_JoystickID device;
     static uint64_t last, blocked;
     static bool was_live;
-    SDL_JoystickID id = pad ? SDL_GetGamepadID(pad) : 0;
+    SDL_JoystickID id = input_pad_id(pad);
     if (device != id || !modern) last = blocked = 0;
     device = id;
     uint64_t down = 0;
@@ -787,7 +895,7 @@ static uint64_t read_buttons(SDL_Gamepad *pad, bool modern, bool live, bool *any
             if (pad_held(pad, i)) down |= pad_bit(i);
         for (int i = 0; i < 2; ++i) {
             uint64_t bit = pad_bit(PAD_TRIGGER_L + i);
-            int raw = SDL_GetGamepadAxis(pad, i ? SDL_GAMEPAD_AXIS_RIGHT_TRIGGER : SDL_GAMEPAD_AXIS_LEFT_TRIGGER);
+            int raw = pad_axis(pad, i ? SDL_GAMEPAD_AXIS_RIGHT_TRIGGER : SDL_GAMEPAD_AXIS_LEFT_TRIGGER);
             if (raw > (modern ? ((last & bit) ? 4500 : 10500) : 16000)) down |= bit;
         }
     }
@@ -858,15 +966,24 @@ void input_read(const Settings *s, SDL_Gamepad *pad, uint32_t mouse_buttons, boo
     /* In Desktop Mode Steam can mirror physical Deck buttons as desktop
      * shortcuts and clicks. Give the native controller the same sample.
      * Leave unrelated controllers, mouse-only and keyboard-only input alone. */
-    if (modern && pad && SDL_GetGamepadVendor(pad) == 0x28de && SDL_GetGamepadProduct(pad) == 0x1205) {
-        if (live && s->mouse_look && SDL_GetNumGamepadTouchpads(pad) >= 2) {
-            bool down_now = false;
-            out->right_touch = SDL_GetGamepadTouchpadFinger(pad, 1, 0, &down_now,
-                                   &out->touch_x, &out->touch_y, NULL) && down_now;
+    if (modern && pad && native_deck(pad)) {
+        if (live && s->mouse_look) {
+#ifdef __linux__
+            if (pad == deck.pad) {
+                out->right_touch = deck.frame.touch;
+                out->touch_x = deck.frame.x;
+                out->touch_y = deck.frame.y;
+            } else
+#endif
+            if (SDL_GetNumGamepadTouchpads(pad) >= 2) {
+                bool down_now = false;
+                out->right_touch = SDL_GetGamepadTouchpadFinger(pad, 1, 0, &down_now,
+                                       &out->touch_x, &out->touch_y, NULL) && down_now;
+            }
         }
         out->deck_input = out->any_pad || out->right_touch;
         for (int i = SDL_GAMEPAD_AXIS_LEFTX; i <= SDL_GAMEPAD_AXIS_RIGHTY; ++i)
-            if (abs(SDL_GetGamepadAxis(pad, (SDL_GamepadAxis)i)) > 6000) out->deck_input = true;
+            if (abs(pad_axis(pad, (SDL_GamepadAxis)i)) > 6000) out->deck_input = true;
     }
     const int *bindings = modern ? s->modern_pad : s->pad;
     for (int a = 0; a < ACT_COUNT; a++) {
@@ -906,8 +1023,8 @@ void input_read(const Settings *s, SDL_Gamepad *pad, uint32_t mouse_buttons, boo
         stick_sprint = false;
         out->accept = (down & pad_bit(SDL_GAMEPAD_BUTTON_SOUTH));
         out->back = (down & pad_bit(SDL_GAMEPAD_BUTTON_EAST));
-        int x = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTX);
-        int y = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTY);
+        int x = pad_axis(pad, SDL_GAMEPAD_AXIS_LEFTX);
+        int y = pad_axis(pad, SDL_GAMEPAD_AXIS_LEFTY);
         if ((down & pad_bit(SDL_GAMEPAD_BUTTON_DPAD_UP)) || y < -18000) out->buttons |= PAD_UP;
         if ((down & pad_bit(SDL_GAMEPAD_BUTTON_DPAD_DOWN)) || y > 18000) out->buttons |= PAD_DOWN;
         if ((down & pad_bit(SDL_GAMEPAD_BUTTON_DPAD_LEFT)) || x < -18000) out->buttons |= PAD_LEFT;
@@ -916,10 +1033,10 @@ void input_read(const Settings *s, SDL_Gamepad *pad, uint32_t mouse_buttons, boo
         return;
     }
     const int dz = 6000;
-    int16_t ax[4] = {SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTX),
-                     SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTY),
-                     SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTX),
-                     SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTY)};
+    int16_t ax[4] = {pad_axis(pad, SDL_GAMEPAD_AXIS_LEFTX),
+                     pad_axis(pad, SDL_GAMEPAD_AXIS_LEFTY),
+                     pad_axis(pad, SDL_GAMEPAD_AXIS_RIGHTX),
+                     pad_axis(pad, SDL_GAMEPAD_AXIS_RIGHTY)};
     /* Only the radial dead zone in stick_shape should scale direct input.
      * Gate each pair together so shallow diagonals don't snap to an axis. */
     if (s->stick_direct) {

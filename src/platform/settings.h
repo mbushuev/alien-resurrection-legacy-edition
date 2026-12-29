@@ -187,6 +187,12 @@ const char *action_label(const Settings *s, Action action, int column,
 void input_read(const Settings *s, SDL_Gamepad *pad, uint32_t mouse_buttons,
                 bool live, InputState *out);
 /* Is controller binding `code` (button or PAD_TRIGGER_*) held on `pad`? */
+SDL_JoystickID input_pad_id(SDL_Gamepad *pad);
+#ifdef __linux__
+bool input_deck_start(SDL_Gamepad *pad);
+void input_deck_stop(void);
+void input_deck_latch(void);
+#endif
 bool input_pad_held(SDL_Gamepad *pad, int code);
 
 #ifdef __cplusplus

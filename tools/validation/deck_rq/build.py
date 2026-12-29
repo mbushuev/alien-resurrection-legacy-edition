@@ -52,8 +52,9 @@ def build():
     units = {"014": "runtime/pgxp.c", "027": "render/gpu_hw.c", "034": "render/texcache.c",
              "035": "platform/main.c"}
     units["029"] = "render/section_scene.c"
+    units["038"] = "platform/settings.c"
     for unit, name in (("014", "pgxp_alu"), ("027", "render_init"),
-                       ("029", "dynamic_scene"), ("034", "texcache_spare"), ("035", "main")):
+                       ("029", "dynamic_scene"), ("034", "texcache_spare"), ("035", "main"), ("038", "input_pad_held")):
         symbols = subprocess.check_output(["nm", kit / (unit + ".o")], text=True)
         if not any(row.endswith(" T " + name) for row in symbols.splitlines()):
             parser.error("Unexpected kit layout. Use the 1647479 AppImage.")
