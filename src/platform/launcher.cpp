@@ -2245,9 +2245,10 @@ extern "C" bool overlay_open(SDL_Window *win, SDL_GPUDevice *dev, SDL_GPUTexture
     if (!L.imgui_ready) {
         /* created on first use and kept for the rest of the run */
         imgui_setup(win, dev, fmt);
-        ImGui_ImplSDL3_SetGamepadMode(ImGui_ImplSDL3_GamepadMode_AutoAll);
         L.imgui_ready = true;
     }
+    // Interactive only. Reopen pads after a toast or a previous F2 session.
+    ImGui_ImplSDL3_SetGamepadMode(ImGui_ImplSDL3_GamepadMode_AutoAll);
     ImGuiIO &io = ImGui::GetIO();
     io.ClearInputKeys();
     io.ClearInputMouse();
@@ -2330,6 +2331,7 @@ extern "C" void overlay_close(void) {
     L.cap.action = -1;
     release_preview();
     L.slots.clear();
+    ImGui_ImplSDL3_SetGamepadMode(ImGui_ImplSDL3_GamepadMode_Manual);
     L.ingame = false;
 }
 
@@ -2356,7 +2358,10 @@ extern "C" void toast_prepare(SDL_Window *win, SDL_GPUDevice *dev, SDL_GPUTextur
     if (L.imgui_ready || !win || !dev || fmt == SDL_GPU_TEXTUREFORMAT_INVALID)
         return;
     imgui_setup(win, dev, fmt);
-    ImGui_ImplSDL3_SetGamepadMode(ImGui_ImplSDL3_GamepadMode_AutoAll);
+    // Messages and the automap never navigate. SDL3's ImGui backend
+    // polls all pads even with gamepad navigation disabled. This could
+    // block the game thread on the Deck's background HID watchdog.
+    ImGui_ImplSDL3_SetGamepadMode(ImGui_ImplSDL3_GamepadMode_Manual);
     L.imgui_ready = true;
 }
 

@@ -1114,7 +1114,58 @@ static void upload_faces(void *out,const void *src,size_t bytes,size_t header) {
     }
 }
 
-static void collect_room(int page) {
+// Only the positions and the opaque/cutout split enter the hardware
+// acceleration structure. Panel shadows additionally read UVs and mask.
+// The 64x64 coverage and texels are always refreshed by pack_room.
+typedef struct {
+    uint8_t face[RAY_LIMIT][offsetof(RayFace,cut)];
+    unsigned count, solid, generation;
+    bool shadow;
+} CasterPose;
+
+static CasterPose poses[2];
+
+static bool same_casters(int page, unsigned count, unsigned solid) {
+    CasterPose *p=poses+page;
+    bool same=p->count==count && p->solid==solid && p->generation==H.section_generation;
+    for (unsigned i=0;i<count;i++) {
+        const RayFace *f=H.tree->face+i;
+        if (same && !memcmp(p->face[i],f,sizeof p->face[i])) continue;
+        same=false;
+        memcpy(p->face[i],f,sizeof p->face[i]);
+    }
+    p->count=count;
+    p->solid=solid;
+    p->generation=H.section_generation;
+    if (!same) p->shadow=false;
+    return same;
+}
+
+typedef struct {
+    int page;
+    uint64_t previous;
+    unsigned nodes, layer_nodes, extra, retained;
+    size_t bytes;
+    void *mapped;
+} RoomBatch;
+
+static void pack_room(const RoomBatch *batch) {
+    unsigned nodes=batch->nodes, layer_nodes=batch->layer_nodes;
+    size_t bytes=batch->bytes;
+    void *p=batch->mapped;
+    // Faces have a fixed shader offset, but both node trees are packed
+    // contiguously from zero. Never stage the unused tail of 8192 nodes.
+    const uint32_t first=offsetof(RayTree,face);
+    const uint32_t used=(nodes+layer_nodes)*sizeof(RayNode);
+    memcpy(p,H.tree->node,used);
+    upload_faces((uint8_t*)p+first,H.tree->face,bytes-first,0);
+}
+
+// No GPU calls here. During receiver recording the game and its texture
+// cache are read-only. Only this job owns the dynamic material cache,
+// RayTree and the mapped range until the matching wait on this page.
+static void build_room(RoomBatch *batch) {
+    int page=batch->page;
     TraceView *view=&H.receivers[page].view;
     const Stage6FrameState *s=stage6_get_frame();
     view->options[0]=0;
@@ -1160,8 +1211,11 @@ static void collect_room(int page) {
         DynamicStats live;
         nodes=dynamic_scene_build(g_ram,g_vram,H.tree,eye,H.section_generation,&live,g_rt_hardware);
         if (g_rt_hardware) {
-            rq.scene[page]=rq.section;
             rq.moving[page]=group_solid(H.tree->face,live.total);
+            if (live.total && same_casters(page,live.total,rq.moving[page]) &&
+                rq.scene[page]!=rq.section)
+                batch->previous=rq.scene[page];
+            rq.scene[page]=rq.section;
         }
         unsigned room=RAY_LIMIT-live.total;
         unsigned reserved=H.section_stats.translucent+256u+64u; // guest sprites and lines
@@ -1202,7 +1256,15 @@ static void collect_room(int page) {
         }
         bytes=ray_scene_build(H.tree,&nodes,&retained);
     }
-    if (!bytes) return;
+    batch->nodes=nodes;
+    batch->layer_nodes=layer_nodes;
+    batch->extra=extra;
+    batch->retained=retained;
+    batch->bytes=bytes;
+    if (bytes && batch->mapped) pack_room(batch);
+}
+
+static void *map_room(int page) {
     if (!H.receivers[page].tree) {
         SDL_GPUBufferCreateInfo bs={.usage=SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ,.size=sizeof(RayTree)};
         H.receivers[page].tree=SDL_CreateGPUBuffer(H.dev,&bs);
@@ -1211,15 +1273,76 @@ static void collect_room(int page) {
         SDL_GPUTransferBufferCreateInfo ts={.usage=SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD,.size=sizeof(RayTree)};
         H.ray_tb=SDL_CreateGPUTransferBuffer(H.dev,&ts);
     }
-    if (!H.ray_tb || !H.receivers[page].tree) return;
-    void *p=SDL_MapGPUTransferBuffer(H.dev,H.ray_tb,true);
-    if (!p) return;
-    // Faces have a fixed shader offset, but both node trees are packed
-    // contiguously from zero. Never stage the unused tail of 8192 nodes.
+    if (!H.ray_tb || !H.receivers[page].tree) return NULL;
+    return SDL_MapGPUTransferBuffer(H.dev,H.ray_tb,true);
+}
+
+static struct {
+    SDL_Thread *thread;
+    SDL_Semaphore *start, *done;
+    bool stop, tried;
+    RoomBatch batch;
+} mesh;
+
+static int SDLCALL mesh_worker(void *unused) {
+    (void)unused;
+    for (;;) {
+        SDL_WaitSemaphore(mesh.start);
+        if (mesh.stop) return 0;
+        build_room(&mesh.batch);
+        SDL_SignalSemaphore(mesh.done);
+    }
+}
+
+static void mesh_shutdown(void) {
+    if (mesh.thread) {
+        mesh.stop=true;
+        SDL_SignalSemaphore(mesh.start);
+        SDL_WaitThread(mesh.thread,NULL);
+    }
+    if (mesh.start) SDL_DestroySemaphore(mesh.start);
+    if (mesh.done) SDL_DestroySemaphore(mesh.done);
+    memset(&mesh,0,sizeof mesh);
+}
+
+// Avoid waking another core for small batches. There is only one job
+// per receiver pass and none queued across frames or section changes.
+static bool prepare_mesh(int page) {
+    if (!g_rt_hardware || !g_path_tracing || !g_ray_tracing || !H.section ||
+        !g_contrast_lighting || g_disable_room_relight || g_trace_lighting || H.ndraws<512) return false;
+    if (!mesh.tried) {
+        mesh.start=SDL_CreateSemaphore(0);
+        mesh.done=SDL_CreateSemaphore(0);
+        if (mesh.start && mesh.done)
+            mesh.thread=SDL_CreateThread(mesh_worker,"Live mesh",NULL);
+        mesh.tried=true;
+    }
+    if (!mesh.thread) return false;
+    mesh.batch=(RoomBatch){.page=page,.mapped=map_room(page)};
+    return mesh.batch.mapped!=NULL;
+}
+
+static void collect_room(int page, bool prepared) {
+    RoomBatch batch={.page=page};
+    if (prepared) {
+        SDL_WaitSemaphore(mesh.done);
+        batch=mesh.batch;
+        if (!batch.bytes) {
+            SDL_UnmapGPUTransferBuffer(H.dev,H.ray_tb);
+            return;
+        }
+    } else {
+        build_room(&batch);
+        if (!batch.bytes) return;
+        batch.mapped=map_room(page);
+        if (!batch.mapped) return;
+        pack_room(&batch);
+    }
+    TraceView *view=&H.receivers[page].view;
+    unsigned nodes=batch.nodes, extra=batch.extra, layer_nodes=batch.layer_nodes;
+    size_t bytes=batch.bytes;
     const uint32_t first=offsetof(RayTree,face);
     const uint32_t used=(nodes+layer_nodes)*sizeof(RayNode);
-    memcpy(p,H.tree->node,used);
-    upload_faces((uint8_t*)p+first,H.tree->face,bytes-first,0);
     SDL_UnmapGPUTransferBuffer(H.dev,H.ray_tb);
     SDL_GPUCopyPass *cp=SDL_BeginGPUCopyPass(H.cmd);
     SDL_GPUTransferBufferLocation src={H.ray_tb,0};
@@ -1230,14 +1353,17 @@ static void collect_room(int page) {
     // Cycle only the first write, keeping nodes and faces on the same backing.
     SDL_UploadToGPUBuffer(cp,&src,&dst,!used);
     SDL_EndGPUCopyPass(cp);
-    if (g_rt_hardware && g_path_tracing && H.section && nodes)
+    // rq_layer retains the most recent TLAS per page and all in-flight
+    // references. Never borrow the address from the other page.
+    if (batch.previous) rq.scene[page]=batch.previous;
+    else if (g_rt_hardware && g_path_tracing && H.section && nodes)
         rq.motion(H.tree->face,(uint32_t)view->grid[1],&rq.scene[page],page,rq.moving[page]);
     view->options[0]=(float)nodes;
     if (extra) view->grid[0]=(float)layer_nodes;
     H.receivers[page].ray_vertices=3*((uint32_t)((bytes - offsetof(RayTree,face))/sizeof(RayFace))-extra);
     if (g_trace_lighting)
         LOGI("rays","%u %u %u %u", (unsigned)g_gpu_flip_counter,
-             (unsigned)((bytes - offsetof(RayTree,face))/sizeof(RayFace)),retained,nodes);
+             (unsigned)((bytes - offsetof(RayTree,face))/sizeof(RayFace)),batch.retained,nodes);
 }
 
 static void section_emitter(const RayFace *face, const PanelSeed *seed, int reverse) {
@@ -1479,6 +1605,8 @@ static void collect_panels(int page) {
  * cutouts. Draw the opaque world in one batch per tile. The guest can
  * switch pages before present so keep depth with its receiver. */
 static void panel_shadows(int page, uint32_t at, bool reset) {
+    bool same_pose=poses[page].shadow;
+    poses[page].shadow=false;
     PanelUniform *u=&H.receivers[page].panels;
     if (u->count<=0 || u->shadow_near<=0) return;
     SDL_GPUTextureCreateInfo ci={
@@ -1513,7 +1641,8 @@ static void panel_shadows(int page, uint32_t at, bool reset) {
         }
         matrix[14]=world ? u->shadow_near/stage6_get_frame()->world_to_gte_scale : u->shadow_near;
     }
-    // Only the immutable MAP can be cached. Its shadow vertex shader
+    // The shared base contains only the immutable MAP. A composed page
+    // also needs identical live casters. The section vertex shader
     // consumes the section SSBO and the light matrix, never camera state.
     // Compare every bit including the slot order and projection scale.
     bool section=H.section && g_path_tracing;
@@ -1538,10 +1667,15 @@ static void panel_shadows(int page, uint32_t at, bool reset) {
                     SDL_DrawGPUPrimitives(pass,3*H.section_stats.faces,1,0,0);
                 }
                 SDL_EndGPURenderPass(pass);
+                // Changing the static base invalidates both composed atlases.
+                same_pose=false;
+                poses[0].shadow=poses[1].shadow=false;
                 H.panel_cache.generation=H.section_generation;
                 H.panel_cache.count=count;
                 memcpy(H.panel_cache.view,views,bytes);
             }
+            poses[page].shadow=local;
+            if (local && same_pose) return;
             // Start the displayed page from clean static depth, then draw
             // every moving caster using the original reverse-Z maximum.
             SDL_GPUTextureLocation from={.texture=H.panel_cache.depth};
@@ -1718,7 +1852,7 @@ static void receiver_pass(uint32_t at, bool clear, bool coverage) {
         bool fresh = clear || !H.receivers[page].valid || H.receivers[page].frame != g_gpu_flip_counter;
         SDL_GPURenderPass *rp = NULL;
         SDL_GPUTexture *current = NULL, *material = NULL;
-        bool resume=false;
+        bool resume=false, prepared=false;
         for (uint32_t i = 0; i < H.ndraws; i++) {
             const DrawCmd *d = H.draws + i;
             bool weapon = d->layer == LAYER_VIEWMODEL_3D && d->blend == -1;
@@ -1735,6 +1869,12 @@ static void receiver_pass(uint32_t at, bool clear, bool coverage) {
                 current=material=NULL;
             }
             if (!rp) {
+                if (!resume && !coverage) {
+                    // Panel discovery may replace the section and its material
+                    // cache. Finish it before starting this frame's mesh.
+                    if (fresh || !H.receivers[page].panels.count) collect_panels(page);
+                    prepared=prepare_mesh(page);
+                }
                 bool reset = !resume && (coverage ? !H.receivers[page].masked : fresh);
                 if (reset) H.receivers[page].masked = coverage;
                 SDL_GPULoadOp op = reset ? SDL_GPU_LOADOP_CLEAR : SDL_GPU_LOADOP_LOAD;
@@ -1749,6 +1889,9 @@ static void receiver_pass(uint32_t at, bool clear, bool coverage) {
                     .stencil_load_op = SDL_GPU_LOADOP_DONT_CARE,
                     .stencil_store_op = SDL_GPU_STOREOP_DONT_CARE};
                 rp = SDL_BeginGPURenderPass(H.cmd, targets, coverage ? 1 : 2, coverage ? NULL : &dt);
+                // The Vulkan layer consumes pending geometry at pass
+                // begin. Give it the old tree before the worker rewrites it.
+                if (prepared && !resume) SDL_SignalSemaphore(mesh.start);
                 SDL_BindGPUGraphicsPipeline(rp, coverage ? H.coverage_pipe : H.receiver_pipe);
                 SDL_GPUBufferBinding vb = {H.vbuf, at};
                 SDL_BindGPUVertexBuffers(rp, 0, &vb, 1);
@@ -1779,8 +1922,7 @@ static void receiver_pass(uint32_t at, bool clear, bool coverage) {
         if (rp) {
             SDL_EndGPURenderPass(rp);
             if (!coverage) {
-                if (fresh || !H.receivers[page].panels.count) collect_panels(page);
-                collect_room(page);
+                collect_room(page,prepared);
                 H.direct_page=page;
                 panel_shadows(page,at,fresh);
             }
@@ -4771,6 +4913,8 @@ void render_shutdown(void) {
     if (H.room_pipe) SDL_ReleaseGPUGraphicsPipeline(H.dev,H.room_pipe);
     if (H.trace_pipe) SDL_ReleaseGPUGraphicsPipeline(H.dev,H.trace_pipe);
     if (H.probe_pipe) SDL_ReleaseGPUGraphicsPipeline(H.dev,H.probe_pipe);
+    mesh_shutdown();
+    memset(poses,0,sizeof poses);
     if (H.ray_tb) SDL_ReleaseGPUTransferBuffer(H.dev,H.ray_tb);
     for (int i=0;i<2;++i)
         if (H.receivers[i].tree) SDL_ReleaseGPUBuffer(H.dev,H.receivers[i].tree);
