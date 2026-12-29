@@ -2,25 +2,17 @@
 
 ## Official project identity
 
-The official name of this project is:
+**Alien Resurrection: Reborn** is an independent fan project created and maintained by [@mbushuev](https://github.com/mbushuev).
 
-Alien Resurrection: Reborn
-
-This name has been finalized and must be used consistently
-throughout the entire project from the beginning.
-
-Project identity:
-
-- Full name: Alien Resurrection: Reborn
-- Short name: Alien Resurrection LE
-- Abbreviation: Reborn
-- Repository name: alien-resurrection-legacy-edition
-- Windows executable: AlienResurrectionReborn.exe
-- Linux executable: AlienResurrectionReborn
-- macOS application: Alien Resurrection Reborn.app
-- Internal project identifier: AlienResurrectionReborn
-- Build artifact prefix: AlienResurrectionReborn
-- Slogan: Original vision. Modern hardware.
+| Component | Name |
+| --- | --- |
+| Short name | Reborn |
+| Repository | [mbushuev/alien-resurrection-reborn](https://github.com/mbushuev/alien-resurrection-reborn) |
+| Windows executable | `AlienResurrectionReborn.exe` |
+| Linux executable | `AlienResurrectionReborn` |
+| macOS application | `Alien Resurrection Reborn.app` |
+| Project and package identifier | `AlienResurrectionReborn` |
+| Slogan | Original vision. Modern hardware. |
 
 ## Project direction
 
@@ -173,62 +165,19 @@ original artwork is available and working correctly.
 A dedicated Reborn visual identity can be developed
 during a later project stage.
 
-## Versioning
+## Branches and versioning
 
-Establish independent project versioning using semantic versioning.
+| Branch | Purpose |
+| --- | --- |
+| [main](https://github.com/mbushuev/alien-resurrection-reborn/tree/main) | Default checkout for Reborn, including Vanilla mode. |
+| [reborn-dev](https://github.com/mbushuev/alien-resurrection-reborn/tree/reborn-dev) | Development and validation before integration into `main`. |
+| [upstream-baseline](https://github.com/mbushuev/alien-resurrection-reborn/tree/upstream-baseline) | Original AlienReRecomp snapshot at [df8e5e0](https://github.com/DiegoDeDios/AlienReRecomp/commit/df8e5e0c924b8c63ce93e58d4176cd6a2218ea1c). Keep this branch at the fork point. |
 
-Initial development version:
+The initial Vanilla Restoration work is part of Reborn's history. Vanilla remains a selectable play mode and the regression reference. The other inherited branches and tags belong to AlienReRecomp history.
 
-v0.1.0-dev
+Reborn uses its own semantic version in [VERSION](../VERSION) and records changes in [CHANGELOG.md](../CHANGELOG.md). Display the version and Git revision in diagnostic output and application version information. The current build is a development preview. A stable release requires validation of gameplay and platform support.
 
-Initial development milestone:
-
-Vanilla Restoration
-
-Suggested development branch:
-
-vanilla-restoration
-
-Future verified baseline tag:
-
-vanilla-baseline
-
-Do not inherit upstream release version numbers as Reborn
-release numbers.
-
-Record the exact upstream commit used as the foundation of the
-fork.
-
-Maintain a CHANGELOG.md documenting Reborn changes
-separately from upstream development history.
-
-Include the current development version and Git commit identifier
-in diagnostic output and application version information.
-
-Do not mark the project as stable or production-ready until
-the corresponding validation requirements have been met.
-
-## Initial README identity
-
-Use the following introduction as the foundation of the README:
-
-# Alien Resurrection: Reborn
-
-*Original vision. Modern hardware.*
-
-Alien Resurrection: Reborn is an unofficial, open-source
-preservation project dedicated to bringing Argonaut Games'
-original 2000 PlayStation survival horror experience to modern
-platforms while preserving its gameplay, atmosphere, and identity.
-
-Built upon the technical foundation of AlienReRecomp, Reborn
-Edition focuses on authentic gameplay behavior, accurate timing,
-stability, and long-term preservation.
-
-A legally obtained original copy of Alien Resurrection is required.
-No original game assets are distributed with this project.
-
-## Current development milestone
+## Early development milestones
 
 Stages 1 and 2 cover feature isolation and a graphics preview. The [renderer
 log](research/2026-12-26-renderer.md) tracks hardware coverage, remaining

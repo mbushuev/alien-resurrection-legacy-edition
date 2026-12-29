@@ -42,7 +42,7 @@ def load(path):
         return np.stack(frames), np.arange(start, start + len(frames))
     paths = sorted(path.glob("demo_*.png"))
     if paths != [path / f"demo_{i:04d}.png" for i in range(2000)]:
-        raise ValueError("Expected 2000 consecutive ARLE VBlank images")
+        raise ValueError("Expected 2000 consecutive Reborn VBlank images")
     frames = [small(cv2.imread(str(p))) for p in paths]
     return np.stack(frames), np.arange(3000, 5000)
 
@@ -103,7 +103,7 @@ def main():
     reduce.add_argument("dest", type=Path)
     check = commands.add_parser("compare")
     check.add_argument("reference", type=Path)
-    check.add_argument("arle", type=Path)
+    check.add_argument("arle", metavar="reborn", type=Path)
     check.add_argument("--csv", type=Path, help="new file for per-pose measurements")
     args = parser.parse_args()
     if args.action == "reduce":

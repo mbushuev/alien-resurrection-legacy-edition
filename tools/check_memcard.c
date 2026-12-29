@@ -38,7 +38,7 @@ int main(int argc, char **argv) {
     CHECK(fread(copy, 1, sizeof copy, f) == sizeof copy && !memcmp(bytes, copy, sizeof copy));
     CHECK(!fclose(f));
 
-    /* An external edit must win, including when ARLE tries to save again. */
+    /* An external edit must win, including when Reborn tries to save again. */
     f = fopen(path, "r+b");
     CHECK(f && !fseek(f, 8192 + 8190, SEEK_SET) && fputc(99, f) == 99 && !fclose(f));
     memcard_file_io(0, slot, 8190, bytes, sizeof bytes, true);

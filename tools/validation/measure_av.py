@@ -142,9 +142,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("csv", type=Path, help="numeric output, or existing CSV to summarize")
     parser.add_argument("--capture", nargs=3, type=Path, metavar=("MOVIE", "BEFORE", "REVISED"),
-                        help="DuckStation MP4 and two ARLE capture directories")
+                        help="DuckStation MP4 and two Reborn capture directories")
     parser.add_argument("--offset", type=float, default=1.8,
-                        help="approximate DuckStation PTS minus ARLE time in seconds")
+                        help="approximate DuckStation PTS minus Reborn time in seconds")
     args = parser.parse_args()
     if args.capture:
         movie, before, revised = args.capture

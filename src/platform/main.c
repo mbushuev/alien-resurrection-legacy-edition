@@ -2530,7 +2530,7 @@ int main(int argc, char **argv) {
         static char trace_buffer[65536];
         setvbuf(stderr, trace_buffer, _IOFBF, sizeof trace_buffer);
     }
-    LOGI("ARLE", "%s %s", ARLE_TITLE, ARLE_BUILD);
+    LOGI("Reborn", "%s %s", ARLE_TITLE, ARLE_BUILD);
     SDL_SetLogOutputFunction(sdl_log_output, NULL);
     SDL_SetLogPriority(SDL_LOG_CATEGORY_GPU, SDL_LOG_PRIORITY_INFO);
     if (!headless) {
@@ -2617,11 +2617,11 @@ int main(int argc, char **argv) {
     apply_precision(&g_applied);
     g_pgxp_depth = g_applied.pgxp_depth;
     g_pgxp_world = g_pgxp_cpu && g_applied.pgxp_world;
-    LOGI("ARLE", "Profile %s, Extras %d, PGXP CPU %d cull %d cache %d depth %d world %d",
+    LOGI("Reborn", "Profile %s, Extras %d, PGXP CPU %d cull %d cache %d depth %d world %d",
          settings_profile(&g_cfg) == PRESET_VANILLA ? "Vanilla" :
          settings_profile(&g_cfg) == PRESET_LEGACY ? "Reborn" : "Custom",
          g_applied.extras, g_pgxp_cpu, g_pgxp_cull, g_pgxp_cache, g_pgxp_depth, g_pgxp_world);
-    LOGI("ARLE", "CPU %d%%, aspect %.3f, scale %dx, PGXP %d, HD %d, extra ammo %d, "
+    LOGI("Reborn", "CPU %d%%, aspect %.3f, scale %dx, PGXP %d, HD %d, extra ammo %d, "
          "sprint %d%%, flashlight lock %d, map %d, quick save %d, flash limiter %d, "
          "direct sticks %d, mouse look %d, skip intro %d",
          g_applied.cpu_pct, opt.aspect, opt.render_scale, g_cfg.pgxp, g_cfg.hd_textures,

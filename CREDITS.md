@@ -10,7 +10,7 @@ This project is an independent fork of [AlienReRecomp](https://github.com/DiegoD
 
 ## Reborn
 
-Reborn introduced preservation defaults, application identity, storage protection and validation work. This project has no official affiliation or endorsement.
+[@mbushuev](https://github.com/mbushuev) created and maintains Alien Resurrection: Reborn. The fork brings together the Vanilla preservation mode, modern rendering and audio, PC and Steam Deck controls, localization, save management and local installation tools.
 
 ## Headphone acoustics
 

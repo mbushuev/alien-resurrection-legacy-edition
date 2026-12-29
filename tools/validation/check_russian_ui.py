@@ -28,6 +28,7 @@ def main():
     formats = re.compile(r"%(?:%|\.?\d*[dfs])")
     technical = {
         "3D Binaural (HRTF)", "Adaptive Lanczos", "Anisotropy", "Bicubic",
+        "Auto (RT)", "Auto · RT", "Auto · Software", "Software",
         "Bilinear", "Box", "CPU tracking", "Classic PS1",
         "Downsampling", "Enhanced", "Extended depth", "Graphics API",
         "Lanczos", "MSAA", "Mipmaps", "Modern HD HUD",

@@ -19,6 +19,7 @@ for language in ("en", "ru", "de", "fr", "it", "es"):
         table = list(strings(fallback.split("entries[] = {")[1].split("};")[0]))
         assert dict(zip(table[::2], table[1::2])) == ui, "Russian fallback is stale"
     assert keys == set(ui), (language, keys ^ set(ui))
+    assert "@mbushuev" in ui["Reborn created and maintained by @mbushuev."], language
     for key, translation in ui.items():
         assert translation.strip() and formats.findall(key) == formats.findall(translation), (language, key, translation)
     print(language, len(ui))

@@ -163,7 +163,7 @@ The generated header is committed; after editing a shader run
 
 `VERSION` contains the independent semantic version. CMake reads the Git revision at configure time. Reconfigure after a checkout if you use a worktree or packed refs. A source tree without Git metadata or a CI revision reports `unknown`. The build ID appears in the launcher, logs, `--version` and platform metadata.
 
-The read-only workflow in `.github/workflows/release.yml` builds the three interpreted packages on pushes to `vanilla-restoration` or `main`, on pull requests and on demand. It creates no tags, releases or external repositories. Static recompilation products must remain local.
+The read-only workflow in `.github/workflows/release.yml` builds the three interpreted packages on pushes to `reborn-dev` or `main`, on pull requests and on demand. It creates no tags, releases or external repositories. Static recompilation products must remain local.
 
 ## Command-line options
 

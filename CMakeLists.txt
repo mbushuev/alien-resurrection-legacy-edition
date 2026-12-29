@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.20)
 file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION" ARLE_VERSION LIMIT_COUNT 1)
 if(NOT ARLE_VERSION MATCHES "^([0-9]+\\.[0-9]+\\.[0-9]+)(-[0-9A-Za-z.-]+)?$")
-  message(FATAL_ERROR "Invalid ARLE version")
+  message(FATAL_ERROR "Invalid Reborn version")
 endif()
 project(AlienResurrectionReborn VERSION ${CMAKE_MATCH_1} LANGUAGES C CXX)
 set(ARLE_TITLE "Alien Resurrection: Reborn")

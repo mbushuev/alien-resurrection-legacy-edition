@@ -1,4 +1,4 @@
-"""Capture the start of level one on a fresh ARLE profile. Requires the USA disc."""
+"""Capture the start of level one on a fresh Reborn profile. Requires the USA disc."""
 import argparse
 from pathlib import Path
 import subprocess

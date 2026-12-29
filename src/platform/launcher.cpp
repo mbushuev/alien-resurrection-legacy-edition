@@ -622,6 +622,7 @@ void draw_main(ImDrawList *dl) {
     case M_ABOUT: {
         std::string body = std::string(ARLE_TITLE "\n" ARLE_BUILD "  /  ") + tr("Independent fan edition");
         for (auto line : {"Original vision. Modern hardware.",
+             "Reborn created and maintained by @mbushuev.",
              "Original PlayStation game by Argonaut Games (2000).",
              "Recompilation and runtime by Diego de Dios and the AlienReRecomp contributors.",
              "Reborn adds modern graphics, lighting, controls and localization alongside a separate Vanilla reference.",

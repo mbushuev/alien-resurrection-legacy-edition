@@ -1,4 +1,4 @@
-"""Run ARLE's interpreted USA smoke tests in a NEW, explicit scratch directory.
+"""Run Reborn's interpreted USA smoke tests in a NEW, explicit scratch directory.
 
 Keep the run folder until its results have been recorded. No UI, audio or host input.
 """

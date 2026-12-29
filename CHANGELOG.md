@@ -1,5 +1,10 @@
 # Alien Resurrection: Reborn changelog
 
+## Reborn development preview
+
+- Move the active fork to [mbushuev/alien-resurrection-reborn](https://github.com/mbushuev/alien-resurrection-reborn). The default branch is `main`, development continues on `reborn-dev` and `upstream-baseline` preserves the original fork point.
+- Credit @mbushuev as the author and maintainer of Reborn in the project documentation, packages and launcher.
+
 ## Development build, Stage 3
 
 - Fix doubled laser energy use at 60 FPS. Apply hit checks on the same ticks as ammo and keep beam rendering smooth.

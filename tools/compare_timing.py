@@ -1,6 +1,6 @@
 """Compare SLUS-00633 attract runs using identical CD commands as landmarks.
 
-Run ARLE without input with --headless --frames 16620 --trace-cd --show-fps.
+Run Reborn without input with --headless --frames 16620 --trace-cd --show-fps.
 Pass its combined log here. Use --duck to supply a fresh timestamped DuckStation
 Dev log. Otherwise compare to the archived reference. See the research log.
 """
@@ -116,7 +116,7 @@ def metrics(marks, samples):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("arle", nargs="?", type=Path)
+    parser.add_argument("arle", metavar="reborn", nargs="?", type=Path)
     parser.add_argument("--duck", type=Path)
     parser.add_argument("--before", type=Path, help="instrumented pre-fix log")
     parser.add_argument("--check", action="store_true", help="fail on a large timing regression")
@@ -126,7 +126,7 @@ def main():
             for name, path in [("DuckStation", args.duck), ("Before", args.before),
                                ("ARLE", args.arle)]}
     ref, old, new = [metrics(*data) for data in runs.values()]
-    print(f"{'Interval or metric':36} {'Duck':>9} {'Before':>9} {'ARLE':>9} {'Delta':>9}")
+    print(f"{'Interval or metric':36} {'Duck':>9} {'Before':>9} {'Reborn':>9} {'Delta':>9}")
     for key in ref:
         print(f"{key:36} {ref[key]:9.3f} {old[key]:9.3f} {new[key]:9.3f} {new[key]-ref[key]:+9.3f}")
     if args.csv:

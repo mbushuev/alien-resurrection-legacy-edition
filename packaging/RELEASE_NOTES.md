@@ -2,7 +2,7 @@
 
 *Original vision. Modern hardware.*
 
-This is a development preview. The independent fan project builds on AlienReRecomp by Diego de Dios and contributors. It has no official affiliation or endorsement. Argonaut Games developed the original PlayStation game.
+This is a development preview of [Reborn](https://github.com/mbushuev/alien-resurrection-reborn) by [@mbushuev](https://github.com/mbushuev). The independent fan project builds on AlienReRecomp by Diego de Dios and contributors. It has no official affiliation or endorsement. Argonaut Games developed the original PlayStation game.
 
 | Platform | Package | Start |
 | --- | --- | --- |

@@ -43,7 +43,7 @@ def intervals(path):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("logs", nargs="+", type=Path, help="DuckStation Dev or ARLE --trace-cd logs")
+    parser.add_argument("logs", nargs="+", type=Path, help="DuckStation Dev or Reborn --trace-cd logs")
     args = parser.parse_args()
     writer = csv.writer(sys.stdout, lineterminator="\n")
     writer.writerow(["run", "film", "after_film_to_play", "film_to_play", "33560_to_33565",

@@ -1,6 +1,6 @@
 # Reverse-engineering findings
 
-> Historical AlienReRecomp research by Diego de Dios and contributors. Descriptions of port modifications and test results refer to the upstream revision. For ARLE defaults see [Vanilla Restoration](VANILLA.md).
+> Historical AlienReRecomp research by Diego de Dios and contributors. Descriptions of port modifications and test results refer to the upstream revision. For Reborn defaults see [Vanilla Restoration](VANILLA.md).
 
 
 Observations about the *Alien Resurrection* (USA) disc and executables,

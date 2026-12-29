@@ -1,5 +1,5 @@
 #!/bin/bash
-# Generate local Alien Resurrection LE comparison media from your own disc.
+# Generate local Alien Resurrection Reborn comparison media from your own disc.
 #
 #   tools/make_media.sh
 #

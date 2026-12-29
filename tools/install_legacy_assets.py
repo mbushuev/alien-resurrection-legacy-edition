@@ -1,4 +1,4 @@
-"""Install only the optional presentation assets into a private ARLE package."""
+"""Install only the optional presentation assets into a private Reborn package."""
 import argparse
 import json
 from pathlib import Path
