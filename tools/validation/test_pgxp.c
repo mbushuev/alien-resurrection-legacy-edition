@@ -1,5 +1,6 @@
 /* Standalone test of precision tracking with fabricated projection data. */
 #include "psx.h"
+#include "pgxp_inline.h"
 #include <assert.h>
 #include <math.h>
 #include <stdlib.h>
@@ -119,6 +120,39 @@ int main(void) {
     assert(!pgxp_cached(a, &p));
     PgxpWord saved[32];
     pgxp_save_gpr(saved);
+    /* Exercise the same inline helpers as generated stores, loads and
+     * arithmetic. Aliased RAM and scratchpad must preserve all tags. */
+    const uint32_t addr[] = {0x154, 0x80600154u, 0x1f800340, 0x1fc00000};
+    for (unsigned j = 0; j < sizeof addr / sizeof *addr; ++j) {
+        shadow_store(op(0x2b, 8), addr[j]);
+        const unsigned loads[] = {0x20, 0x24, 0x21, 0x25, 0x23, 0x22, 0x26};
+        for (unsigned k = 0; k < sizeof loads / sizeof *loads; ++k) {
+            uint32_t insn = op(loads[k], 8);
+            PgxpWord ref = pgxp_load_word(insn, addr[j], NULL);
+            PgxpWord got = shadow_load(insn, addr[j], NULL);
+            assert(!memcmp(&got, &ref, sizeof got));
+            if (loads[k] == 0x23 && j < 3)
+                assert(!memcmp(&got, &saved[8], sizeof got));
+        }
+    }
+    for (unsigned cpu = 0; cpu < 2; cpu++) {
+        g_pgxp_cpu = cpu != 0;
+        for (unsigned j = 0; j < sizeof addr / sizeof *addr; ++j)
+            for (unsigned off = 0; off < 4; off++)
+                for (unsigned load = 0x21; load <= 0x25; load += 4) {
+                    PgxpWord ref = pgxp_load_word(op(load, 8), addr[j] + off, NULL);
+                    PgxpWord got = shadow_load(op(load, 8), addr[j] + off, NULL);
+                    assert(!memcmp(&got, &ref, sizeof got));
+                }
+    }
+    shadow_alu(op(9, 8) | 10, 0, 0, 8, 0, 0x28000a, 10);
+    shadow_store(op(0x2b, 8), 0x128);
+    assert(!pgxp_lookup(0x128, 0x28000a, &p));
+    pgxp_restore_gpr(saved);
+    shadow_alu((8u << 21) | (8u << 11) | 0x21u, 8, 0, 8, 0x28000a, 0, 0x28000a);
+    shadow_store(op(0x2b, 8), 0x128);
+    assert(pgxp_lookup(0x128, 0x28000a, &p));
+    pgxp_restore_gpr(saved);
     /* Untagged ALU operands must invalidate a reused destination
      * even if the integer result matches the previous projection. */
     pgxp_alu((2u << 21) | (3u << 16) | (8u << 11) | 0x21u, 0x280000, 10, 0x28000a);

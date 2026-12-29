@@ -35,6 +35,12 @@ static inline PgxpWord shadow_load(uint32_t w, uint32_t addr, const PgxpWord *fo
         return slot ? *slot : (PgxpWord){0};
     }
     if (op == 0x20 || op == 0x24) return (PgxpWord){0};
+    if (op == 0x21 || op == 0x25) {
+        const PgxpWord *slot = pgxp_mem_slot(addr);
+        if (!g_pgxp_cpu || !slot || (addr & 1)) return (PgxpWord){0};
+        unsigned k = addr & 2;
+        return (PgxpWord){{slot->byte[k], slot->byte[k+1], 0, 0}};
+    }
     return pgxp_load_word(w, addr, forward);
 }
 

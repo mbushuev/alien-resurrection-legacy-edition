@@ -19,7 +19,8 @@ GENERATOR = [
     "tools/generate_local.py", "tools/recomp.py", "tools/extract_iso.py", "tools/analyze.py",
     "tools/psx/__init__.py", "tools/psx/mips.py", "tools/psx/exe.py",
     "tools/overrides_alien.txt", "tools/overrides_slus.txt",
-    "src/runtime/recomp.h", "src/runtime/pgxp.h", "src/runtime/legacy_sites.inc",
+    "src/runtime/recomp.h", "src/runtime/pgxp.h", "src/runtime/pgxp_inline.h",
+    "src/runtime/legacy_sites.inc",
 ]
 
 
