@@ -1971,10 +1971,20 @@ static bool prefill_draw(const DrawCmd *d) {
            d->blend == -1 && !d->pass && !d->image;
 }
 
+/* Match opaque_depth.frag's early return. The flat info field belongs
+ * to each triangle, including those combined by push_draw. The VRAM
+ * mask test still runs for every fragment, including solid tiles. */
+static bool covered_draw(const DrawCmd *d) {
+    for (uint32_t j = d->first; j < d->first + d->count; j += 3)
+        if (!(H.verts[j].info[0] & 0x6000u)) return false;
+    return true;
+}
+
 /* Same attachments, viewport, vertices and D32 depth range as the colour pass.
- * The guest usually submits far to near. Visit the near occluders first here,
- * then shade in original order with read-only depth and the original >= test
- * so coplanar markings and MSAA edge samples still use the same winner. */
+ * Visit spans back to front in the command list. Within a span only the
+ * maximum depth matters. Keep one decoded binding for all cutouts and
+ * let fully covered tiles reuse it. Never bridge a gap or change scissors.
+ * The colour pass still resolves coplanar ties in its original order. */
 static void prefill_world(SDL_GPURenderPass *rp) {
     Stage6VertUniform z = {.vram_size = {1024, 512}};
     SDL_PushGPUVertexUniformData(H.cmd, 0, &z, sizeof z);
@@ -1989,12 +1999,26 @@ static void prefill_world(SDL_GPURenderPass *rp) {
             SDL_SetGPUScissor(rp, &sc);
             scissor = sc;
         }
-        if (current != d->cached) {
-            SDL_GPUTextureSamplerBinding tex = {d->cached, H.texture_sampler};
-            SDL_BindGPUFragmentSamplers(rp, 1, &tex, 1);
-            current = d->cached;
+        uint32_t first = d->first;
+        SDL_GPUTexture *cutout = covered_draw(d) ? NULL : d->cached;
+        while (i > 1) {
+            const DrawCmd *prev = &H.draws[i-2];
+            if (prev->first + prev->count != first || !prefill_draw(prev) ||
+                prev->sx != d->sx || prev->sy != d->sy ||
+                prev->sw != d->sw || prev->sh != d->sh) break;
+            if (!covered_draw(prev)) {
+                if (cutout && cutout != prev->cached) break;
+                cutout = prev->cached;
+            }
+            first = prev->first;
+            --i;
         }
-        SDL_DrawGPUPrimitives(rp, d->count, 1, d->first, 0);
+        if (!current || (cutout && current != cutout)) {
+            current = cutout ? cutout : d->cached;
+            SDL_GPUTextureSamplerBinding tex = {current, H.texture_sampler};
+            SDL_BindGPUFragmentSamplers(rp, 1, &tex, 1);
+        }
+        SDL_DrawGPUPrimitives(rp, d->first + d->count - first, 1, first, 0);
     }
 }
 
@@ -2093,7 +2117,6 @@ static void flush_draws(void) {
     // A viewmodel can arrive in a separate flush. Never let it replace
     // world geometry used for contact or screen-space ray tests.
     if (has_weapon && H.coverage_pipe) receiver_pass(at, false, true);
-    if (has_world_3d && H.direct_page>=0 && g_path_tracing && H.section && H.ndraws>40) front_opaque();
 
     SDL_GPUColorTargetInfo ct = vram_target();
     SDL_Rect region=resolve_bounds();
@@ -2127,6 +2150,9 @@ static void flush_draws(void) {
         prefill_world(rp);
         SDL_PushGPUVertexUniformData(H.cmd, 0, vuni, sizeof vuni);
     }
+    /* Keep vertex ranges contiguous for depth submission. The front-to-back
+     * colour sort changes draw descriptors only, never the vertex stream. */
+    if (has_world_3d && H.direct_page>=0 && g_path_tracing && H.section && H.ndraws>40) front_opaque();
     bool bound_visible = false;
     int cur_blend = -2;
     int cur_s6 = -1;
@@ -4262,7 +4288,7 @@ static bool replace_targets(int scale, int requested) {
         }
         ci.sample_count = samples;
         if (samples != SDL_GPU_SAMPLECOUNT_1) {
-            if (samples == SDL_GPU_SAMPLECOUNT_4 &&
+            if ((samples == SDL_GPU_SAMPLECOUNT_2 || samples == SDL_GPU_SAMPLECOUNT_4) &&
                 !SDL_strcmp(SDL_GetGPUDeviceDriver(H.dev), "vulkan")) {
                 multi = SDL_CreateGPUTexture(H.dev, &ci);
                 region = multi != NULL;
@@ -4296,7 +4322,7 @@ static bool replace_targets(int scale, int requested) {
     H.S = scale;
     H.samples = samples;
     LOGI("render", "MSAA %dx requested %dx", 1 << H.samples, requested > 0 ? requested : 1);
-    if (region) LOGI("render","Vulkan scissored 4x resolve available");
+    if (region) LOGI("render", "Vulkan scissored %dx resolve available", 1 << samples);
     return true;
 fail:
     LOGW("render", "Target allocation failed at %dx: %s", scale, SDL_GetError());
