@@ -282,7 +282,24 @@ class FuncEmitter:
             return v & 0xFF
         return None
 
-    def emit_branch(self, i, ds_pc, out):
+    def ram_poll(self, branch, targets, delay):
+        """Recognize a single-entry four-instruction wait on a stable address."""
+        a = branch.pc - 8
+        if branch.mnem not in ("beq", "bne") or branch.target != a or a not in targets:
+            return None
+        if a in delay or a not in self.f.insns or a + 4 not in self.f.insns:
+            return None
+        if any(a + off in targets for off in (4, 8, 12)):
+            return None
+        load = self.insn(a)
+        if (load.mnem != "lw" or load.rt == load.rs or not load.rt or
+                load.rt not in (branch.rs, branch.rt) or
+                (a & 0x1fffffff) in LEGACY_SITES or
+                self.insn(a + 4).word or self.insn(a + 12).word):
+            return None
+        return f"{self.R(load.rs)} + {hx(load.simm)}"
+
+    def emit_branch(self, i, ds_pc, out, poll=None):
         """Emit branch/jump at i with delay slot at ds_pc."""
         R = self.R
         f = self.f
@@ -313,8 +330,11 @@ class FuncEmitter:
             if m == "beq" and i.rs == 0 and i.rt == 0:
                 out.append(f"{dcode} {self.goto(t, back)}")
                 return
+            jump = self.goto(t, back)
+            if poll:
+                jump = f"{{ repeat_ram_poll(c, {poll}); {jump} }}"
             out.append(f"{{ int cond_ = {conds[m]}; {dcode} "
-                       f"if (cond_) {self.goto(t, back)} }}")
+                       f"if (cond_) {jump} }}")
             return
         if k == "jump":
             t = i.target
@@ -440,7 +460,7 @@ class FuncEmitter:
                 pass
             if i.is_branch:
                 buf = []
-                self.emit_branch(i, a + 4, buf)
+                self.emit_branch(i, a + 4, buf, self.ram_poll(i, targets, delay))
                 out.append(f"    /* {a:08X} */ " + buf[0])
                 if (a + 4) in targets:
                     # someone jumps into the delay slot: emit it standalone

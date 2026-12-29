@@ -280,6 +280,29 @@ void trace_enter(CPU *c, uint32_t addr);
 #define TRACE_BLOCK(a) (c->pc = (a))
 #endif
 
+/* A taken load/nop/branch/nop loop rereads an unchanged RAM word.
+ * Charge whole iterations through the first CHECK_IRQ that would fire,
+ * including its fractional carry and overshoot. The caller still runs
+ * the ordinary event check and reloads after the interrupt. */
+static inline void repeat_ram_poll(CPU *c, uint32_t addr) {
+#ifdef RECOMP_TRACE
+    (void)c;
+    (void)addr;
+#else
+    if (addr >= 0xC0000000u || (addr & 0x1FFFFFFFu) >= 0x00800000u ||
+        c->cycles >= c->next_event || !g_cycle_scale || g_cycle_scale > 0xFFFFu)
+        return;
+    uint64_t distance = (uint64_t)c->next_event - (uint64_t)c->cycles;
+    if (distance > 0xFFFFFu) return;
+    uint32_t step = 4 * g_cycle_scale;
+    uint32_t left = (uint32_t)distance * 16 - c->cycle_acc;
+    uint32_t iterations = (left + step - 1) / step;
+    uint32_t ticks = c->cycle_acc + iterations * step;
+    c->cycles += ticks >> 4;
+    c->cycle_acc = ticks & 15;
+#endif
+}
+
 /* ---- macros consumed by the generated code ---- */
 #define R(n) (c->r[n])
 #define MEM_R8 mem_r8
