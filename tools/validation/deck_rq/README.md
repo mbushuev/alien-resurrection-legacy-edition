@@ -47,3 +47,22 @@ By default the comparison host links the installed game's existing archive. Rend
 * Single SDL Vulkan device and graphics recording thread, default queue family exposed first. The layer requires the Deck RADV extension and feature set and the tested SDL render-pass path. Its fail-fast checks and device creation requirements make it unsuitable for general deployment. Missing prerequisites are errors in the test build. Use the standard executable for the regular fallback.
 * One immutable BLAS per section, a pooled moving BLAS per display page and a two-instance TLAS. Whole solid faces use Vulkan opaque geometry, cutouts use the 64×64 coverage test, and glass, sprites and arcs keep software traversal. The BLAS order and shader material indices must match. Dynamic resources are held through command buffer reuse. Section replacement waits for device idle.
 * Benchmark with section Path Tracing enabled throughout. Do not mix with live renderer reconfiguration or experiment-only rear-class omission switches. Hardware triangle ties and first-hit order can differ from software. This test does not qualify every driver, map, overlay or mode.
+
+## Separate local play test on the Deck
+
+Use a fresh private folder with `Launch-Reborn-RQ.sh` (executable, LF line
+endings) at its root. Place the above RQ build in `runtime/` with the game,
+lib, localization, textures, ui_design, rq.json and rq.so together. Copy any
+local movies to `runtime/movies/`. With the game closed, copy the existing
+`AlienResurrectionReborn` profile directory, including config.ini, saves,
+previews and cards, into `profile/` under that same private folder. Check
+that the image path is valid. Use independent files and keep progress in
+each profile separate.
+
+Launch the script from a shortcut. It enters play directly with the private
+Vulkan layer and an explicit save directory. Launching the binary inside
+runtime directly bypasses both. Keep Path Tracing enabled and use the
+standard installation for renderer changes. The single-device restrictions
+above still apply. The test layer now prepares a bounded reserve of common
+SDL descriptor pools between allocation bursts. See the [Deck CPU and
+frame timing measurements](../../../docs/research/2026-12-29-deck-spikes.md).
