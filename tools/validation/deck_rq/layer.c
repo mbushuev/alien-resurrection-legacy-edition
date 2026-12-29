@@ -3,6 +3,7 @@
 #define VK_NO_PROTOTYPES
 #include <time.h>
 #include <vulkan/vk_layer.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -17,7 +18,8 @@
                             X(GetAccelerationStructureBuildSizesKHR) X(CmdBuildAccelerationStructuresKHR)    \
                                 X(GetAccelerationStructureDeviceAddressKHR)                                  \
                                     X(DestroyAccelerationStructureKHR) X(QueueSubmit) X(QueueWaitIdle)       \
-                                        X(DeviceWaitIdle) X(CmdPipelineBarrier)
+                                        X(CreateDescriptorPool) X(DestroyDescriptorPool) X(QueuePresentKHR) \
+    X(DeviceWaitIdle) X(CmdPipelineBarrier)
 #define DECLARE(x) static PFN_vk##x v##x;
 OPS(DECLARE)
 static PFN_vkGetInstanceProcAddr gi;
@@ -490,8 +492,92 @@ static void VKAPI_CALL finish(VkCommandBuffer c) {
         p->n++;
     }
 }
+/* SDL 3.4 allocates descriptor sets in pages. The first large actor
+ * can require another ten pages on each in-flight command buffer.
+ * Grow a small reserve between bursts, one page per quiet present.
+ * Pools are unused until handed over. SDL owns them after that. */
+enum { POOL_TYPES = 8, POOL_SIZES = 8, POOL_LIMIT = 48, POOL_QUOTA = 24 };
+typedef struct {
+    VkDescriptorPoolSize sizes[POOL_SIZES];
+    VkDescriptorPoolCreateFlags flags;
+    uint32_t count, requests, available;
+    VkDescriptorPool ready[POOL_QUOTA];
+} PoolClass;
+static PoolClass classes[POOL_TYPES];
+static unsigned num_classes, reserve_count;
+static bool pool_pressure, reserve_failed;
+
+static VkResult VKAPI_CALL create_pool(VkDevice d, const VkDescriptorPoolCreateInfo *info,
+                                      const VkAllocationCallbacks *alloc, VkDescriptorPool *out) {
+    if (alloc || info->pNext || info->maxSets != 128 || !info->poolSizeCount ||
+        info->poolSizeCount > POOL_SIZES || (info->flags & ~VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT))
+        return vCreateDescriptorPool(d, info, alloc, out);
+    pool_pressure = true;
+    unsigned n = info->poolSizeCount;
+    for (unsigned j = 0; j < num_classes; ++j) {
+        PoolClass *p = classes + j;
+        if (p->count != n || p->flags != info->flags ||
+            memcmp(p->sizes, info->pPoolSizes, n * sizeof *p->sizes)) continue;
+        ++p->requests;
+        if (!p->available) return vCreateDescriptorPool(d, info, alloc, out);
+        *out = p->ready[--p->available];
+        --reserve_count;
+        return VK_SUCCESS;
+    }
+    VkResult r = vCreateDescriptorPool(d, info, alloc, out);
+    if (r != VK_SUCCESS || num_classes == POOL_TYPES) return r;
+    unsigned total = 0;
+    for (unsigned i = 0; i < n; ++i) {
+        if (info->pPoolSizes[i].descriptorCount > 1024) return r;
+        total += info->pPoolSizes[i].descriptorCount;
+    }
+    if (total > 2048) return r;
+    PoolClass *p = classes + num_classes++;
+    p->flags = info->flags;
+    p->count = n;
+    p->requests = 1;
+    memcpy(p->sizes, info->pPoolSizes, n * sizeof *p->sizes);
+    return r;
+}
+
+static VkResult VKAPI_CALL present_pool(VkQueue q, const VkPresentInfoKHR *i) {
+    VkResult r = vQueuePresentKHR(q, i);
+    if (!pool_pressure && !reserve_failed && r == VK_SUCCESS && reserve_count < POOL_LIMIT) {
+        /* Prefer the busiest layout per unused page, up to its quota. */
+        PoolClass *p = NULL;
+        for (unsigned j = 0; j < num_classes; ++j) {
+            PoolClass *c = classes + j;
+            if (c->requests < 8 || c->available >= POOL_QUOTA) continue;
+            if (!p || (uint64_t)c->requests * (1 + p->available) >
+                      (uint64_t)p->requests * (1 + c->available)) p = c;
+        }
+        if (p) {
+            VkDescriptorPoolCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
+                .maxSets = 128, .flags = p->flags, .poolSizeCount = p->count, .pPoolSizes = p->sizes};
+            if (vCreateDescriptorPool(device, &ci, NULL, p->ready + p->available) == VK_SUCCESS) {
+                ++p->available;
+                ++reserve_count;
+            } else reserve_failed = true;
+        }
+    }
+    pool_pressure = false;
+    return r;
+}
+
+static void release_pools(void) {
+    for (unsigned i = 0; i < num_classes; ++i) {
+        PoolClass *p = classes + i;
+        while (p->available) vDestroyDescriptorPool(device, p->ready[--p->available], NULL);
+    }
+    memset(classes, 0, sizeof classes);
+    num_classes = reserve_count = 0;
+    pool_pressure = reserve_failed = false;
+}
+
+
 static void VKAPI_CALL destroy(VkDevice d, const VkAllocationCallbacks *a) {
     vDeviceWaitIdle(d);
+    release_pools();
     for (size_t i = 0; i < used; i++)
         if (slots[i].qp) {
             collect(slots + i);
@@ -599,6 +685,8 @@ static PFN_vkVoidFunction funcs(const char *n) {
 #define RET(x, f)                                                                                            \
     if (!strcmp(n, "vk" #x))                                                                                 \
         return (PFN_vkVoidFunction)f;
+    RET(CreateDescriptorPool, create_pool)
+    RET(QueuePresentKHR, present_pool)
     RET(BeginCommandBuffer, begin)
     RET(EndCommandBuffer, end)
     RET(CmdBeginRenderPass, start)
