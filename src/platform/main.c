@@ -2058,8 +2058,10 @@ static void parse_args(int argc, char **argv) {
                    "  --auriga-benchmark DIR  measure paced frames, new report folder\n"
                    "  --auriga-capture DIR    capture fixed replay ticks with --headless\n"
                    "  --auriga-hold | --auriga-sweep   fixed camera or rapid pan\n"
-                   "  --auriga-reference      omit extra practicals, water treatment and toe\n"
+                   "  --auriga-reference      omit flashlight cues or the mist study effects\n"
                    "  --auriga        live cinematic through campaign sections (US disc)\n"
+                   "  --auriga-study  separate fog and moving point light study\n"
+                   "  --auriga-stress  repeatable high-load hall pass\n"
                    "  --auriga-hall   first mission and marine encounter\n"
                    "  --auriga-incident   first mission, lower decks\n"
                    "  --auriga-ambush  mission 2 feeding room\n"
@@ -2388,12 +2390,16 @@ static void parse_args(int argc, char **argv) {
             auriga_sweep=true;
         } else if (!strcmp(a,"--auriga-reference")) {
             auriga_reference=true;
-        } else if (!strcmp(a,"--auriga") || !strcmp(a,"--auriga-dive") || !strcmp(a,"--auriga-corridor") || !strcmp(a,"--auriga-hall") || !strcmp(a,"--auriga-incident") || !strcmp(a,"--auriga-ambush")) {
+        } else if (!strcmp(a,"--auriga") || !strcmp(a,"--auriga-dive") || !strcmp(a,"--auriga-corridor") || !strcmp(a,"--auriga-hall") || !strcmp(a,"--auriga-incident") || !strcmp(a,"--auriga-ambush") ||
+                   !strcmp(a,"--auriga-study") || !strcmp(a,"--auriga-stress")) {
+            if(auriga_show)fatal("Choose only one AURIGA route");
+            auriga_study=!strcmp(a,"--auriga-study");
+            auriga_stress=!strcmp(a,"--auriga-stress");
             auriga_ambush=!strcmp(a,"--auriga-ambush");
             auriga_single=strcmp(a,"--auriga")!=0;
             auriga_chapter=!strcmp(a,"--auriga-incident")?AURIGA_INCIDENT:
                            !strcmp(a,"--auriga-dive")?AURIGA_DIVE:
-                           (auriga_ambush || !strcmp(a,"--auriga-corridor"))?AURIGA_CORRIDOR:AURIGA_HALL;
+                           (auriga_study || auriga_ambush || !strcmp(a,"--auriga-corridor"))?AURIGA_CORRIDOR:AURIGA_HALL;
             auriga_show = opt.no_launcher = true;
         } else if (!strcmp(a, "--skip-intro")) {
             g_cfg.skip_intro = true;
@@ -2788,8 +2794,7 @@ int main(int argc, char **argv) {
         auriga_show=launcher_auriga_selected();
     }
     if (auriga_show) {
-        if(launcher)auriga_preset();
-        g_stage6_force_flashlight = true;
+        if(launcher)g_cfg.skip_intro=true;
         g_turbo = true;
         if (g_win) {
             if (!g_cfg.fullscreen) SDL_SetWindowSize(g_win,1280,720);

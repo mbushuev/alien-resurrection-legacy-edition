@@ -151,7 +151,8 @@ static void json_string(FILE *out,const char *s) {
 void auriga_report_finish(SDL_Window *window,const Settings *s,double target,bool vsync,bool complete) {
     if (!auriga_report_dir) return;
     FILE *out=report_file("report.json");
-    fprintf(out,"{\n\"route\":\"auriga-v2\",\"build\":");
+    const char *route=auriga_study?"auriga-study-v1":auriga_stress?"auriga-stress-v1":"auriga-v3";
+    fprintf(out,"{\n\"route\":\"%s\",\"build\":",route);
     json_string(out,ARLE_BUILD);
     fprintf(out,",\"platform\":"); json_string(out,SDL_GetPlatform());
     fprintf(out,",\"device\":");
@@ -169,12 +170,13 @@ void auriga_report_finish(SDL_Window *window,const Settings *s,double target,boo
                 "\"target_hz\":%.6f,\"refresh_hz\":%.3f,\"vsync\":%d,\"scale\":%d,\"msaa\":%d,"
                 "\"af\":%d,\"texture_filter\":%d,\"path_tracing\":%d,\"reflections\":%d,"
                 "\"shadows\":%d,\"path_shadows\":%d,\"backend\":\"%s\",\"extra_lights\":%d,"
-                "\"captures\":%u,\"elapsed_s\":%.3f,\"gpu_time_ms\":null",
+                "\"flashlight_cues\":%d,\"lens_flares\":%d,\"contrast\":%d,\"captures\":%u,\"elapsed_s\":%.3f,\"gpu_time_ms\":null",
         auriga_capture?"capture":"paced",auriga_view_name(),complete?"true":"false",
         missing?"false":"true",target,mode?mode->refresh_rate:0,vsync,s->internal_scale,
         s->video.msaa,s->video.anisotropy,s->video.texture_filter,s->path_tracing,s->reflections,
         s->dynamic_shadows,s->path_shadows,g_rt_hardware?"Vulkan Ray Query":"software",
-        !auriga_reference,captured,(SDL_GetTicksNS()-launch)/1e9);
+        auriga_study && !auriga_reference,!auriga_study && !auriga_reference,
+        s->lens_flares,s->contrast_lighting,captured,(SDL_GetTicksNS()-launch)/1e9);
     if(count)fprintf(out,",\"paced_hz\":%.6f",1e9/frames[0].period);
     if(count) {
         FILE *csv=report_file("frames.csv"), *text=report_file("summary.txt");
@@ -189,7 +191,7 @@ void auriga_report_finish(SDL_Window *window,const Settings *s,double target,boo
                     p->draws,p->passes,p->uploads,p->evictions,p->deferred,p->cache_kb,f->lights,p->width,p->height);
         }
         close_report(csv);
-        fprintf(text,"AURIGA v2   %s   %s   %ux%u   %s\n%s\n\n",ARLE_BUILD,auriga_view_name(),
+        fprintf(text,"%s   %s   %s   %ux%u   %s\n%s\n\n",route,ARLE_BUILD,auriga_view_name(),
                 frames[0].perf.width,frames[0].perf.height,g_rt_hardware?"Vulkan Ray Query":"software",
                 complete && !missing ? "Complete" : "INCOMPLETE OR RESIZED - do not compare");
         fprintf(text,"Paced frame intervals in ms. Late = period + 1 ms. Load gaps excluded.\n"

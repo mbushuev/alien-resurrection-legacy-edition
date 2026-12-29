@@ -2615,8 +2615,7 @@ static void flush_draws(void) {
                 sfu.fog_end = s6->fog_end;
                 sfu.shadow_near_ratio = STAGE6_LAMP_NEAR / (STAGE6_LAMP_RANGE - STAGE6_LAMP_NEAR);
                 memcpy(sfu.cube_axis, s6->cube_axis, sizeof sfu.cube_axis);
-                if (auriga_shot && !auriga_reference && auriga_chapter==AURIGA_DIVE &&
-                    auriga_room()==3) {
+                if (auriga_shot && auriga_study && !auriga_reference) {
                     sfu.pad0=auriga_ticks/60.f;
                     for(int j=0;j<3;j++)sfu.cube_axis[j][3]=s6->view_to_world[j][3];
                 }
@@ -4270,7 +4269,7 @@ static void display_pass(SDL_GPUTexture *target, SDL_GPUGraphicsPipeline *pipe,
             (float)H.S, d.rgb24 ? 1u : 0u, (unsigned)mode, (unsigned)H.cfg.video.downsample,
             {dw, dh, gain}, (glow ? 1u : 0u) | (coverage ? 2u : 0u) | (reflection ? 4u : 0u) |
                             (gain && g_color_grading ? 8u : 0u) | (glow && title_background() ? 16u : 0u)};
-        if(auriga_shot) u.fx|=(auriga_reference?64u:32u)|((uint32_t)(255.f*auriga_fade())<<8);
+        if(auriga_shot) u.fx|=32u|((uint32_t)(255.f*auriga_fade())<<8);
         SDL_PushGPUFragmentUniformData(H.cmd, 0, &u, sizeof u);
         SDL_DrawGPUPrimitives(rp, 3, 1, 0, 0);
         if (movie_inset() && g_ws_enabled && !movie_external()) {

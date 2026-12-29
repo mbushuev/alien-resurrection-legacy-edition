@@ -65,7 +65,8 @@ if args.compare:
             "Mismatched routes")
     if first["mode"] == "paced":
         for setting in ("device", "driver", "backend", "width", "height", "refresh_hz",
-                        "vsync", "scale", "msaa", "af", "path_tracing", "extra_lights"):
+                        "vsync", "scale", "msaa", "af", "texture_filter", "path_tracing", "reflections",
+                        "shadows", "path_shadows", "extra_lights", "flashlight_cues", "contrast", "lens_flares"):
             if first.get(setting) != second.get(setting):
                 print("Changed", setting, first.get(setting), "->", second.get(setting))
         print("Changes from first to second")

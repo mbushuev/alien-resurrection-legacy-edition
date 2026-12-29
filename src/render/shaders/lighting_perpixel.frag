@@ -551,58 +551,52 @@ void main() {
         float cam_dist = length(v_view_pos.xyz);
         float fog_f = clamp((cam_dist - u.fog_start) / (u.fog_end - u.fog_start), 0.0, 0.78);
         rgb = mix(rgb, u.fog_rgb, fog_f * fog_f);
-        // Intersect the visible segment with the free surface in MAP space.
-        // Only the portion on the wet side contributes to extinction.
+        // Optional stage only. Integrate two crossing plumes up to the
+        // first visible surface so the actor can pass through the mist.
         if (u.pad0>0.0) {
             float t=u.pad0;
             vec3 eye=vec3(u.cube_axis[0].w,u.cube_axis[1].w,u.cube_axis[2].w);
-            vec3 delta=v_world_pos-eye;
-            vec3 ray=delta/max(0.01,length(delta));
-            float surface=1010.+1.4*sin(.85*t);
-            float before=eye.y-surface, after=v_world_pos.y-surface;
-            float split=clamp(-before/(abs(delta.y)<.001?.001:delta.y),0.,1.);
-            bool hit=(before<0.)!=(after<0.);
-            float wet=before<0. ? (hit?split:1.) : (hit?1.-split:0.);
-            vec3 through=exp(-vec3(.0042,.00165,.00126)*(wet*length(delta)));
-            vec2 p=(v_world_pos.xz+v_world_pos.y*vec2(.54,.65))*.037;
-            vec2 a=p+vec2(sin(.78*p.y+.56*t),sin(.65*p.x-.77*t));
-            float ridge=sin(a.x+.43*t)+cos(1.16*a.y-.5*t)+.47*sin(a.x+a.y+t);
-            float caustic=exp(-6.*ridge*ridge);
-            float cone=smoothstep(.77,.995,v_view_pos.z/max(1.,cam_dist));
-            vec3 scatter=vec3(.036,.235,.269)*(.48+.52*cone);
-            rgb+=smoothstep(0.,28.,-after)*(rgb*.3*caustic+albedo*vec3(.023,.116,.13)*(.45+caustic));
-            rgb=rgb*through+scatter*(1.-through);
-            if(hit) {
-                vec3 at=eye+delta*split;
-                vec2 q=at.xz;
-                vec3 wave=cos(vec3(dot(q,vec2(.054,.023))-.85*t,
-                                   dot(q,vec2(.016,-.086))+1.13*t,
-                                   dot(q,vec2(.095,.13))+.74*sin(.091*q.x+t)+1.51*t));
-                vec2 slope=mat3x2(vec2(.035,.015),vec2(.009,-.046),vec2(.018,.025))*wave;
-                vec3 normal=normalize(vec3(slope.x,1.,slope.y));
-                float nv=abs(dot(normal,ray));
-                float fresnel=.024+.976*pow(1.-nv,5.);
-                vec3 r=reflect(ray,normal);
-                vec3 lamp=normalize(vec3(5060.,1125.,2310.)-at);
-                float glint=pow(max(0.,dot(lamp,r)),52.);
-                float pool=pow(max(0.,dot(normalize(vec3(4830.,1200.,2690.)-at),r)),13.);
-                // Project the reflection onto the local enclosure. The
-                // grille pitch and rails stay fixed when the eye moves.
-                vec3 bounds=mix(vec3(4390,780,1742),vec3(5520,1270,2766),step(vec3(0),r));
-                vec3 dist=abs(bounds-at)/max(abs(r),vec3(.001));
-                vec3 wall=at+r*min(dist.x,min(dist.y,dist.z));
-                float x=wall.x+wall.z;
-                float rail=exp(-.0016*pow(abs(wall.y-(before<0.?830.:1165.)),2.));
-                float grating=.55+.28*cos(x*.092)+.17*cos(x*.25);
-                float aperture=exp(-.000026*pow(abs(x-7716.),2.));
-                float shimmer=grating*rail+.55*aperture;
-                vec3 reflected=vec3(.04,.125,.133)+vec3(.34,.84,.79)*glint+
-                    vec3(.34,.59,.78)*pool+vec3(.19,.42,.4)*shimmer;
-                float edge=smoothstep(0.,8.,abs(after))*smoothstep(0.,12.,abs(before));
-                float reflection=before<0. ? 1.-smoothstep(.56,.75,nv) : .25+.75*fresnel;
-                vec3 tint=before<0.?through:vec3(1.);
-                rgb=mix(rgb,reflected*tint+scatter*(1.-tint),edge*reflection);
+            vec3 centre=vec3(5380.,1360.,4300.);
+            vec3 dir=v_world_pos-eye;
+            float dist=max(.001,length(dir));
+            dir/=dist;
+            float mid=dot(centre-eye,dir);
+            float start=max(0.,mid-340.);
+            float stepLen=max(0.,min(dist,mid+340.)-start)/14.;
+            float theta=t*(6.2831853*60./565.);
+            float radius=152.+45.*sin(theta*.78);
+            vec3 source=vec3(radius*cos(theta),105.+49.*sin(.74*theta),radius*sin(theta));
+            float trans=1., sum=0.;
+            for(int k=0;k<14;k++){
+                vec3 p=eye-centre+dir*(start+(float(k)+.5)*stepLen);
+                float rho=0.;
+                for(int j=0;j<2;j++){
+                    float side=j==0?1.:-1.;
+                    float travel=221.+side*p.x;
+                    vec3 q=p*.026;
+                    q.x-=side*t*1.62;
+                    q.y-=t*.48;
+                    q.z+=.9*side;
+                    vec3 warp=sin(q.yzx*1.32+cos(q.zxy*1.61));
+                    float plume=.66+.34*sin(q.x+warp.y+sin(q.z+warp.x));
+                    float width=clamp(29.+.24*travel,18.,106.);
+                    vec2 offset=(p.yz-vec2(.13*travel+24.,side*43.)+warp.xz*22.)/width;
+                    rho+=plume*exp(-dot(offset,offset))*smoothstep(0.,76.,travel)*
+                         (1.-smoothstep(230.,464.,travel));
+                }
+                vec3 d=source-p;
+                float lit=9400./(4700.+dot(d,d));
+                float coverage=1.-exp(-rho*stepLen*.0105);
+                sum+=trans*coverage*(.064+.48*lit);
+                trans*=1.-coverage;
             }
+            vec3 toLight=centre+source-eye;
+            float along=dot(dir,toLight);
+            vec3 offset=toLight-dir*along;
+            float d2=dot(offset,offset);
+            float glint=(along>0. && along<dist) ?
+                (1.6*exp(-d2*.051)+.31*exp(-d2*.0037)) : 0.;
+            rgb=rgb*trans+sum*vec3(.97,.96,.93)+glint*vec3(1.,.92,.76);
         }
     }
 

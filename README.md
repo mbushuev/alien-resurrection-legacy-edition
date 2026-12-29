@@ -10,7 +10,7 @@ Choose **Reborn** for widescreen, modern controls, dynamic lighting, Path Tracin
 
 ## In-game lighting showcase
 
-Choose **Live Scene / AURIGA** in the launcher, or run `AlienResurrectionReborn --auriga --disc PATH --save-dir PROFILE` with a US disc image. [AURIGA](docs/AURIGA.md) uses four live campaign sections for directed camera shots, repeatable performance measurements and matching visual checkpoints. Try `--auriga-ambush` for the feeding room or `--auriga-dive` for the flooded bay and hatching sequence.
+Choose **Live Scene / AURIGA** in the launcher, or run `AlienResurrectionReborn --auriga --disc PATH --save-dir PROFILE` with a US disc image. [AURIGA](docs/AURIGA.md) uses four live campaign sections for directed camera shots, repeatable performance measurements and matching visual checkpoints. Try `--auriga-ambush` for the feeding room or `--auriga-dive` for the flooded bay and facehugger attack. Run `--auriga-study` for the separate mist and orbiting light experiment or `--auriga-stress` for a 28 second hall test.
 
 ## Standalone technology demonstration
 

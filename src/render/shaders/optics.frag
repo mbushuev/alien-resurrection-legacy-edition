@@ -108,24 +108,27 @@ vec3 indirect() {
 
 // Compact cores drive a narrow horizontal diffraction streak. Remove
 // broad areas such as the torch footprint or a uniformly white wall.
-float flare() {
+vec3 flare() {
     // The horizontal prefilter is wider than the spacing between taps.
     // Avoid dotted trails on subpixel lamps, even when panning slowly.
-    float energy = 0.0;
+    vec4 energy = vec4(0.0);
     for (int i = -8; i <= 8; ++i) {
         float t = float(i) / 8.0;
-        vec2 p = v_uv + vec2(t*0.145,0.0);
-        float envelope = (1.0-abs(t)) * (1.0-abs(t));
-        vec2 source = textureLod(streaks, p, 0.0).rg;
-        energy += (source.r * 0.27 + source.g * 0.045) * envelope * edge(p);
+        vec2 p = v_uv + vec2(t*0.089,0.0);
+        float envelope = exp2(-6.0*t*t) * (1.0-smoothstep(.7,1.0,abs(t)));
+        vec4 source = textureLod(streaks, p, 0.0);
+        energy += source * (0.19 * envelope * edge(p));
     }
     // Lift small bright sources above the display quantisation floor
     // without letting a large bank of lights wash out the whole row.
-    float focus = smoothstep(0.004,0.060,energy);
-    return 5.1 * energy * focus / (1.0 + energy * 10.5);
+    float focus = smoothstep(0.003,0.047,energy.a);
+    // A coating changes the transmission of each channel. A lamp retains
+    // its own colour, and black input never creates coloured light.
+    return energy.rgb * vec3(.56,.76,1.) * (3.2 * focus / (1.0 + energy.a * 17.0));
 }
 
 void main() {
-    o_col = vec4(u.enable.x > 0.0 ? indirect() : vec3(0),
-                 u.enable.y > 0.0 ? flare() : 0.0);
+    vec3 bounce = u.enable.x > 0.0 ? indirect() : vec3(0);
+    vec3 streak = u.enable.y > 0.0 ? flare() : vec3(0);
+    o_col = vec4(bounce + streak, 1.0);
 }

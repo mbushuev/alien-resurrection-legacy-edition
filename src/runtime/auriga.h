@@ -1,6 +1,9 @@
 #pragma once
 #include <stdbool.h>
 
+extern bool auriga_study, auriga_stress;
+bool auriga_lamp_on(void);
+bool auriga_attached(void);
 extern bool auriga_show, auriga_shot;
 extern unsigned auriga_ticks, auriga_chapter;
 enum { AURIGA_HALL, AURIGA_INCIDENT, AURIGA_CORRIDOR, AURIGA_DIVE };

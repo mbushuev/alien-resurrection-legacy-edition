@@ -159,7 +159,7 @@ void main() {
         // Keep the receiver's high-frequency detail through the contact
         // lighting, including edges of deck gratings and recessed seams.
         float relief = mix(0.13, 1.0, smoothstep(0.015, 0.26, peak));
-        vec3 indirect = lens.rgb;
+        vec3 opticsLight = lens.rgb;
         vec3 light = halo * (1.65 * LAB_BLOOM * u.glow);
         // The coverage belongs to the displayed PSX page, including any
         // active-area crop. Mask the composite after filtering.
@@ -169,13 +169,12 @@ void main() {
             float covered = texture(weapon_mask, page / vec2(384.0, 240.0)).r;
             visible = 1.0 - smoothstep(0.0,0.78,covered);
         }
-        vec3 streak = vec3(0.20, 0.56, 1.0) * lens.a;
         // Reflected radiance already includes the material response.
         // Leave headroom without tinting it with the receiver's pigment.
         vec3 reflection = (u.fx & 4u) != 0u ? texture(reflections, v_uv).rgb : vec3(0);
         o_col.rgb += visible * (1.0 - peak) * light * mask;
-        // Contact colour already carries receiver and emitter response.
-        o_col.rgb += visible * (1.0 - peak) * indirect * mix(0.58,1.0,relief);
+        // Grade reflected and scattered light together with the source.
+        o_col.rgb += visible * (1.0 - peak) * opticsLight * mix(0.58,1.0,relief);
         // A soft shoulder preserves the spacing between bright and dark
         // slats. Multiplying by (1 - peak) directly inverted their pattern
         // in the reflection, which looked like a second set of bands.
@@ -187,17 +186,9 @@ void main() {
             float strength = (u.fx & 16u) != 0u ? 0.35 : 1.0;
             o_col.rgb = mix(o_col.rgb,grade_scene(o_col.rgb, v_uv),strength);
         }
-        // Lens flare is additive in display space, after colour grading.
-        o_col.rgb += visible * (1.0 - clamp(o_col.rgb,0.0,1.0)) * streak * mask;
         if ((u.fx & 16u) != 0u)
             o_col.rgb=mix(original,o_col.rgb,smoothstep(0.27,0.30,min(v_uv.y,1.0-v_uv.y)));
     }
-    // The cinematic uses a darker toe, retaining highlights at the
-    // diffuser, flame and lens without lifting the unlit hull.
-    if ((u.fx&64u)!=0u) o_col.rgb*=float((u.fx>>8u)&255u)/255.;
-    if ((u.fx&32u)!=0u) {
-        float peak=max(o_col.r,max(o_col.g,o_col.b));
-        float toe=smoothstep(.007,.108,peak);
-        o_col.rgb*=toe*mix(.76,1.,smoothstep(.22,.79,peak))*float((u.fx>>8u)&255u)/255.;
-    }
+    // Transition opacity only. Colour and contrast are shared with gameplay.
+    if ((u.fx&32u)!=0u) o_col.rgb*=float((u.fx>>8u)&255u)/255.;
 }

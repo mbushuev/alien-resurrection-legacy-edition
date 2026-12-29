@@ -389,6 +389,7 @@ void stage6_extract_frame_lights(void) {
         p = mem_r32(p);
     }
     snapshot_light_cells();
+    if (auriga_shot) on=auriga_lamp_on();
     lamp_response(on, fminf(1, fmaxf(0, level / peak)));
 }
 
@@ -570,40 +571,17 @@ static void practical(float x,float y,float z,float radius,
     light->flags=STAGE6_LIGHT_ACTIVE;
 }
 
-static void auriga_lighting(void) {
-    float t=auriga_ticks/60.f;
-    float pulse=.5f+.5f*cosf(3.1f*t);
-    if(auriga_chapter==AURIGA_HALL) {
-        practical(3660,552,3580,424,.63f,.84f,1,.79f);
-        practical(3550,574,2350,552,.9f,.31f,.095f,.48f+.39f*pulse);
-        practical(3650,530,1150,728,.09f,.48f,1,1.12f);
-        practical(3230,260,640,561,1,.27f,.059f,.54f+.4f*pulse);
-    }else if(auriga_chapter==AURIGA_INCIDENT){
-        practical(5875,410,2510,849,.18f,.54f,.89f,.95f);
-        practical(4130,652,1310,680,.38f,.72f,1,.69f);
-        practical(3710,554,1080,488,1,.23f,.08f,.37f+.22f*pulse);
-    }else if(auriga_chapter==AURIGA_CORRIDOR) {
-        practical(5150,1620,4210,690,.26f,.68f,1,.96f);
-        practical(5810,74,4390,263,.08f,.39f,.8f,.41f);
-        practical(4545,76,4372,292,1,.19f,.04f,.36f+.32f*pulse);
-        practical(5514,423,5440,528,1,.21f,.088f,.43f+.47f*pulse);
-        practical(6110,350,5488,510,.09f,.54f,.85f,.92f);
-        practical(6450,349,4634,489,.33f,.6f,1,.86f);
-    }else{
-        if (auriga_room()==6) {
-            practical(6920,1440,5720,512,.75f,.23f,.05f,.49f+.27f*pulse);
-            practical(6590,1270,5340,630,.23f,.7f,.89f,.84f);
-        } else {
-            practical(5060,1125,2310,589,.16f,.72f,.65f,.8f);
-            practical(4830,1200,2690,495,.27f,.57f,.89f,.57f);
-        }
-    }
+// An isolated lighting study. The campaign route never calls this.
+static void study_lamp(void) {
+    float a=auriga_ticks*(6.2831853f/565.f);
+    float r=152.f+45.f*sinf(a*.78f);
+    practical(5380+r*cosf(a),1465+49*sinf(.74f*a),4300+r*sinf(a),
+              462,.98f,.94f,.85f,.87f);
 }
 
 void stage6_sync_camera_lights(void) {
     light_rooms.reachable=0;
     float charge = g_stage6_force_flashlight ? 1.0f : lamp_level;
-    if (auriga_shot) charge=.49f+.34f*(.5f+.5f*cosf(auriga_ticks*.008f));
     float wscale = detect_world_scale();
     S6.world_to_gte_scale = wscale;
 
@@ -643,7 +621,7 @@ void stage6_sync_camera_lights(void) {
             L->pos[0] = 22.0f * wscale;
             L->pos[1] = 21.0f * wscale / S6.metric_y;
             L->pos[2] = S6.eye_z;
-            if (!auriga_shot) shoulder_lens(L->pos, wscale);
+            shoulder_lens(L->pos, wscale);
             float focus = 580.0f*wscale-L->pos[2];
             L->dir[0] = -L->pos[0] / focus;
             L->dir[1] = -L->pos[1] / focus;
@@ -716,7 +694,7 @@ void stage6_sync_camera_lights(void) {
         }
     }
 
-    if (valid && auriga_shot && !auriga_reference) auriga_lighting();
+    if (valid && auriga_shot && auriga_study && !auriga_reference) study_lamp();
     if (g_contrast_lighting) balance_emitters();
     select_room_shadows();
     if (g_trace_lighting)

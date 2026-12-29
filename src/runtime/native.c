@@ -560,7 +560,7 @@ void ALIEN_8004DEA8(CPU *c) {
 
 void ALIEN_800519D0__orig(CPU *c);
 void ALIEN_800519D0(CPU *c) {
-    if (auriga_shot && hurts_player(c->r[4])) { c->r[2]=0; return; }
+    if (auriga_shot && hurts_player(c->r[4]) && !(auriga_chapter==AURIGA_DIVE && auriga_room()==6)) { c->r[2]=0; return; }
     if (damage_enabled() && c->r[6] == 2 && hurts_player(c->r[4])) {
         uint32_t a = c->r[5];
         c->r[5] = enemy_damage(a, DMG_ACID);
@@ -870,7 +870,7 @@ void ALIEN_8001EEC0(CPU *c) {
 
 void ALIEN_80020848__orig(CPU *c);
 void ALIEN_80020848(CPU *c) {
-    if (auriga_shot) return;
+    if (auriga_shot && !auriga_attached()) return;
     bool old = g_camera.drawing_weapon;
     g_camera.drawing_weapon = g_pgxp;
     if (g_camera.fov_deg <= 0) {
