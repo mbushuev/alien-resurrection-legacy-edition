@@ -43,6 +43,12 @@ Copy-Item -LiteralPath (Join-Path $BuildDir 'AlienResurrectionReborn.exe') -Dest
 strip.exe $exe
 if ($LASTEXITCODE) { throw 'Could not strip the executable' }
 Copy-Item -LiteralPath (Join-Path $sdk 'bin/SDL3.dll') -Destination $package
+if (Select-String -Quiet -LiteralPath (Join-Path $BuildDir 'CMakeCache.txt') -Pattern '^REBORN_RQ_BUILT:INTERNAL=ON$') {
+    $rt = New-Item -ItemType Directory -Path (Join-Path $package 'rt')
+    foreach ($file in 'rq.dll','rq.json') {
+        Copy-Item -LiteralPath (Join-Path $BuildDir "rt/$file") -Destination $rt.FullName
+    }
+}
 Copy-Item -LiteralPath (Join-Path $root 'assets/textures') -Destination $package -Recurse
 Copy-Item -LiteralPath (Join-Path $root 'assets/localization') -Destination $package -Recurse
 if ($WeaponArt -and !$LegacyAssets) { throw 'WeaponArt requires the HUD from LegacyAssets' }

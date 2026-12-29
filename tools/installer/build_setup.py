@@ -58,6 +58,11 @@ def build(host, sdk, python, payload, media):
         "README.txt": ROOT / "packaging/windows/LOCAL.txt",
         "REBORN_MEDIA.md": ROOT / "docs/REBORN_MEDIA.md",
     }
+    # Keep the optional layer and its relative manifest together. They
+    # are ordinary versioned files owned by the installer transaction.
+    if "REBORN_RQ_BUILT:INTERNAL=ON" in (host / "CMakeCache.txt").read_text(encoding="utf-8"):
+        base["rt/rq.json"] = host / "rt/rq.json"
+        base["rt/rq.dll"] = host / "rt/rq.dll"
     for name in ("main_menu_logo.png", "menu_band.png", "launcher_art.png", "CREDITS.txt", "replacements.ini"):
         base["textures/"+name] = ROOT / "assets/textures" / name
     for lang in ("en", "ru", "fr", "it", "es", "de"):

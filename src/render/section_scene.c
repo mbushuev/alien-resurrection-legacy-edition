@@ -549,9 +549,14 @@ void section_local_doors(const uint8_t *ram,const uint16_t *vram,const float eye
 // If the cap is reached, prioritize nearer objects, never half a model.
 unsigned dynamic_scene(const uint8_t *ram,const uint16_t *vram,RayTree *dest,
                        const float eye[3],unsigned generation,DynamicStats *stats) {
+    return dynamic_scene_build(ram,vram,dest,eye,generation,stats,false);
+}
+
+unsigned dynamic_scene_build(const uint8_t *ram,const uint16_t *vram,RayTree *dest,
+                       const float eye[3],unsigned generation,DynamicStats *stats, bool hardware) {
     *stats=(DynamicStats){0};
     use_materials(ram,vram,generation);
-    RayFace *moving=ray_scene_staging();
+    RayFace *moving=hardware ? dest->face : ray_scene_staging();
     struct Entry { unsigned id; float d; } order[96];
     unsigned entries=0, count=0;
     for (unsigned i=0;i<96;i++) {
@@ -592,6 +597,12 @@ unsigned dynamic_scene(const uint8_t *ram,const uint16_t *vram,RayTree *dest,
         count+=n;
     }
     stats->total=count;
+    if (hardware) {
+        // Preserve the index base for the software glass, particles and arcs.
+        if (!count) return 0;
+        dest->node[0]=(RayNode){0};
+        return 1;
+    }
     return ray_scene_index(dest->node,dest->face,moving,count,false);
 }
 

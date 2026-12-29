@@ -85,6 +85,11 @@ def package(app, host, sdk, zig, args):
         "REBORN_MEDIA.md": ROOT/"docs/REBORN_MEDIA.md",
         "AlienResurrectionReborn.png": ROOT/"packaging/icon/icon_1024.png",
     }
+    # Keep the optional layer and its relative manifest together. They
+    # are ordinary versioned files owned by the installer transaction.
+    if "REBORN_RQ_BUILT:INTERNAL=ON" in (host / "CMakeCache.txt").read_text(encoding="utf-8"):
+        files["rt/rq.json"] = host / "rt/rq.json"
+        files["rt/rq.so"] = host / "rt/rq.so"
     for name in ("main_menu_logo.png", "menu_band.png", "launcher_art.png", "CREDITS.txt", "replacements.ini"):
         files["textures/"+name] = ROOT/"assets/textures"/name
     for lang in ("en", "ru", "fr", "it", "es", "de"):

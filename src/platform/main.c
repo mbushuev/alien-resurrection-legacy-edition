@@ -1969,6 +1969,7 @@ static void parse_args(int argc, char **argv) {
                    "  --limit-flashes  enable the optional flash limiter\n"
                    "  --no-pgxp       original integer geometry and affine textures\n"
 #ifndef __APPLE__
+                   "  --rt-backend MODE  auto (prefer Vulkan Ray Query) or software\n"
                    "  --gpu-driver API  auto (default), vulkan or direct3d12\n"
 #endif
                    "  --cpu-speed PCT emulated CPU speed in percent (default 100, original)\n"
@@ -2323,6 +2324,13 @@ static void parse_args(int argc, char **argv) {
             g_cfg.path_shadows = true;
         } else if (!strcmp(a, "--no-path-shadows")) {
             g_cfg.path_shadows = false;
+        } else if (!strcmp(a, "--rt-backend") && v) {
+            if (strcmp(v, "auto") && strcmp(v, "software")) {
+                fprintf(stderr, "Expected --rt-backend auto or software\n");
+                exit(2);
+            }
+            g_cfg.rt_software = !strcmp(v, "software");
+            i++;
         } else if (!strcmp(a, "--path-tracing")) {
             g_cfg.path_tracing = true;
         } else if (!strcmp(a, "--no-path-tracing")) {
@@ -2705,6 +2713,7 @@ int main(int argc, char **argv) {
         static char driver[16]; /* the API this run uses (the overlay compares) */
         snprintf(driver, sizeof driver, "%s", g_cfg.gpu_driver);
         g_render_driver = driver;
+        g_rt_software = g_cfg.rt_software;
         g_gpu_ok = render_init(g_win, &rc);
         if (g_gpu_ok) render_sync_frame_queue(g_divided_frame_ns != 0);
         if (!g_gpu_ok && !opt.headless) {

@@ -34,6 +34,22 @@ class UpdateTests(unittest.TestCase):
         for name in (tx.STATE, tx.PENDING, "textures/new"):
             self.assertFalse((self.root / name).exists())
 
+    def test_optional_ray_query_pair_rolls_back_together(self):
+        for name in ("rq.dll", "rq.so"):
+            with self.subTest(module=name):
+                pair = {"rt/rq.json": self.root.parent / "manifest",
+                        "rt/" + name: self.root.parent / name}
+                for path in pair.values():
+                    path.write_bytes(b"fixture")
+                allowed = self.allowed | set(pair)
+                tx.install(self.root, {**self.files, **pair}, {"format": 1}, allowed)
+                for path in pair:
+                    self.assertEqual((self.root / path).read_bytes(), b"fixture")
+                tx.rollback(self.root, allowed)
+                self.verify_original()
+                for path in pair:
+                    self.assertFalse((self.root / path).exists())
+
     def test_same_version_does_not_consume_rollback(self):
         self.upgrade()
         before = (self.root / tx.STATE).read_bytes()

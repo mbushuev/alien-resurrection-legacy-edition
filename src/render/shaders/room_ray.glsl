@@ -18,6 +18,9 @@ layout(set=3,binding=0,std140) uniform TraceView {
     vec4 old_cam;
     vec4 path; // section node count, sequence index, history weight, range
     Emitter source[64];
+#ifdef USE_RQ
+    uvec4 tlas;
+#endif
 #endif
 } u;
 
@@ -61,4 +64,7 @@ layout(set=2,binding=RAY_BINDING+1,std430) readonly buffer Section {
 #undef tile_uv
 #undef face_texel
 #undef tree
+#endif
+#ifdef USE_RQ
+#include "rq_scene.glsl"
 #endif

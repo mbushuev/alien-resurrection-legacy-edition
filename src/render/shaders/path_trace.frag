@@ -1,4 +1,7 @@
 #version 450
+#ifdef USE_RQ
+#extension GL_EXT_ray_query : require
+#endif
 #extension GL_GOOGLE_include_directive : require
 #define SECTION_PATH
 #define RAY_BINDING 2
@@ -51,7 +54,11 @@ vec3 direct_sample(vec3 x,vec3 n,float r,vec3 wo,vec3 pigment,bool character) {
     }
     if (total<=0.0) return vec3(0);
     float limit=distance_to_light-1.0;
+#ifdef USE_RQ
+    if (scene_blocked(x,toward,limit,false)>0.0) return vec3(0);
+#else
     if ((u.options.x>0.0 && blocked_local(x,toward,limit)>0.0) || blocked_section(x,toward,limit)>0.0) return vec3(0);
+#endif
     vec3 response=pigment*pigment*0.72;
     if (character) {
         // A character in the reflected view still catches the lamp
@@ -73,10 +80,24 @@ vec3 transport(vec3 org, vec3 dir, vec2 xi, bool glossy, out bool actor, out vec
     vec3 energy=vec3(0), throughput=vec3(1);
     for (int bounce=0;bounce<3;bounce++) {
         float far_t=abs(u.path.w);
+#ifdef USE_RQ
+        float t=far_t;
+        int idx;
+        vec3 bary;
+#else
         float live_t=far_t;
+#endif
         vec3 n=vec3(0), pigment=vec3(0);
         uint kind=0u;
         vec3 incoming=vec3(0);
+#ifdef USE_RQ
+        bool live;
+        if (intersectScene(org,dir,0.35,gl_RayFlagsNoneEXT,t,idx,bary,live)) {
+            if (live) incoming=shadeLive(idx,bary,dir,n,pigment,kind);
+            else incoming=shadeMap(idx,bary,dir,n,pigment,kind);
+        }
+        bool from_map=!live;
+#else
         // A live mesh can bound a much longer section query. Admit
         // exactly one extra float step so ties still go to the MAP.
         if (u.options.x>0.0) {
@@ -96,6 +117,7 @@ vec3 transport(vec3 org, vec3 dir, vec2 xi, bool glossy, out bool actor, out vec
             kind=sk;
             incoming=room;
         }
+#endif
         // Moving doors change the reflected silhouette as well.
         if (glossy && bounce==0 && !from_map) actor=kind==1u || (kind==2u && u.grid.z>0.0);
         bool thin=glossy && bounce==0 && u.grid.x>0;

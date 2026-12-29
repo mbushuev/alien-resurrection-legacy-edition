@@ -1,6 +1,6 @@
-# Steam Deck Ray Query experiment
+# Steam Deck backend comparison
 
-This is a private Linux comparison host for the RebornSetup-1647479-x86_64.AppImage kit. It reuses the locally compiled game archive. Keep the executable, kit, user data and captures private. Normal builds retain the software BVH. Never register rq.json or install rq.so globally.
+This is a private Linux comparison host for the RebornSetup-1647479-x86_64.AppImage kit. It reuses the locally compiled game archive. Keep the executable, kit, user data and captures private. Normal builds support the same optional Vulkan module. Never register rq.json or install rq.so globally.
 
 ## Build on the Deck
 
@@ -17,26 +17,22 @@ mkdir -p tmp data conf cache state
 test ! -e config.ini
 cp "$HOME/.local/share/AlienResurrectionReborn/config.ini" .
 lab="$REPO/tools/validation/deck_rq"
-python3 "$lab/build.py" --game "$GAME" --sdk "$SDK" --appdir "$APPDIR" --out "$QA/sw"
 python3 "$lab/build.py" --game "$GAME" --sdk "$SDK" --appdir "$APPDIR" --out "$QA/rq" --rq
 unset DISPLAY
 export SDL_VIDEODRIVER=wayland WAYLAND_DISPLAY=wayland-0
 run() {
-    "$1/AlienResurrectionReborn" --window-test --save-dir . --skip-intro --renderer hw \
+    "$QA/rq/AlienResurrectionReborn" --rt-backend "$1" --window-test --save-dir . --skip-intro --renderer hw \
       --trace-perf --trace-av --load-state 800:lead.state --frames 3140 \
       --stick 2300:1000:128:0:128:128 --press 2890:r2:6 --force-flashlight
 }
 test -s lead.state
-run "$QA/sw" > sw.log 2>&1
-(
-    export VK_LAYER_PATH="$QA/rq" VK_INSTANCE_LAYERS=VK_LAYER_REBORN_rq
-    run "$QA/rq"
-) > rq.log 2>&1
+run software > sw.log 2>&1
+run auto > rq.log 2>&1
 grep 'Built .* section triangles' rq.log
 python3 "$lab/report.py" sw.log rq.log
 ```
 
-Set REBORN_RQ_TIMING=1 for the hardware invocation only to collect optional per-pass GPU timestamps in a fresh ticks.csv. Capture images in separate runs. Use the same state and temporal history. The script applies hardware.patch only to the fresh output copy. It does not update the installed program or its profile.
+Set REBORN_RQ_TIMING=1 for the hardware invocation only to collect optional per-pass GPU timestamps in a fresh ticks.csv. Capture images in separate runs. Use the same state and temporal history. The comparison uses the same executable and profile in both runs. Check `Path Tracing backend` in both logs. Remove the optional module from a disposable copy to exercise fallback.
 
 ## Testing a generator change
 
@@ -44,25 +40,10 @@ By default the comparison host links the installed game's existing archive. Rend
 
 ## Constraints
 
-* Single SDL Vulkan device and graphics recording thread, default queue family exposed first. The layer requires the Deck RADV extension and feature set and the tested SDL render-pass path. Its fail-fast checks and device creation requirements make it unsuitable for general deployment. Missing prerequisites are errors in the test build. Use the standard executable for the regular fallback.
+* A single SDL game device records on one graphics thread. The private layer intercepts the SDL Vulkan render-pass path. The launcher creates its own ordinary device first. Unsupported devices and missing modules use the portable shader path. Driver failures after device creation, including allocation errors, can still terminate the process.
 * One immutable BLAS per section, a pooled moving BLAS per display page and a two-instance TLAS. Whole solid faces use Vulkan opaque geometry, cutouts use the 64×64 coverage test, and glass, sprites and arcs keep software traversal. The BLAS order and shader material indices must match. Dynamic resources are held through command buffer reuse. Section replacement waits for device idle.
 * Benchmark with section Path Tracing enabled throughout. Do not mix with live renderer reconfiguration or experiment-only rear-class omission switches. Hardware triangle ties and first-hit order can differ from software. This test does not qualify every driver, map, overlay or mode.
 
 ## Separate local play test on the Deck
 
-Use a fresh private folder with `Launch-Reborn-RQ.sh` (executable, LF line
-endings) at its root. Place the above RQ build in `runtime/` with the game,
-lib, localization, textures, ui_design, rq.json and rq.so together. Copy any
-local movies to `runtime/movies/`. With the game closed, copy the existing
-`AlienResurrectionReborn` profile directory, including config.ini, saves,
-previews and cards, into `profile/` under that same private folder. Check
-that the image path is valid. Use independent files and keep progress in
-each profile separate.
-
-Launch the script from a shortcut. It enters play directly with the private
-Vulkan layer and an explicit save directory. Launching the binary inside
-runtime directly bypasses both. Keep Path Tracing enabled and use the
-standard installation for renderer changes. The single-device restrictions
-above still apply. The test layer now prepares a bounded reserve of common
-SDL descriptor pools between allocation bursts. See the [Deck CPU and
-frame timing measurements](../../../docs/research/2026-12-29-deck-spikes.md).
+Use a private folder with Launch-Reborn-RQ.sh at the root and the executable, lib, localization, textures, ui_design, optional movies and rt/ below runtime/. Put an independent copy of the complete profile in profile/AlienResurrectionReborn. With the game closed, verify the disc path and compare the copies before launching. The script opens the launcher, sets the profile path and lets the game load its module. Do not export Vulkan layer settings for the launcher or desktop. The profiles progress independently. See the [backend measurements](../../../docs/research/2026-12-29-rt-selection.md).

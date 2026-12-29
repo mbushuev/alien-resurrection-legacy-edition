@@ -17,6 +17,7 @@ extern "C" {
 /* GPU device and shaders for the platform's graphics API (gpu_device.c);
  * g_render_driver: "auto", "vulkan" or "direct3d12" (ignored on macOS) */
 extern const char *g_render_driver;
+extern bool g_rt_software, g_rt_hardware;
 SDL_GPUDevice *render_create_device(void);
 /* the game renderer's shaders: Direct3D 12 is only chosen if they compile */
 void render_require_shaders(const ShaderBlob *const *blobs, const SDL_GPUShaderStage *stages, int n);

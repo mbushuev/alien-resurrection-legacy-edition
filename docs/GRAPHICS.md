@@ -5,6 +5,16 @@ selects 16:9, 2× rendering, filtered textures with mipmaps, high contrast
 lighting, mouse look, HD features and the [USA gameplay clock](LEGACY.md).
 Vanilla restores 4:3 and the original timing.
 
+### Choosing a Path Tracing backend
+
+Under **Tracing method → Path Tracing**, use **Path Tracing backend** in the launcher or F2 on Windows and Linux.
+
+* **Auto (RT)** prefers Vulkan Ray Query on the device selected by SDL. Without a usable module, driver or hardware feature set, the game keeps Path Tracing and uses shader traversal. F2 shows the active result as Auto · RT or Auto · Software.
+* **Software** uses the GPU's regular shaders, including on Direct3D 12. It keeps the same shadow, light and reflection settings. It can cost more GPU time. Small differences at triangle edges are possible.
+* Restart the game to change backend. Use `--rt-backend software` to troubleshoot a driver that fails during play, or `--rt-backend auto` to try RT again. The profile stores `rt_backend` under `[video]`. The older `--renderer sw` switch selects a different rasterizer and is unrelated.
+
+A fresh Reborn preset enables Path Tracing. Existing profiles keep their lighting choices. Full section acceleration needs a supported map. Other rooms use the local path. On macOS traversal stays in shaders.
+
 For a one-time run, pass `--profile reborn` (also `--profile modern`) for current Reborn or
 `--profile vanilla` for Vanilla before other switches. The older
 `--profile legacy` command reproduces the Stage 3 comparison without

@@ -1,4 +1,7 @@
 #version 450
+#ifdef USE_RQ
+#extension GL_EXT_ray_query : require
+#endif
 #extension GL_GOOGLE_include_directive : require
 #define SECTION_PATH
 #define RAY_BINDING 2
@@ -10,9 +13,13 @@ layout(location=0) out vec4 o_soft;
 layout(location=1) out vec4 o_room;
 
 float blocker(vec3 p,vec3 d,float t) {
+#ifdef USE_RQ
+    return scene_blocked(p,d,t,false);
+#else
     float hit=u.options.x>0.0 ? blocked_local(p,d,t) : 0.0;
     if (hit>0.0 || u.path.x<=0.0) return hit;
     return blocked_section(p,d,t);
+#endif
 }
 vec2 disk(vec2 xi) {
     float a=6.2831853*xi.y;
@@ -131,7 +138,11 @@ void main() {
                 v+=lensRadius*(normalize(m[0])*t.x+normalize(m[1])*t.y);
             }
             float d=length(v);
+#ifdef USE_RQ
+            float gap=scene_blocked(start,v/d,d-0.55,beam);
+#else
             float gap=blocker(start,v/d,d-0.55);
+#endif
             if (beam && paired && k==1 && ((gap>0.0)!=(torch!=0u)))
                 lensCount=4;
             if(gap<=0.0) continue;

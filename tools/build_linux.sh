@@ -59,6 +59,10 @@ mkdir -p "$PKG/lib" "$PKG/licenses"
 cp $OUT/AlienResurrectionReborn "$PKG/"
 cp -R $OUT/textures "$PKG/"
 cp -R $OUT/localization "$PKG/"
+if grep -q '^REBORN_RQ_BUILT:INTERNAL=ON$' "$OUT/CMakeCache.txt"; then
+    mkdir "$PKG/rt"
+    cp "$OUT/rt/rq.so" "$OUT/rt/rq.json" "$PKG/rt/"
+fi
 strip "$PKG/AlienResurrectionReborn"
 cp -L "$SDL_PREFIX/lib/libSDL3.so.0" "$PKG/lib/libSDL3.so.0"
 strip --strip-unneeded "$PKG/lib/libSDL3.so.0"

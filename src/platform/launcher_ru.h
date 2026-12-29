@@ -380,6 +380,8 @@ static const char *launcher_ru(const char *text) {
         {"Trace multiple light bounces across all rooms in the loaded section, including unseen surfaces. Replaces local ray tracing. Higher GPU load.", "Рассчитывать многократные отражения света во всех комнатах загруженной секции, даже за спиной. Заменяет локальную трассировку лучей и повышает нагрузку на видеокарту."},
         {"Trace the room geometry for indirect light and, when enabled, environment reflections. Disable to reduce GPU load.", "Рассчитывать непрямой свет и отражения окружения по геометрии комнаты. Отражения переключаются отдельно. Отключите для снижения нагрузки на видеокарту."},
         {"Traced shadows", "Тени с трассировкой"},
+        {"Path Tracing backend", "Режим Path Tracing"},
+        {"Auto prefers Vulkan Ray Query. Software works without RT hardware and keeps the same effects. Restart the game to change the backend.", "Auto использует Vulkan Ray Query, если он доступен. Software сохраняет те же эффекты на видеокартах без RT. Смена режима требует перезапуска игры."},
         {"Tracing method", "Метод трассировки"},
         {"Triangle", "Треугольник"},
         {"True colour", "True Color"},

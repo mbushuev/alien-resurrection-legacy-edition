@@ -237,3 +237,7 @@ docs/media/       README screenshots and animations
 Local comparison media in `out/AlienResurrectionReborn-media` can be captured from your own disc with
 `tools/make_media.sh` (headless runs of the port, scripted input, and
 ffmpeg), so they can be regenerated after changes.
+
+## Optional Vulkan Ray Query module
+
+On Windows and Linux CMake looks for `vulkan/vk_layer.h` under the system include directories or `VULKAN_SDK`. Use `-DREBORN_VK_HEADERS=/path/to/include` to supply the include root, or `-DREBORN_VULKAN_RQ=OFF` for a portable-only build. Tested with SDK 1.4.350.0 and SDL 3.4.18. Regenerating the embedded shader header also needs spirv-val. The normal executable target builds the module if headers are available. For GAME_CODE=installer build the entire tree. The object target alone can omit the module and ImGui. The packaging scripts check `REBORN_RQ_BUILT:INTERNAL=ON` in CMakeCache.txt. Keep `rt/rq.json` and `rt/rq.dll` (Windows) or `rt/rq.so` (Linux) together next to the executable under rt. Do not register a system layer. The same executable can be tested without that directory.

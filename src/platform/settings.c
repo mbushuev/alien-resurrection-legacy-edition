@@ -255,7 +255,7 @@ void settings_preset(Settings *s, int preset) {
     s->traced_reflections = true;
     s->color_grading = true;
     s->ray_tracing = true;
-    s->path_tracing = false;
+    s->path_tracing = preset == PRESET_LEGACY;
     s->dynamic_shadows = true;
     s->path_shadows = true;
     s->lens_flares = true;
@@ -283,7 +283,7 @@ int settings_profile(const Settings *s) {
         s->legacy_60 != expected.legacy_60 || s->legacy_balance ||
         s->hd_text != expected.hd_text || s->modern_controls != expected.modern_controls ||
         (s->modern_lighting && (!s->dynamic_shadows || !s->contrast_lighting || !s->lens_flares ||
-                                !s->reflections || !s->traced_reflections || !s->color_grading || !s->ray_tracing || s->path_tracing)) ||
+                                !s->reflections || !s->traced_reflections || !s->color_grading || !s->ray_tracing || !s->path_tracing || !s->path_shadows)) ||
         s->modern_hud != expected.modern_hud || s->modern_lighting != expected.modern_lighting ||
         s->internal_scale != expected.internal_scale || s->pgxp_cpu != expected.pgxp_cpu ||
         s->pgxp_cull != expected.pgxp_cull || memcmp(&s->video,&expected.video,sizeof s->video))
@@ -530,6 +530,8 @@ bool settings_load(Settings *s, const char *path) {
             else if (!strcmp(k, "fov")) s->fov = !strcmp(v, "original") ? 0 : clampi(atoi(v), 0, SETTINGS_FOV_MAX);
             else if (!strcmp(k, "view_distance"))
                 s->view_distance = !strcmp(v, "original") ? 100 : clampi(atoi(v), 100, SETTINGS_VIEW_DISTANCE_MAX);
+            else if (!strcmp(k, "rt_backend"))
+                s->rt_software = !strcmp(v, "software");
             else if (!strcmp(k, "gpu_driver") &&
                      (!strcmp(v, "auto") || !strcmp(v, "vulkan") || !strcmp(v, "direct3d12")))
                 snprintf(s->gpu_driver, sizeof s->gpu_driver, "%s", v);
@@ -654,10 +656,10 @@ bool settings_save(const Settings *s, const char *path) {
         snprintf(fov, sizeof fov, "original");
     fprintf(f, "[video]\nwidescreen = %s\naspect = %d:%d\nfov = %s\nview_distance = %d\ninternal_scale = %d\n"
                "pgxp = %s\nhd_textures = %s\nvsync = %s\nsmooth = %s\nfullscreen = %s\nshow_fps = %s\n"
-               "gpu_driver = %s\n",
+               "gpu_driver = %s\nrt_backend = %s\n",
             tf[s->widescreen], s->aspect_w, s->aspect_h, fov, s->view_distance, s->internal_scale,
             tf[s->pgxp], tf[s->hd_textures], tf[s->vsync], tf[s->smooth], tf[s->fullscreen], tf[s->show_fps],
-            s->gpu_driver);
+            s->gpu_driver, s->rt_software ? "software" : "auto");
     const VideoOptions *v = &s->video;
     fprintf(f, "pgxp_world = %s\n", tf[s->pgxp_world]);
     fprintf(f, "pgxp_cpu = %s\npgxp_cull = %s\npgxp_cache = %s\npgxp_depth = %s\npgxp_tolerance = %.3f\n",

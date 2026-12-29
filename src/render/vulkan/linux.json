@@ -1,0 +1,11 @@
+{
+  "file_format_version": "1.0.0",
+  "layer": {
+    "name": "VK_LAYER_REBORN_rq",
+    "type": "GLOBAL",
+    "api_version": "1.3.0",
+    "library_path": "./rq.so",
+    "implementation_version": "1",
+    "description": "Reborn Vulkan Ray Query"
+  }
+}

@@ -1198,6 +1198,19 @@ void draw_settings(ImDrawList *dl) {
         mark(&c->path_tracing);
         mark(&c->ray_tracing);
     }
+#if defined(_WIN32) || defined(__linux__)
+    begin_children(method == 2);
+    const char *backends[] = {ig && !g_rt_software ?
+        (g_rt_hardware ? "Auto · RT" : "Auto · Software") : "Auto (RT)", "Software"};
+    int backend = c->rt_software;
+    restart_tag(ig && c->rt_software != g_rt_software);
+    if (choice("Path Tracing backend", &backend, backends, 2,
+               "Auto prefers Vulkan Ray Query. Software works without RT hardware and keeps the same effects. Restart the game to change the backend.")) {
+        c->rt_software = backend != 0;
+        mark(&c->rt_software);
+    }
+    end_children();
+#endif
     begin_children(method != 0);
     if (toggle("Environment reflections", &c->traced_reflections,
                "Reflect nearby geometry with Ray Tracing or the loaded section, objects and particles with Path Tracing."))

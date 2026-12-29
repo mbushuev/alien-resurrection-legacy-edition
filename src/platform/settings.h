@@ -112,6 +112,7 @@ typedef struct Settings {
     int pad[ACT_COUNT]; /* original PS1 and custom layouts */
     int modern_pad[ACT_COUNT]; /* independent live Reborn bindings */
     bool use_modern_pad, invert_stick_y;
+    bool rt_software;       /* Pin section tracing to the portable shader path. */
 } Settings;
 
 void settings_defaults(Settings *s);

@@ -45,6 +45,115 @@
  * tools/compile_shaders.py */
 #include "shaders_gen.h"
 
+/* Only the game device opts into this private Vulkan layer. The launcher,
+ * alternate graphics APIs and machines without a matching module retain
+ * the ordinary GPU software traversal. No changes to the system loader. */
+static struct {
+    SDL_SharedObject *lib;
+    uint64_t (*build)(const RayFace *, uint32_t, uint32_t);
+    void (*motion)(const RayFace *, uint32_t, uint64_t *, unsigned, uint32_t);
+    uint64_t section, scene[2];
+    uint32_t solid, moving[2];
+} rq;
+bool g_rt_software, g_rt_hardware;
+
+#if defined(_WIN32) || defined(__linux__)
+#ifdef _WIN32
+#define RT_LIB "rq.dll"
+#define ENV_SEP ";"
+#else
+#define RT_LIB "rq.so"
+#define ENV_SEP ":"
+#endif
+
+static void restore_loader(const char *key, char *previous) {
+    if (previous) SDL_setenv_unsafe(key, previous, 1);
+    else SDL_unsetenv_unsafe(key);
+    SDL_free(previous);
+}
+
+static SDL_GPUDevice *try_ray_query(void) {
+    const char *base = SDL_GetBasePath();
+    if (!base || g_rt_software || !strcmp(g_render_driver, "direct3d12")) return NULL;
+    char dir[4096], plugin[4096];
+    int n = SDL_snprintf(dir, sizeof dir, "%srt", base);
+    if (n < 0 || (size_t)n >= sizeof dir || SDL_strstr(dir, ENV_SEP)) return NULL;
+    n = SDL_snprintf(plugin, sizeof plugin, "%s/" RT_LIB, dir);
+    if (n < 0 || (size_t)n >= sizeof plugin) return NULL;
+    rq.lib = SDL_LoadObject(plugin);
+    if (!rq.lib) {
+        LOGI("render", "Vulkan Ray Query module unavailable");
+        return NULL;
+    }
+    SDL_GPUDevice *dev = NULL;
+    int (*ready)(void) = (int (*)(void))SDL_LoadFunction(rq.lib, "reborn_rq_ready");
+    rq.build = (uint64_t (*)(const RayFace *, uint32_t, uint32_t))
+        SDL_LoadFunction(rq.lib, "build_section_rq");
+    rq.motion = (void (*)(const RayFace *, uint32_t, uint64_t *, unsigned, uint32_t))
+        SDL_LoadFunction(rq.lib, "submit_moving");
+    if (ready && rq.build && rq.motion) {
+        const char *path = SDL_getenv_unsafe("VK_LAYER_PATH");
+        const char *layers = SDL_getenv_unsafe("VK_INSTANCE_LAYERS");
+        char *old_path = path ? SDL_strdup(path) : NULL;
+        char *old_layers = layers ? SDL_strdup(layers) : NULL;
+        char *paths = NULL, *names = NULL;
+        if ((!path || old_path) && (!layers || old_layers) &&
+            SDL_asprintf(&paths, "%s%s%s", dir, path && *path ? ENV_SEP : "", path ? path : "") >= 0 &&
+            SDL_asprintf(&names, "VK_LAYER_REBORN_rq%s%s", layers && *layers ? ENV_SEP : "",
+                         layers ? layers : "") >= 0) {
+            if (!SDL_setenv_unsafe("VK_LAYER_PATH", paths, 1) &&
+                !SDL_setenv_unsafe("VK_INSTANCE_LAYERS", names, 1))
+                dev = render_create_device();
+            restore_loader("VK_INSTANCE_LAYERS", old_layers);
+            restore_loader("VK_LAYER_PATH", old_path);
+        } else {
+            SDL_free(old_layers);
+            SDL_free(old_path);
+        }
+        SDL_free(paths);
+        SDL_free(names);
+        if (dev && !strcmp(SDL_GetGPUDeviceDriver(dev), "vulkan") && ready()) {
+            g_rt_hardware = true;
+            return dev;
+        }
+    }
+    SDL_UnloadObject(rq.lib);
+    SDL_zero(rq);
+    return dev;
+}
+#endif
+
+static SDL_GPUDevice *create_game_device(bool enabled) {
+    SDL_GPUDevice *dev = NULL;
+    g_rt_hardware = false;
+#if defined(_WIN32) || defined(__linux__)
+    if (enabled) dev = try_ray_query();
+#endif
+    if (!dev) dev = render_create_device();
+    if (dev) LOGI("render", "Path Tracing backend: %s (%s)",
+                  g_rt_hardware ? "Vulkan Ray Query" : "software",
+                  g_rt_software ? "forced software" : "automatic");
+    return dev;
+}
+
+/* Vulkan can skip all coverage tests for opaque triangles. The remainder
+ * stays in the cutout geometry. Material and geometry order must match. */
+static uint32_t group_solid(RayFace *faces, uint32_t count) {
+    uint32_t i = 0;
+    while (i < count) {
+        unsigned opaque = ~0u;
+        for (unsigned j = 0; j < 128; ++j) opaque &= faces[i].cut[j];
+        if (opaque == ~0u) ++i;
+        else if (i < --count) {
+            RayFace tmp = faces[i];
+            faces[i] = faces[count];
+            faces[count] = tmp;
+        }
+    }
+    return count;
+}
+
+
 /* ------------------------------------------------------------------ */
 
 typedef enum {
@@ -104,8 +213,9 @@ typedef struct {
     TraceView cur;
     float old_view[3][4], old_rect[4], old_cam[4], path[4];
     PathLight source[STAGE6_MAX_LIGHTS];
+    uint64_t accel[2];
 } PathView;
-_Static_assert(sizeof(PathView)==224+48*64,"section path uniforms");
+_Static_assert(sizeof(PathView)==240+48*64,"section path uniforms");
 
 typedef struct {
     float rect[4], camera[4], inv_fade, count, metric_y, eye_z;
@@ -154,6 +264,11 @@ static struct {
     unsigned passes, draw_count;
     CacheStats previous;
     SDL_GPUTexture *msaa, *depth;
+    struct {
+        SDL_GPUTexture *depth;
+        unsigned generation, count;
+        float view[PANEL_COUNT][16];
+    } panel_cache;
     SDL_GPUSampleCount samples;
     int tmp_w, tmp_h;
     Uint32 dl_bytes;
@@ -488,7 +603,11 @@ static SDL_GPUGraphicsPipeline *make_display_pipeline(SDL_GPUTextureFormat fmt, 
                    fragment == &k_optics_frag || fragment == &k_reflection_frag ? 4 : 3;
     int uniforms = fragment == &k_region_frag ? 0 : 1;
     bool tracing = fragment == &k_room_trace_frag || fragment == &k_room_probe_frag;
-    SDL_GPUShader *fs = make_shader_ex(fragment, SDL_GPU_SHADERSTAGE_FRAGMENT, samplers, direct || fragment == &k_path_trace_frag ? 2 : tracing, uniforms);
+    const ShaderBlob *code = fragment;
+    if (g_rt_hardware && direct) code = &k_rq_direct_rt_frag;
+    if (g_rt_hardware && fragment == &k_path_trace_frag) code = &k_rq_path_trace_frag;
+    SDL_GPUShader *fs = make_shader_ex(code, SDL_GPU_SHADERSTAGE_FRAGMENT, samplers,
+                                      direct || fragment == &k_path_trace_frag ? 2 : tracing, uniforms);
     SDL_GPUColorTargetDescription ctd[2] = {{.format=fmt},{.format=SDL_GPU_TEXTUREFORMAT_R32G32B32A32_FLOAT}};
     SDL_GPUGraphicsPipelineCreateInfo ci = {
         .vertex_shader = vs,
@@ -1039,7 +1158,11 @@ static void collect_room(int page) {
     size_t bytes=0;
     if (g_path_tracing && H.section) {
         DynamicStats live;
-        nodes=dynamic_scene(g_ram,g_vram,H.tree,eye,H.section_generation,&live);
+        nodes=dynamic_scene_build(g_ram,g_vram,H.tree,eye,H.section_generation,&live,g_rt_hardware);
+        if (g_rt_hardware) {
+            rq.scene[page]=rq.section;
+            rq.moving[page]=group_solid(H.tree->face,live.total);
+        }
         unsigned room=RAY_LIMIT-live.total;
         unsigned reserved=H.section_stats.translucent+256u+64u; // guest sprites and lines
         unsigned strips=room>reserved && !g_disable_traced_reflections &&
@@ -1091,13 +1214,24 @@ static void collect_room(int page) {
     if (!H.ray_tb || !H.receivers[page].tree) return;
     void *p=SDL_MapGPUTransferBuffer(H.dev,H.ray_tb,true);
     if (!p) return;
-    upload_faces(p,H.tree,bytes,offsetof(RayTree,face));
+    // Faces have a fixed shader offset, but both node trees are packed
+    // contiguously from zero. Never stage the unused tail of 8192 nodes.
+    const uint32_t first=offsetof(RayTree,face);
+    const uint32_t used=(nodes+layer_nodes)*sizeof(RayNode);
+    memcpy(p,H.tree->node,used);
+    upload_faces((uint8_t*)p+first,H.tree->face,bytes-first,0);
     SDL_UnmapGPUTransferBuffer(H.dev,H.ray_tb);
     SDL_GPUCopyPass *cp=SDL_BeginGPUCopyPass(H.cmd);
     SDL_GPUTransferBufferLocation src={H.ray_tb,0};
-    SDL_GPUBufferRegion dst={H.receivers[page].tree,0,upload_size(bytes,offsetof(RayTree,face))};
-    SDL_UploadToGPUBuffer(cp,&src,&dst,true);
+    SDL_GPUBufferRegion dst={H.receivers[page].tree,0,used};
+    if (used) SDL_UploadToGPUBuffer(cp,&src,&dst,true);
+    src.offset=dst.offset=first;
+    dst.size=upload_size(bytes-first,0);
+    // Cycle only the first write, keeping nodes and faces on the same backing.
+    SDL_UploadToGPUBuffer(cp,&src,&dst,!used);
     SDL_EndGPUCopyPass(cp);
+    if (g_rt_hardware && g_path_tracing && H.section && nodes)
+        rq.motion(H.tree->face,(uint32_t)view->grid[1],&rq.scene[page],page,rq.moving[page]);
     view->options[0]=(float)nodes;
     if (extra) view->grid[0]=(float)layer_nodes;
     H.receivers[page].ray_vertices=3*((uint32_t)((bytes - offsetof(RayTree,face))/sizeof(RayFace))-extra);
@@ -1158,6 +1292,12 @@ static void prepare_section(const Stage6FrameState *s) {
     SDL_GPUTransferBuffer *tb=SDL_CreateGPUTransferBuffer(H.dev,&info);
     void *data=tb ? SDL_MapGPUTransferBuffer(H.dev,tb,false) : NULL;
     if (data) {
+        if (g_rt_hardware) {
+            rq.solid=group_solid(tree->face,st->faces);
+            rq.section=rq.build(tree->face,st->faces,rq.solid);
+            rq.scene[0]=rq.scene[1]=rq.section;
+            rq.moving[0]=rq.moving[1]=0;
+        }
         upload_faces(data,tree,st->bytes,offsetof(SectionTree,face));
         SDL_UnmapGPUTransferBuffer(H.dev,tb);
         // Releasing the small title MAP left a hole on the Vulkan page
@@ -1341,12 +1481,12 @@ static void collect_panels(int page) {
 static void panel_shadows(int page, uint32_t at, bool reset) {
     PanelUniform *u=&H.receivers[page].panels;
     if (u->count<=0 || u->shadow_near<=0) return;
-    if (!H.receivers[page].panel_depth) {
-        SDL_GPUTextureCreateInfo ci={
+    SDL_GPUTextureCreateInfo ci={
             .type=SDL_GPU_TEXTURETYPE_2D, .format=SDL_GPU_TEXTUREFORMAT_D32_FLOAT,
             .usage=SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER,
             .width=PANEL_COLS*PANEL_TILE, .height=PANEL_ROWS*PANEL_TILE,
             .layer_count_or_depth=1, .num_levels=1};
+    if (!H.receivers[page].panel_depth) {
         H.receivers[page].panel_depth=SDL_CreateGPUTexture(H.dev,&ci);
         if (!H.receivers[page].panel_depth) { u->shadow_near=0; return; }
         reset=true;
@@ -1358,6 +1498,62 @@ static void panel_shadows(int page, uint32_t at, bool reset) {
         if (H.section && !H.section_pipe) H.section_pipe=make_shadow_pipeline(SHADOW_SECTION);
         reset=true;
     } else if (!H.panel_pipe) H.panel_pipe=make_shadow_pipeline(SHADOW_PANEL);
+    float views[PANEL_COUNT][16]={{0}};
+    for (int i=0;i<(int)u->count;++i) {
+        const PanelLight *l=world ? H.receivers[page].world_lamp+i : u->lights+i;
+        float dir[3];
+        panel_cross(dir,l->tangent,l->bitangent);
+        float *matrix=views[i];
+        for (int j=0; j<3; ++j) {
+            float k=!world && j==1 ? u->metric_y : 1;
+            matrix[4*j]=l->tangent[j]*k/u->tan_half;
+            matrix[4*j+1]=-l->bitangent[j]*k/u->tan_half;
+            matrix[4*j+3]=dir[j]*k;
+            for (int r=0;r<4;++r) matrix[12+r]-=matrix[4*j+r]*l->center[j];
+        }
+        matrix[14]=world ? u->shadow_near/stage6_get_frame()->world_to_gte_scale : u->shadow_near;
+    }
+    // Only the immutable MAP can be cached. Its shadow vertex shader
+    // consumes the section SSBO and the light matrix, never camera state.
+    // Compare every bit including the slot order and projection scale.
+    bool section=H.section && g_path_tracing;
+    if (section && g_rt_hardware) {
+        if (!H.panel_cache.depth) H.panel_cache.depth=SDL_CreateGPUTexture(H.dev,&ci);
+        if (H.panel_cache.depth) {
+            unsigned count=(unsigned)u->count;
+            size_t bytes=count*sizeof views[0];
+            if (H.panel_cache.generation!=H.section_generation ||
+                H.panel_cache.count!=count || memcmp(H.panel_cache.view,views,bytes)) {
+                SDL_GPUDepthStencilTargetInfo base={
+                    .texture=H.panel_cache.depth, .clear_depth=0.0f,
+                    .load_op=SDL_GPU_LOADOP_CLEAR,.store_op=SDL_GPU_STOREOP_STORE,.cycle=true};
+                SDL_GPURenderPass *pass=SDL_BeginGPURenderPass(H.cmd,NULL,0,&base);
+                SDL_BindGPUGraphicsPipeline(pass,H.section_pipe);
+                SDL_BindGPUVertexStorageBuffers(pass,0,&H.section,1);
+                for (unsigned i=0;i<count;++i) {
+                    SDL_GPUViewport vp={(i%PANEL_COLS)*PANEL_TILE,(i/PANEL_COLS)*PANEL_TILE,
+                                        PANEL_TILE,PANEL_TILE,0,1};
+                    SDL_SetGPUViewport(pass,&vp);
+                    SDL_PushGPUVertexUniformData(H.cmd,0,views[i],sizeof views[i]);
+                    SDL_DrawGPUPrimitives(pass,3*H.section_stats.faces,1,0,0);
+                }
+                SDL_EndGPURenderPass(pass);
+                H.panel_cache.generation=H.section_generation;
+                H.panel_cache.count=count;
+                memcpy(H.panel_cache.view,views,bytes);
+            }
+            // Start the displayed page from clean static depth, then draw
+            // every moving caster using the original reverse-Z maximum.
+            SDL_GPUTextureLocation from={.texture=H.panel_cache.depth};
+            SDL_GPUTextureLocation to={.texture=H.receivers[page].panel_depth};
+            SDL_GPUCopyPass *cp=SDL_BeginGPUCopyPass(H.cmd);
+            SDL_CopyGPUTextureToTexture(cp,&from,&to,ci.width,ci.height,1,true);
+            SDL_EndGPUCopyPass(cp);
+            if (!local) return;
+            reset=false;
+            section=false;
+        }
+    }
     SDL_GPUDepthStencilTargetInfo dt={
         .texture=H.receivers[page].panel_depth, .clear_depth=0.0f,
         .load_op=reset ? SDL_GPU_LOADOP_CLEAR : SDL_GPU_LOADOP_LOAD,
@@ -1376,26 +1572,14 @@ static void panel_shadows(int page, uint32_t at, bool reset) {
         SDL_PushGPUFragmentUniformData(H.cmd,0,params,sizeof params);
     }
     for (int i=0;i<(int)u->count;++i) {
-        const PanelLight *l=world ? H.receivers[page].world_lamp+i : u->lights+i;
-        float dir[3];
-        panel_cross(dir,l->tangent,l->bitangent);
-        float matrix[16]={0};
-        for (int j=0; j<3; ++j) {
-            float k=!world && j==1 ? u->metric_y : 1;
-            matrix[4*j]=l->tangent[j]*k/u->tan_half;
-            matrix[4*j+1]=-l->bitangent[j]*k/u->tan_half;
-            matrix[4*j+3]=dir[j]*k;
-            for (int r=0;r<4;++r) matrix[12+r]-=matrix[4*j+r]*l->center[j];
-        }
-        matrix[14]=world ? u->shadow_near/stage6_get_frame()->world_to_gte_scale : u->shadow_near;
         SDL_GPUViewport vp={(i%PANEL_COLS)*PANEL_TILE,(i/PANEL_COLS)*PANEL_TILE,
                             PANEL_TILE,PANEL_TILE,0,1};
         SDL_SetGPUViewport(rp,&vp);
         struct { float m[16]; uint32_t page_mask, pad[3]; } v={.page_mask=1u<<(29+page)};
-        memcpy(v.m,matrix,sizeof matrix);
-        SDL_PushGPUVertexUniformData(H.cmd,0,&v,world ? sizeof matrix : sizeof v);
+        memcpy(v.m,views[i],sizeof v.m);
+        SDL_PushGPUVertexUniformData(H.cmd,0,&v,world ? sizeof v.m : sizeof v);
         if (!world || local) SDL_DrawGPUPrimitives(rp,world ? H.receivers[page].ray_vertices : H.nverts,1,0,0);
-        if (world && H.section && g_path_tracing) {
+        if (section) {
             SDL_BindGPUGraphicsPipeline(rp,H.section_pipe);
             SDL_BindGPUVertexStorageBuffers(rp,0,&H.section,1);
             SDL_DrawGPUPrimitives(rp,3*H.section_stats.faces,1,0,0);
@@ -1478,6 +1662,9 @@ static bool direct_rays(int page) {
         {.texture=H.soft[next],.cycle=true,.load_op=SDL_GPU_LOADOP_DONT_CARE,.store_op=SDL_GPU_STOREOP_STORE},
         {.texture=H.direct,.cycle=true,.load_op=SDL_GPU_LOADOP_DONT_CARE,.store_op=SDL_GPU_STOREOP_STORE}};
     SDL_GPURenderPass *rp=SDL_BeginGPURenderPass(H.cmd,target,2,NULL);
+    // BeginRenderPass records the pending moving mesh and sets its address.
+    p.accel[0]=rq.scene[page];
+    p.accel[1]=rq.solid|((uint64_t)rq.moving[page]<<32);
     SDL_BindGPUGraphicsPipeline(rp,H.direct_pipe);
     SDL_GPUTextureSamplerBinding tex[]={{H.receivers[page].color,H.nearest},
         {reuse ? H.soft[next^1] : H.receivers[page].scene,H.linear}};
@@ -3631,6 +3818,9 @@ static SDL_GPUTexture *trace_section(int page, const TraceView *v) {
     SDL_GPUColorTargetInfo target={.texture=H.path_samples,.cycle=true,
         .load_op=SDL_GPU_LOADOP_DONT_CARE,.store_op=SDL_GPU_STOREOP_STORE};
     SDL_GPURenderPass *rp=SDL_BeginGPURenderPass(H.cmd,&target,1,NULL);
+    // BeginRenderPass records the pending moving mesh and sets its address.
+    p.accel[0]=rq.scene[page];
+    p.accel[1]=rq.solid|((uint64_t)rq.moving[page]<<32);
     SDL_BindGPUGraphicsPipeline(rp,H.path_pipe);
     SDL_GPUTextureSamplerBinding tex[]={{H.receivers[page].color,H.nearest},
         {H.receivers[page].scene,H.linear},{reuse ? H.history[next^1] : H.receivers[page].scene,H.linear}};
@@ -4440,7 +4630,7 @@ bool render_init(SDL_Window *win, const RenderConfig *cfg) {
         SDL_GPU_SHADERSTAGE_FRAGMENT, SDL_GPU_SHADERSTAGE_VERTEX, SDL_GPU_SHADERSTAGE_FRAGMENT,
         SDL_GPU_SHADERSTAGE_FRAGMENT, SDL_GPU_SHADERSTAGE_FRAGMENT};
     render_require_shaders(shaders, stages, 8);
-    H.dev = render_create_device();
+    H.dev = create_game_device(!cfg->software && g_modern_lighting);
     H.d3d12 = H.dev && !strcmp(SDL_GetGPUDeviceDriver(H.dev), "direct3d12");
     render_require_shaders(NULL, NULL, 0);
     if (!H.dev) {
@@ -4577,6 +4767,7 @@ void render_shutdown(void) {
     if (H.region_pipe) SDL_ReleaseGPUGraphicsPipeline(H.dev,H.region_pipe);
     if (H.resolve_pipe) SDL_ReleaseGPUGraphicsPipeline(H.dev,H.resolve_pipe);
     if (H.path_pipe) SDL_ReleaseGPUGraphicsPipeline(H.dev,H.path_pipe);
+    if (H.panel_cache.depth) SDL_ReleaseGPUTexture(H.dev,H.panel_cache.depth);
     if (H.room_pipe) SDL_ReleaseGPUGraphicsPipeline(H.dev,H.room_pipe);
     if (H.trace_pipe) SDL_ReleaseGPUGraphicsPipeline(H.dev,H.trace_pipe);
     if (H.probe_pipe) SDL_ReleaseGPUGraphicsPipeline(H.dev,H.probe_pipe);
@@ -4601,5 +4792,8 @@ void render_shutdown(void) {
         if (set->blit_pipe) SDL_ReleaseGPUGraphicsPipeline(H.dev,set->blit_pipe);
     }
     SDL_DestroyGPUDevice(H.dev);
+    if (rq.lib) SDL_UnloadObject(rq.lib);
+    SDL_zero(rq);
+    g_rt_hardware = false;
     H.dev = NULL;
 }

@@ -92,6 +92,18 @@ def main():
                     'static const ShaderBlob %s = {%s_spirv, sizeof %s_spirv, %s_hlsl, %s_msl};'
                     % (ident, ident, ident, ident, ident),
                     '']
+        # Ray Query is an optional Vulkan-only variant. Keep the software
+        # binaries for all graphics APIs regardless of SDK at runtime.
+        for name in ('path_trace.frag', 'direct_rt.frag'):
+            spv = os.path.join(tmp, name + '.rq.spv')
+            run('glslangValidator', '-V', '--target-env', 'vulkan1.2', '--glsl-version', '460',
+                '-I' + SRC, '-DUSE_RQ', '-o', spv, os.path.join(SRC, name))
+            run('spirv-val', '--target-env', 'vulkan1.2', spv)
+            ident = 'k_rq_' + name.replace('.', '_')
+            out += ['static const unsigned char %s_spirv[] = {' % ident,
+                    c_bytes(open(spv, 'rb').read()), '};',
+                    'static const ShaderBlob %s = {%s_spirv, sizeof %s_spirv, NULL, NULL};'
+                    % (ident, ident, ident), '']
     with open(OUT, 'w', encoding='utf-8', newline='\n') as f:
         f.write('\n'.join(out))
     print('wrote', os.path.relpath(OUT, ROOT))

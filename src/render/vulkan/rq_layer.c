@@ -1,5 +1,11 @@
-// Diagnostic for the single-thread, single-device SDL3 test only.
-// Enable explicitly in the isolated benchmark process. No system install.
+// Single SDL game device, one graphics recording thread. The engine
+// enables this layer only for its own Vulkan device creation.
+#ifdef _WIN32
+#include <windows.h>
+#define RQ_EXPORT __declspec(dllexport)
+#else
+#define RQ_EXPORT __attribute__((visibility("default")))
+#endif
 #define VK_NO_PROTOTYPES
 #include <time.h>
 #include <vulkan/vk_layer.h>
@@ -26,12 +32,11 @@ static PFN_vkGetInstanceProcAddr gi;
 static PFN_vkGetDeviceProcAddr gd;
 static VkInstance instance;
 static VkDevice device;
-// Linux, explicit single-device test only. Build the immutable section on
-// the SDL graphics queue before the first draw. The live mesh is submitted
-// at the next render pass. Never register this test layer system-wide.
+// Build the immutable section on the graphics queue before the first draw.
+// The live mesh is submitted at the next render pass.
 #include <stdlib.h>
 static _Noreturn void fail(int line) {
-    fprintf(stderr, "Ray Query benchmark failed at line %d\n", line);
+    fprintf(stderr, "Ray Query failed at line %d\n", line);
     fflush(stderr);
     _Exit(3);
 }
@@ -186,7 +191,7 @@ static Buffer record(VkCommandBuffer cmd, Scene *scene, VkAccelerationStructureG
                         0, 1, &bar, 0, NULL, 0, NULL);
     return scratch;
 }
-uint64_t build_section_rq(const RayFace *faces, uint32_t count, uint32_t solid) {
+RQ_EXPORT uint64_t build_section_rq(const RayFace *faces, uint32_t count, uint32_t solid) {
     if (!device || !count || count > SECTION_LIMIT)
         fail(__LINE__);
     clear_rq();
@@ -323,7 +328,7 @@ static Use *retain(Use *used) {
 static const RayFace *pending;
 static uint32_t live_count, live_opaque;
 static uint64_t *result_address;
-void submit_moving(const RayFace *faces, uint32_t count, uint64_t *address, unsigned page, uint32_t solid) {
+RQ_EXPORT void submit_moving(const RayFace *faces, uint32_t count, uint64_t *address, unsigned page, uint32_t solid) {
     live_opaque = solid;
     viewport = page;
     if (page >= 2 || !count || count > RAY_LIMIT || !bottom.obj || pending)
@@ -454,10 +459,18 @@ static Record *new_pass_buffer(VkCommandBuffer c) {
 }
 static VkResult VKAPI_CALL end(VkCommandBuffer c) {
     Record *p = find(c);
-    struct timespec q;
-    clock_gettime(CLOCK_MONOTONIC, &q);
-    if (p)
+    if (p && file) {
+#ifdef _WIN32
+        LARGE_INTEGER q, hz;
+        QueryPerformanceFrequency(&hz);
+        QueryPerformanceCounter(&q);
+        p->end = (long long)(q.QuadPart * 1.0e6 / hz.QuadPart);
+#else
+        struct timespec q;
+        clock_gettime(CLOCK_MONOTONIC, &q);
         p->end = q.tv_sec * 1000000LL + q.tv_nsec / 1000;
+#endif
+    }
     return vEndCommandBuffer(c);
 }
 static void VKAPI_CALL start(VkCommandBuffer c, const VkRenderPassBeginInfo *i, VkSubpassContents s) {
@@ -596,7 +609,9 @@ static void VKAPI_CALL destroy(VkDevice d, const VkAllocationCallbacks *a) {
         fclose(file);
     file = NULL;
     clear_rq();
+    pending = NULL;
     vDestroyDevice(d, a);
+    device = VK_NULL_HANDLE;
 }
 static VkResult VKAPI_CALL createInst(const VkInstanceCreateInfo *c, const VkAllocationCallbacks *a,
                                       VkInstance *d) {
@@ -609,7 +624,8 @@ static VkResult VKAPI_CALL createInst(const VkInstanceCreateInfo *c, const VkAll
     gi = t->u.pLayerInfo->pfnNextGetInstanceProcAddr;
     t->u.pLayerInfo = t->u.pLayerInfo->pNext;
     VkInstanceCreateInfo ci = *c;
-    VkApplicationInfo ainfo = *c->pApplicationInfo;
+    VkApplicationInfo ainfo = {.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO};
+    if (c->pApplicationInfo) ainfo = *c->pApplicationInfo;
     if (ainfo.apiVersion < VK_API_VERSION_1_2)
         ainfo.apiVersion = VK_API_VERSION_1_2;
     ci.pApplicationInfo = &ainfo;
@@ -619,6 +635,41 @@ static VkResult VKAPI_CALL createInst(const VkInstanceCreateInfo *c, const VkAll
         instance = *d;
     return r;
 }
+/* Inspect the exact GPU SDL selected. A Vulkan loader or a GPU name
+ * alone doesn't imply support, particularly on hybrid laptops. */
+static bool supports_queries(VkPhysicalDevice p, uint32_t queue) {
+    PFN_vkGetPhysicalDeviceProperties props = (PFN_vkGetPhysicalDeviceProperties)
+        gi(instance, "vkGetPhysicalDeviceProperties");
+    PFN_vkGetPhysicalDeviceFeatures2 features = (PFN_vkGetPhysicalDeviceFeatures2)
+        gi(instance, "vkGetPhysicalDeviceFeatures2");
+    PFN_vkGetPhysicalDeviceQueueFamilyProperties families = (PFN_vkGetPhysicalDeviceQueueFamilyProperties)
+        gi(instance, "vkGetPhysicalDeviceQueueFamilyProperties");
+    if (!props || !features || !families) return false;
+    VkPhysicalDeviceProperties info;
+    props(p, &info);
+    if (info.apiVersion < VK_API_VERSION_1_2 || info.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU)
+        return false;
+    uint32_t count = 0;
+    families(p, &count, NULL);
+    if (queue >= count || count > 256) return false;
+    VkQueueFamilyProperties queues[256];
+    families(p, &count, queues);
+    VkQueueFlags required = VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT;
+    if (queue >= count || (queues[queue].queueFlags & required) != required) return false;
+
+    VkPhysicalDeviceRayQueryFeaturesKHR ray = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR};
+    VkPhysicalDeviceAccelerationStructureFeaturesKHR as = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR, .pNext = &ray};
+    VkPhysicalDeviceBufferDeviceAddressFeatures addr = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES, .pNext = &as};
+    VkPhysicalDeviceFeatures2 f = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &addr};
+    features(p, &f);
+    return ray.rayQuery && as.accelerationStructure && addr.bufferDeviceAddress;
+}
+
+RQ_EXPORT int reborn_rq_ready(void) { return device != VK_NULL_HANDLE; }
+
 static VkResult VKAPI_CALL createDev(VkPhysicalDevice p, const VkDeviceCreateInfo *c,
                                      const VkAllocationCallbacks *a, VkDevice *d) {
     VkLayerDeviceCreateInfo *t = (void *)c->pNext;
@@ -630,6 +681,8 @@ static VkResult VKAPI_CALL createDev(VkPhysicalDevice p, const VkDeviceCreateInf
     PFN_vkGetInstanceProcAddr g = t->u.pLayerInfo->pfnNextGetInstanceProcAddr;
     gd = t->u.pLayerInfo->pfnNextGetDeviceProcAddr;
     t->u.pLayerInfo = t->u.pLayerInfo->pNext;
+    if (!c->queueCreateInfoCount || !supports_queries(p, c->pQueueCreateInfos[0].queueFamilyIndex))
+        return VK_ERROR_FEATURE_NOT_PRESENT;
     VkDeviceCreateInfo req = *c;
     const char *names[256];
     if (c->enabledExtensionCount > 240)
@@ -688,9 +741,9 @@ static PFN_vkVoidFunction funcs(const char *n) {
     RET(CreateDescriptorPool, create_pool)
     RET(QueuePresentKHR, present_pool)
     RET(BeginCommandBuffer, begin)
-    RET(EndCommandBuffer, end)
+    if (file) { RET(EndCommandBuffer, end) }
     RET(CmdBeginRenderPass, start)
-    RET(CmdEndRenderPass, finish)
+    if (file) { RET(CmdEndRenderPass, finish) }
     if (file) { RET(CmdDraw, draw) }
     RET(DestroyDevice, destroy)
     return NULL;
@@ -708,7 +761,7 @@ static PFN_vkVoidFunction VKAPI_CALL pi(VkInstance inst, const char *n) {
     PFN_vkVoidFunction v = funcs(n);
     return v ? v : (gi ? gi(inst, n) : NULL);
 }
-VkResult VKAPI_CALL vkNegotiateLoaderLayerInterfaceVersion(VkNegotiateLayerInterface *v) {
+RQ_EXPORT VkResult VKAPI_CALL vkNegotiateLoaderLayerInterfaceVersion(VkNegotiateLayerInterface *v) {
     if (v->loaderLayerInterfaceVersion < 2)
         return VK_ERROR_INITIALIZATION_FAILED;
     v->loaderLayerInterfaceVersion = 2;

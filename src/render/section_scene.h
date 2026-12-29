@@ -40,3 +40,5 @@ LayerStats section_layers(RayTree *dst,unsigned first_node,unsigned first_face,u
 void section_local_doors(const uint8_t *ram,const uint16_t *vram,const float eye[3],unsigned generation);
 unsigned dynamic_scene(const uint8_t *ram,const uint16_t *vram,RayTree *dest,
                        const float eye[3],unsigned generation,DynamicStats *stats);
+unsigned dynamic_scene_build(const uint8_t *ram,const uint16_t *vram,RayTree *dest,
+                       const float eye[3],unsigned generation,DynamicStats *stats, bool hardware);

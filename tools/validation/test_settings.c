@@ -60,10 +60,11 @@ int main(int argc, char **argv) {
     assert(settings_profile(&s) == PRESET_LEGACY && s.pgxp_cpu && !s.extras);
     assert(s.legacy_60 && !s.legacy_balance && s.pgxp_world);
     assert(s.modern_lighting && s.contrast_lighting && s.lens_flares && s.crosshair == 4);
-    assert(s.reflections && s.color_grading && s.ray_tracing && !s.path_tracing);
+    assert(s.reflections && s.color_grading && s.ray_tracing && s.path_tracing && !s.rt_software);
     assert(s.dynamic_shadows && s.path_shadows);
     for (int bits=0;bits<128;bits++) {
         Settings r=s;
+        r.rt_software=(bits&1)!=0;
         r.reflections=(bits&1)!=0;
         r.color_grading=(bits&2)!=0;
         r.ray_tracing=(bits&4)!=0;
@@ -71,11 +72,12 @@ int main(int argc, char **argv) {
         r.path_shadows=(bits&16)!=0;
         r.traced_reflections=(bits&32)!=0;
         r.dynamic_shadows=(bits&64)!=0;
-        assert(settings_profile(&r)==(r.dynamic_shadows && (bits&47)==39 ? PRESET_LEGACY : PRESET_CUSTOM));
+        assert(settings_profile(&r)==(bits==127 ? PRESET_LEGACY : PRESET_CUSTOM));
         assert(settings_save(&r,argv[1]));
         settings_defaults(&t);
         assert(settings_load(&t,argv[1]));
         assert(t.reflections==r.reflections && t.color_grading==r.color_grading && t.ray_tracing==r.ray_tracing);
+        assert(t.rt_software==r.rt_software);
         assert(t.path_tracing==r.path_tracing && t.path_shadows==r.path_shadows);
         assert(t.traced_reflections==r.traced_reflections && t.dynamic_shadows==r.dynamic_shadows);
         assert(t.contrast_lighting && t.lens_flares);
