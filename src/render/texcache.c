@@ -30,7 +30,7 @@ static struct {
     Entry *available, *oldest, *newest;
     uint64_t previous, start;
     unsigned uploads, pixels, budget;
-    bool paced;
+    bool paced, restoring;
     uint64_t clock, version[32][64]; /* 16 by 16 word tiles */
     unsigned char dirty[512][WIDTH];
     CacheStats stats;
@@ -258,7 +258,7 @@ static bool make_room(unsigned bytes) {
  * One large region can always make progress. No queued copies of VRAM:
  * retry on demand from the current data, including any palette edits. */
 static bool saturated(unsigned pixels, bool prominent) {
-    if (!cache.paced || !cache.uploads) return false;
+    if (cache.restoring || !cache.paced || !cache.uploads) return false;
     /* Leave part of each allowance for foreground geometry drawn late
      * in the ordering table, especially doors filling the screen. */
     unsigned limit = prominent ? 64 : 56;
@@ -502,9 +502,15 @@ bool texcache_variant_space(void) {
     return cache.stats.bytes < cache.budget - 9 * 1024 * 1024;
 }
 
+void texcache_restoring(bool enabled) {
+    cache.restoring=enabled;
+    cache.uploads=cache.pixels=0;
+}
+
 bool texcache_spare(void) {
-    return cache.upload && cache.paced && cache.available &&
-           cache.uploads<8 && cache.pixels<36*1024 && cache.stats.bytes<cache.budget-PREFETCH_RESERVE;
+    if (!cache.upload || !cache.available || cache.stats.bytes>=cache.budget-PREFETCH_RESERVE) return false;
+    if (cache.restoring) return cache.uploads<920 && cache.pixels<3584*1024;
+    return cache.paced && cache.uploads<8 && cache.pixels<36*1024;
 }
 
 void texcache_prefetch(const uint16_t *vram, TextureKey key, CacheUpload upload_map) {

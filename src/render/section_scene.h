@@ -62,6 +62,14 @@ typedef struct { float pos[3],color[3],normal[3],radius,power,score; } SectionLa
 void section_raster_lamps(const uint8_t *ram,const uint16_t *vram);
 unsigned section_lamps(const uint8_t *ram,const LightRooms *rooms,const float eye[3],
                        SectionLamp *out,unsigned limit);
+enum { SECTION_PROJECTORS=4 };
+typedef struct {
+    float pos[SECTION_PROJECTORS][3], gain[SECTION_PROJECTORS];
+    uint64_t frame;
+    unsigned count;
+} SectionLampHistory;
+unsigned section_projectors(const uint8_t *ram,const LightRooms *rooms,const float eye[3],
+                            SectionLamp out[SECTION_PROJECTORS],SectionLampHistory *history,uint64_t frame);
 void section_prewarm(const uint8_t *ram, const uint16_t *vram);
 // Optional single-writer storage. The renderer owns and frees scratch.tree.
 // No guest data is retained for reuse across section builds.
@@ -72,7 +80,12 @@ SectionTree *section_build(const uint8_t *ram, const uint16_t *vram,
                            SectionStats *stats, SectionEmitter emit, bool hardware);
 
 // Cursor over model UVs resident in this section, before actor creation.
-typedef struct { unsigned group, face, surface; } ModelCursor;
+typedef struct {
+    unsigned group, face, surface;
+    unsigned char residents[12], resident_count, ready;
+    bool dense_prop;
+} ModelCursor;
+void section_prioritize_models(const uint8_t *ram, ModelCursor *cursor, bool restore);
 bool section_next_texture(const uint8_t *ram, ModelCursor *cursor, TextureKey *key, bool variants);
 
 typedef struct {

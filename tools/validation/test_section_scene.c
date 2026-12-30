@@ -237,6 +237,58 @@ static void test_recess(void) {
         pointer32(m+MAP+4,Q);
         pointer32(m+MAP+8,Q);
     }
+    // Five identical housings compete for four shadow slots. Oscillating
+    // across a tie should not make either outer lamp blink. Larger travel
+    // should hand the slot to the new light without a full-power jump.
+    enum { ROW=V+40*12 };
+    pointer32(m+MAP+4,ROW);
+    pointer32(m+MAP+8,ROW);
+    pointer32(m+MAP+32,ROW+120);
+    write16(m+MAP+40,40);
+    write16(m+MAP+44,10);
+    for (int y=0;y<64;y++) for (int x=0;x<64;x++)
+        vram[1024*y+64+x]=(x&4) ? 0x8421 : 0;
+    for (unsigned i=0;i<5;i++) {
+        if (i) memcpy(m+V+i*96,m+V,96);
+        for (unsigned j=0;j<8;j++) {
+            write16(m+V+i*96+12*j,256*i+(j&1)*128);
+            uint8_t *face=m+ROW+24*i+12*(j/4);
+            write16(face+2*(j%4),3*(8*i+j));
+            write16(face+8,16*(j/4));
+            write16(face+10,0x4000);
+        }
+    }
+    section_raster_lamps(m,vram);
+    SectionLampHistory history={0};
+    SectionLamp active[SECTION_PROJECTORS];
+    for (unsigned tick=1;tick<=32;tick++) {
+        eye[0]=tick<16 ? (tick&1 ? 575 : 577) : 780;
+        unsigned n=section_projectors(m,&rooms,eye,active,&history,tick);
+        assert(n==4);
+        float left=0,right=0;
+        for (unsigned i=0;i<n;i++) {
+            if (active[i].pos[0]<100) left=active[i].power;
+            if (active[i].pos[0]>1000) right=active[i].power;
+        }
+        if (tick<16) assert(left>.99f && !right);
+        if (tick==19) assert(fabsf(left-.5f)<.001f && !right);
+        if (tick==32) assert(!left && right>.99f);
+        SectionLampHistory snapshot=history;
+        section_projectors(m,&rooms,eye,active,&history,tick);
+        assert(!memcmp(snapshot.gain,history.gain,sizeof snapshot.gain));
+    }
+    // A disconnected room must stop contributing even midway through
+    // a handover. Time going backwards must discard the old winners.
+    LightRooms closed={.count=2,.reachable=1,
+        .box={{-3000,-3000,-3000,-2000,-2000,-2000},{-100,-100,-100,1300,200,200}}};
+    SectionLampHistory copy=history;
+    assert(!section_projectors(m,&closed,eye,active,&copy,33));
+    eye[0]=320;
+    copy=history;
+    assert(section_projectors(m,&rooms,eye,active,&copy,2)==4);
+    for (unsigned i=0;i<4;i++) assert(active[i].pos[0]<1000 && active[i].power>.99f);
+    for (unsigned j=0;j<40;j++) memset(m+V+12*j+8,0,3);
+    assert(!section_projectors(m,&rooms,eye,active,&history,33));
     free(m);
     memset(vram,0,sizeof vram);
 }
@@ -683,6 +735,37 @@ static void test_paint(uint8_t *ram,const SectionTree *tree,const SectionStats *
     texcache_shutdown();
 }
 
+static void test_model_priority(void) {
+    uint8_t *m=calloc(1,1<<21);
+    assert(m);
+    const unsigned slots=0x10d1d0;
+    pointer32(m+0xa49e8,slots);
+    for (unsigned t=0;t<256;t++) m[0x990fc+24*t+15]=255;
+    const unsigned types[]={12,23,13,13,18,182};
+    const unsigned distance[]={0,1401,1200,560,2310,852};
+    for (unsigned i=0;i<sizeof types/sizeof types[0];i++) {
+        unsigned obj=slots+388*i,t=types[i];
+        m[obj+384]=1;
+        write16(m+obj+322,t);
+        write16(m+obj+48,(distance[i]<<12)&65535);
+        write16(m+obj+50,distance[i]>>4);
+        m[0x990fc+24*t+15]=1;
+    }
+    m[0x990fc+24*50+15]=1;
+    pointer32(m+0xb91c8+4,0x10000);
+    write16(m+0x10000+20,570);
+    ModelCursor cursor={0};
+    section_prioritize_models(m,&cursor,true);
+    assert(cursor.resident_count==3);
+    assert(cursor.residents[0]==13 && cursor.residents[1]==50 && cursor.residents[2]==23);
+    cursor.group=cursor.face=12;
+    section_prioritize_models(m,&cursor,false);
+    assert(cursor.resident_count==4 && !cursor.group && !cursor.face);
+    assert(cursor.residents[0]==13 && cursor.residents[1]==182 &&
+           cursor.residents[2]==23 && cursor.residents[3]==18);
+    free(m);
+}
+
 int main(int argc, char **argv) {
     // A one-texel diagonal crosses both 32-bit words on every row,
     // including the last bit. Neither coarse colour nor STP can fill it.
@@ -693,6 +776,7 @@ int main(int argc, char **argv) {
     for (unsigned i=0;i<64*64;i++)
         assert(((seed.cut[i/32]>>(i%32))&1u)==(i/64!=i%64));
     test_recess();
+    test_model_priority();
     test_skin();
     test_water();
     test_openings();
@@ -763,7 +847,14 @@ int main(int argc, char **argv) {
         DynamicStats moving;
         float eye[3]={0};
         unsigned nodes=dynamic_scene(m,vram,live,eye,i,&moving);
-        assert(nodes && moving.total<=RAY_LIMIT);
+        // Empty rooms and some transition states have no dynamic tree.
+        // The static MAP is still required and fully validated above.
+        assert((nodes!=0)==(moving.total!=0) && moving.total<=RAY_LIMIT);
+        if (!nodes) {
+            DynamicStats rt;
+            assert(!dynamic_scene_build(m,vram,live,eye,i,&rt,true));
+            assert(!rt.total && !moving.actors && !moving.doors && !moving.props);
+        }
         exercise(m,live,nodes,&moving,i);
         LayerStats layer=section_layers(live,nodes,moving.total,s.translucent,0,NULL);
         assert(layer.glass==s.translucent && layer.sprites<=256);

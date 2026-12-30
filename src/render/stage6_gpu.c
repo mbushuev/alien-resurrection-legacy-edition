@@ -246,8 +246,10 @@ static uint16_t pulse_section;
 static EffectLight last_fx[FX_BUDGET];
 static unsigned last_count;
 static int enable_fx=-1, audit_fx;
+static SectionLampHistory projectors;
 
 void stage6_reset_history(void) {
+    projectors=(SectionLampHistory){0};
     last_count=0;
     memset(pulses, 0, sizeof pulses);
     pulse_section = mem_r16(rg(0x800A4612u));
@@ -711,7 +713,8 @@ static void collect_recessed_lamps(void) {
     SectionLamp lamps[STAGE6_ROOM_SHADOWS];
     float eye[3];
     for (int j=0;j<3;j++) eye[j]=S6.view_to_world[j][3]+S6.eye_z*S6.view_to_world[j][2];
-    unsigned count=section_lamps(g_ram,&light_rooms,eye,lamps,STAGE6_ROOM_SHADOWS);
+    _Static_assert(STAGE6_ROOM_SHADOWS==SECTION_PROJECTORS,"visibility mask budget");
+    unsigned count=section_projectors(g_ram,&light_rooms,eye,lamps,&projectors,g_gpu_flip_counter);
     for (unsigned i=0;i<count && S6.light_count<STAGE6_MAX_LIGHTS;i++) {
         SectionLamp *f=lamps+i;
         bool duplicate=false;

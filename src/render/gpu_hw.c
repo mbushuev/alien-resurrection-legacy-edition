@@ -4542,6 +4542,22 @@ static void hw_vram_reload(void) {
     H.receivers[0].valid=H.receivers[1].valid=false;
     upload_rect(0, 0, VRAM_W, VRAM_H, false);
     H.dirty = false;
+#ifdef __linux__
+    // A save may resume just as a door opens. Prime nearby models while
+    // playback is still stopped, before platform_state_loaded resets time.
+    if (g_legacy_60 && g_rt_hardware && g_path_tracing && g_contrast_lighting &&
+        g_region==REGION_USA && legacy_gameplay() && mem_r16(0xa4610)==2) {
+        ModelCursor local={0};
+        TextureKey key;
+        section_prioritize_models(g_ram,&local,true);
+        texcache_restoring(true);
+        for (unsigned i=0;i<2400 && texcache_spare();++i) {
+            if (!section_next_texture(g_ram,&local,&key,false) || local.group>=local.resident_count) break;
+            texcache_prefetch(g_vram,key,upload_material);
+        }
+        texcache_restoring(false);
+    }
+#endif
 }
 
 static void hw_image_quad(const GpuState *s, int image, const float xy[8], const float uv[8],
@@ -4860,7 +4876,12 @@ static void hw_end_frame(void) {
 #endif
         for (unsigned j=0;j<scans && texcache_spare();j++) {
             bool variants=quiet && texcache_variant_space();
-            if (!section_next_texture(g_ram,&H.warm,&key,variants)) {
+            // Interleave room materials with model keys. Waiting for all
+            // optional skins first can leave even a nearby doorway cold.
+            bool room=variants && !H.warm.dense_prop && H.warm.surface<H.section_stats.materials;
+            // A full tile can use the entire pixel allowance on its own,
+            // so service model keys first on every field.
+            if ((room && (j&3)==3) || !section_next_texture(g_ram,&H.warm,&key,variants)) {
                 if (!variants || H.warm.surface>=H.section_stats.materials) break;
                 key=H.section_stats.surface[H.warm.surface++];
             }

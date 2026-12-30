@@ -38,6 +38,7 @@ CacheStats texcache_stats(void);
 /* Once per guest VBlank, even without presentation or tracing. */
 void texcache_frame(bool pace);
 bool texcache_spare(void);
+void texcache_restoring(bool enabled);
 bool texcache_variant_space(void);
 void texcache_prefetch(const uint16_t *vram, TextureKey key, CacheUpload upload_map);
 /* Non-wrapping VRAM rectangles. GPU-only writes disable the decoded path. */

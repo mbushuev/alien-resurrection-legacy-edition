@@ -878,8 +878,14 @@ void section_raster_lamps(const uint8_t *ram,const uint16_t *vram) {
     if (preview.used) find_lamps(ram,preview.entry);
 }
 
-unsigned section_lamps(const uint8_t *ram,const LightRooms *rooms,const float eye[3],
-                       SectionLamp *out,unsigned limit) {
+static unsigned previous_projector(const SectionLampHistory *h,const SectionLamp *l) {
+    unsigned i=0;
+    while (i<h->count && memcmp(h->pos[i],l->pos,sizeof l->pos)) ++i;
+    return i;
+}
+
+static unsigned rank_lamps(const uint8_t *ram,const LightRooms *rooms,const float eye[3],
+                           SectionLamp *out,unsigned limit,const SectionLampHistory *h,SectionLamp *held) {
     unsigned count=0;
     for (unsigned end=0;end<mount_count;) {
         unsigned i=end++;
@@ -905,6 +911,13 @@ unsigned section_lamps(const uint8_t *ram,const LightRooms *rooms,const float ey
         float fade=fminf(1.f,(1280.f-sqrtf(dist))/380.f);
         l.power=fminf(1.f,(peak-.18f)*3.2f)*fade*fade*(3-2*fade);
         l.score=l.power/(dist+128*128);
+        if (h) {
+            unsigned slot=previous_projector(h,&l);
+            if (slot<h->count) {
+                held[slot]=l;
+                l.score*=1.15f;
+            }
+        }
         unsigned j=0;
         while (j<count && out[j].score>=l.score) ++j;
         if (j>=limit) continue;
@@ -913,6 +926,45 @@ unsigned section_lamps(const uint8_t *ram,const LightRooms *rooms,const float ey
         out[j]=l;
     }
     return count;
+}
+
+unsigned section_lamps(const uint8_t *ram,const LightRooms *rooms,const float eye[3],
+                       SectionLamp *out,unsigned limit) {
+    return rank_lamps(ram,rooms,eye,out,limit,NULL,NULL);
+}
+
+// Only smooth changes of ownership of a shadow slot. A switch-off or a
+// closed portal must take effect immediately. Retain no old RGB or mask.
+unsigned section_projectors(const uint8_t *ram,const LightRooms *rooms,const float eye[3],
+                            SectionLamp out[SECTION_PROJECTORS],SectionLampHistory *h,uint64_t frame) {
+    SectionLamp ranked[SECTION_PROJECTORS], held[SECTION_PROJECTORS]={0};
+    bool reset=!h->count || frame-h->frame>4;
+    if (reset) h->count=0;
+    unsigned count=rank_lamps(ram,rooms,eye,ranked,SECTION_PROJECTORS,h,held);
+    float step=(float)(frame-h->frame)*.125f;
+    SectionLampHistory next={.frame=frame};
+    for (unsigned i=0;i<h->count;i++) {
+        if (!held[i].power) continue;
+        unsigned j=0;
+        while (j<count && previous_projector(h,ranked+j)!=i) ++j;
+        float w=fminf(1.f,h->gain[i]+(j<count ? step : -step));
+        if (w<=0.f) continue;
+        unsigned at=next.count++;
+        next.gain[at]=w;
+        out[at]=held[i];
+    }
+    for (unsigned j=0;j<count && next.count<SECTION_PROJECTORS;j++) {
+        if (previous_projector(h,ranked+j)<h->count) continue;
+        unsigned at=next.count++;
+        next.gain[at]=reset ? 1.f : fminf(1.f,step);
+        out[at]=ranked[j];
+    }
+    for (unsigned i=0;i<next.count;i++) {
+        memcpy(next.pos[i],out[i].pos,sizeof next.pos[i]);
+        out[i].power*=next.gain[i];
+    }
+    *h=next;
+    return next.count;
 }
 
 // Only one MAP is loaded, like the thin-layer cache below. Keep atlas
@@ -1314,6 +1366,57 @@ static unsigned door_faces(RayFace *out,const uint8_t *obj,Transform root) {
     return count;
 }
 
+// Saves can resume right before an encounter. During restore consider
+// only close actors. During play also cover props behind nearby doors.
+void section_prioritize_models(const uint8_t *ram, ModelCursor *cursor, bool restore) {
+    *cursor=(ModelCursor){.ready=1};
+    unsigned player=addr(ram+0xa49e8);
+    if (!valid(player,1,388)) return;
+    float armed=2400.f*2400.f;
+    float nearest[256];
+    for (unsigned i=0;i<256;i++) nearest[i]=2400.f*2400.f;
+    for (unsigned i=0;i<96;i++) {
+        const uint8_t *obj=ram+0x10d1d0+388*i;
+        if (!obj[384] || obj==ram+player) continue;
+        unsigned type=word(obj+322);
+        if (type>=256 || type==245 || type==225 || ram[0x990fc+24*type+15]>=64) continue;
+        float dist=0;
+        for (int j=0;j<3;j++) {
+            int32_t p,x;
+            memcpy(&p,ram+player+48+4*j,4);
+            memcpy(&x,obj+48+4*j,4);
+            float d=((float)p-(float)x)/4096.f;
+            dist+=d*d;
+        }
+        if (restore) {
+            if (type<12 || type>36) {
+                // Small props often enter the frame with the first actor.
+                // Leave large fixed meshes to ordinary in-play streaming.
+                unsigned index=ram[0x990fc+24*type+15];
+                unsigned mesh=addr(ram+0xb91c8+index*4);
+                if (!valid(mesh,1,24) || word(ram+mesh+20)>96 || dist>1400.f*1400.f) continue;
+                dist*=.5f; // low face count, cheap to finish before another actor
+            } else if ((type<=17 || type==36) && dist<armed) armed=dist;
+            if (dist>1950.f*1950.f) continue;
+        }
+        if (dist<nearest[type]) nearest[type]=dist;
+    }
+    // Held weapons share the actor atlas but do not occupy actor slots.
+    if (restore && armed<1500.f*1500.f)
+        for (unsigned t=48;t<=55;t++)
+            if (ram[0x990fc+24*t+15]<64) nearest[t]=armed;
+    // Repeated actors share atlas keys. Keep one entry per model,
+    // including scenery that becomes visible through the same door.
+    while (cursor->resident_count<sizeof cursor->residents) {
+        unsigned best=256;
+        for (unsigned t=0;t<256;t++)
+            if (nearest[t]<2400.f*2400.f && (best==256 || nearest[t]<nearest[best])) best=t;
+        if (best==256) break;
+        cursor->residents[cursor->resident_count++]=(unsigned char)best;
+        nearest[best]=2400.f*2400.f;
+    }
+}
+
 // The guest decodes a separate atlas rectangle for each animated
 // triangle, including those sharing a material. Walk the same packed
 // triangles as model_faces. Never retain a guest pointer across frames.
@@ -1322,10 +1425,18 @@ bool section_next_texture(const uint8_t *ram, ModelCursor *cursor, TextureKey *k
     // before speculative variants, without advancing past an unseen face.
     // A boss can already occupy the screen in the opening cutscene.
     // Use the existing per-frame budget and skip non-resident models.
-    static const unsigned shared[]={23,24,25,15,48,49,50,51,52,53,54,55,12,
+    static const unsigned shared[]={
+#if defined(__linux__)
+        // A predator can spawn on the very frame a door opens. Its mesh
+        // is already resident, even when it has no actor slot yet.
+        21,22,
+#endif
+        23,24,25,15,48,49,50,51,52,53,54,55,12,
+#if defined(_WIN32)
+        21,22,
+#endif
 #if defined(_WIN32) || defined(__linux__)
-        // Main predators and burst effects can first appear on busy frames.
-        21,22,36,228,219,232
+        36,228,219,232
 #endif
     };
     // Also cover the dense meshes 36 and 228. The latter can spawn
@@ -1335,10 +1446,15 @@ bool section_next_texture(const uint8_t *ram, ModelCursor *cursor, TextureKey *k
         36,228,21,
 #endif
         13,14,18,19,20,26,27,28,29,30,31,32,34};
-    const unsigned common=sizeof shared/sizeof shared[0];
+    if (!cursor->ready) section_prioritize_models(ram,cursor,false);
+    const unsigned first_shared=cursor->resident_count;
+    const unsigned common=first_shared+sizeof shared/sizeof shared[0];
     const unsigned limit=common+(variants ? sizeof extra/sizeof extra[0] : 0);
+    cursor->dense_prop=false;
     while (cursor->group<limit) {
-        unsigned type=cursor->group<common ? shared[cursor->group] : extra[cursor->group-common];
+        unsigned type=cursor->group<first_shared ? cursor->residents[cursor->group] :
+                      cursor->group<common ? shared[cursor->group-first_shared] : extra[cursor->group-common];
+        if (cursor->group>=first_shared && memchr(cursor->residents,type,first_shared)) goto next;
         unsigned index=ram[0x990fc+24*type+15];
         if (index>=64) goto next;
         unsigned mesh=addr(ram+0xb91c8+index*4);
@@ -1348,6 +1464,9 @@ bool section_next_texture(const uint8_t *ram, ModelCursor *cursor, TextureKey *k
         if (!word(h+16) || word(h+16)>32 || !word(h+18) || word(h+18)>128 ||
             !h[22] || first+h[22]>MATERIALS || total>RAY_LIMIT || !valid(faces,total,20) ||
             cursor->face>=total) goto next;
+        // Large scenery gets no restore burst. Finish this nearby mesh
+        // before spending the same upload slots on speculative room tiles.
+        cursor->dense_prop=cursor->group<first_shared && type>36 && total>256;
         const uint8_t *t=ram+faces+20*cursor->face++;
         unsigned offset=word(t+6);
         *key=(TextureKey){0};
