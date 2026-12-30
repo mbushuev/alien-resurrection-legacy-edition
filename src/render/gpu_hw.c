@@ -316,7 +316,6 @@ static struct {
     ModelCursor warm;
     unsigned warm_draws;
     unsigned loading_fields;
-    bool warm_lights;
     uint32_t section_epoch, map, section_id, atlas, section_generation, path_count, path_flags;
     uint64_t path_frame, retry_frame;
     unsigned steady_frames, reactive_frames;
@@ -1510,7 +1509,7 @@ static void prepare_section(const Stage6FrameState *s) {
     H.map=map;
     H.section_id=id;
     H.static_count=0;
-    H.paint_retry=H.warm_lights=false;
+    H.paint_retry=false;
     H.direct_count=H.path_count=H.probe_phase=0;
     ray_scene_reset();
     H.retry_frame=g_gpu_flip_counter+60;
@@ -1532,7 +1531,12 @@ static void prepare_section(const Stage6FrameState *s) {
             rq.scene[0]=rq.scene[1]=rq.section;
             rq.moving[0]=rq.moving[1]=0;
         }
-        upload_faces(data,tree,st->bytes,offsetof(SectionTree,face));
+        // Preserve the shader ABI but skip the unused two MiB CPU
+        // node array on Ray Query. Keep the empty root initialized.
+        const uint32_t header=offsetof(SectionTree,face);
+        const uint32_t prefix=g_rt_hardware ? offsetof(SectionTree,node)+sizeof(RayNode) : header;
+        memcpy(data,tree,prefix);
+        upload_faces((uint8_t*)data+header,tree->face,st->bytes-header,0);
         SDL_UnmapGPUTransferBuffer(H.dev,tb);
         // Releasing the small title MAP left a hole on the Vulkan page
         // shared with long-lived render targets. SDL then relocated that
@@ -1557,8 +1561,13 @@ static void prepare_section(const Stage6FrameState *s) {
         if (H.section) {
             SDL_GPUCopyPass *cp=SDL_BeginGPUCopyPass(H.cmd);
             SDL_GPUTransferBufferLocation src={tb,0};
-            SDL_GPUBufferRegion dst={H.section,0,info.size};
+            SDL_GPUBufferRegion dst={H.section,0,g_rt_hardware ? prefix : info.size};
             SDL_UploadToGPUBuffer(cp,&src,&dst,false);
+            if (g_rt_hardware) {
+                src.offset=dst.offset=header;
+                dst.size=info.size-header;
+                SDL_UploadToGPUBuffer(cp,&src,&dst,false);
+            }
             SDL_EndGPUCopyPass(cp);
             memset(H.panels,0,sizeof H.panels);
             // One inventory per MAP, before per-view light selection. The
@@ -1585,16 +1594,9 @@ _Static_assert(sizeof(SectionPaint)==(5462+32768)*16, "MAP shader paint layout")
 static void update_section_paint(void) {
     SectionUpdate u;
     const SectionPaint *paint=section_update(g_ram,g_vram,&u);
-    bool upload=u.colors || u.changes || H.paint_retry;
-    if (!upload && !H.warm_lights) return;
-    // Light colours can finish initializing while the first view is
-    // still hidden. Sample the live palette again before selecting lamps.
+    if (!u.colors && !u.changes && !H.paint_retry) return;
     H.static_count=0;
     section_lights(g_ram,section_emitter);
-    if (H.warm_lights && g_trace_lighting)
-        LOGI("path","first view %04x lamps %u",H.section_id,H.static_count);
-    H.warm_lights=false;
-    if (!upload) return;
     if (!H.paint_transfer) {
         SDL_GPUTransferBufferCreateInfo info={.usage=SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD,.size=sizeof *paint};
         H.paint_transfer=SDL_CreateGPUTransferBuffer(H.dev,&info);
@@ -1642,7 +1644,7 @@ static void collect_panels(int page) {
     bool advance=H.panel_frame!=g_gpu_flip_counter;
     H.panel_frame=g_gpu_flip_counter;
     prepare_section(s);
-    if (H.section && (advance || H.warm_lights)) update_section_paint();
+    if (H.section && advance) update_section_paint();
     if (H.section) for (unsigned i=0;i<H.static_count;i++) {
         const PanelLight *p=H.static_lamps+i;
         float delta[3];
@@ -4146,10 +4148,9 @@ static void demo_field(void) {
              g_demo_phase, moved, animated[0], animated[1], animated[2]);
 }
 
-// The guest publishes a finished MAP on leaving ELOAD, before
-// the first 3D view (sometimes before a long confirmation prompt).
-// Move the static upload into that gap. No speculative reads of a
-// partially populated level, and no work on state restores or FMV.
+// Hide texture analysis behind the transition. The guest still
+// rewrites materials before first draw, so the geometry and cutout
+// split must be finalized only once the world is actually visible.
 static void warm_section(void) {
     if (!g_legacy_60 || !g_modern_lighting || !g_path_tracing || !g_contrast_lighting ||
         !g_rt_hardware || g_disable_room_relight || g_region!=REGION_USA ||
@@ -4176,11 +4177,7 @@ static void warm_section(void) {
     for (uint32_t i=0;i<H.ndraws;++i)
         if (H.draws[i].layer!=LAYER_UI_2D) return;
     if (d.rgb24 || d.w!=368 || d.h!=240) return;
-    stage6_sync_section();
-    ensure_cmd();
-    prepare_section(stage6_get_frame());
-    if (!H.section) H.retry_frame=0;
-    else H.warm_lights=true;
+    section_prewarm(g_ram,g_vram);
 }
 
 static void hw_end_frame(void) {

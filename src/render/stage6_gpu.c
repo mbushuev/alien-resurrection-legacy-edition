@@ -278,12 +278,8 @@ static float filtered_pulse(LightPulse *e, int i, float sample, bool reset) {
     return result;
 }
 
-void stage6_sync_section(void) {
-    if (pulse_section != mem_r16(rg(0x800A4612u))) stage6_reset_history();
-}
-
 uint16_t stage6_traversal_radius(uint32_t p, uint16_t raw) {
-    stage6_sync_section();
+    if (pulse_section != mem_r16(rg(0x800A4612u))) stage6_reset_history();
     LightPulse *e = pulse_for(p);
     if (!e) return raw;
     uint32_t flags = mem_r32(p + 0x0c);
@@ -344,7 +340,7 @@ bool stage6_vertex_light(uint32_t p, uint16_t out[4]) {
 
 void stage6_extract_frame_lights(void) {
     // Rooms with baked panels may have no dynamic lights to traverse.
-    stage6_sync_section();
+    if (pulse_section != mem_r16(rg(0x800A4612u))) stage6_reset_history();
     uint32_t head   = mem_r32(rg(0x800A45E8u));
     g_raw_light_count = 0;
     uint32_t lamp = lamp_pointer();

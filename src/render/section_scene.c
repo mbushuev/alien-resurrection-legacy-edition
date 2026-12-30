@@ -172,7 +172,18 @@ typedef struct {
     uint32_t stp[128];
 } Material;
 
-static bool decode(Material *out, const uint8_t *uv, const uint16_t *vram, uint16_t *raw) {
+// One bounded scratch area, never part of a save or a live MAP.
+// Source texels include the PS1 transparency bit. Comparing the exact
+// expanded colours also covers palette changes and page animations.
+enum { PREVIEW_PIXELS=1024*1024 };
+static struct {
+    Material entry[MATERIALS];
+    unsigned offset[MATERIALS], used;
+    uint16_t pixels[PREVIEW_PIXELS];
+} preview;
+
+static bool decode_material(Material *out, const uint8_t *uv, const uint16_t *vram,
+                            uint16_t *raw, unsigned index) {
     int l=255,r=0,t=255,b=0;
     for (int i=0;i<4;i++) {
         const uint8_t *p=uv+(i==3 ? 10 : i*4);
@@ -196,6 +207,14 @@ static bool decode(Material *out, const uint8_t *uv, const uint16_t *vram, uint1
         raw[count++]=(uint16_t)p;
     }
     out->x=l; out->y=t; out->w=r-l+1; out->h=b-t+1;
+    if (index<MATERIALS) {
+        const Material *p=&preview.entry[index];
+        if (p->w==out->w && p->h==out->h && p->x==l && p->y==t &&
+            !memcmp(preview.pixels+preview.offset[index],raw,count*sizeof *raw)) {
+            *out=*p;
+            return true;
+        }
+    }
     out->seed=texcache_proxy(raw,out->w,out->h,l,t);
     out->coverage[0]=out->coverage[1]=0;
     for (unsigned k=0;k<64;k++)
@@ -206,6 +225,32 @@ static bool decode(Material *out, const uint8_t *uv, const uint16_t *vram, uint1
         if (raw[row*out->w+col]&0x8000) out->stp[j>>5]|=1u<<(j&31);
     }
     return true;
+}
+
+static bool decode(Material *out, const uint8_t *uv, const uint16_t *vram, uint16_t *raw) {
+    return decode_material(out,uv,vram,raw,MATERIALS);
+}
+
+void section_prewarm(const uint8_t *ram,const uint16_t *vram) {
+    unsigned map=addr(ram+0xa4758),atlas=0xb94c8+16*word(ram+0xa474c);
+    if (!valid(map,1,64) || !valid(atlas,MATERIALS,16)) return;
+    unsigned tri=addr(ram+map+4),quad=addr(ram+map+8);
+    unsigned nt=word(ram+map+42),nq=word(ram+map+44);
+    if (nt+2*nq>SECTION_LIMIT || !valid(tri,nt,20) || !valid(quad,nq,12)) return;
+    static uint16_t raw[256*256];
+    preview.used=0;
+    memset(preview.entry,0,sizeof preview.entry);
+    for (unsigned i=0;i<nt+nq && preview.used<=PREVIEW_PIXELS-256*256;++i) {
+        unsigned id=word(ram+(i<nt ? tri+20*i+6 : quad+12*(i-nt)+8));
+        unsigned j=id/16;
+        if ((id&15) || j>=MATERIALS || preview.entry[j].w) continue;
+        Material m;
+        if (!decode(&m,ram+atlas+id,vram,raw)) continue;
+        preview.entry[j]=m;
+        preview.offset[j]=preview.used;
+        memcpy(preview.pixels+preview.used,raw,m.w*m.h*sizeof *raw);
+        preview.used+=m.w*m.h;
+    }
 }
 
 // Only one MAP is loaded, like the thin-layer cache below. Keep atlas
@@ -404,7 +449,7 @@ SectionTree *section_build(const uint8_t *ram, const uint16_t *vram,
         const uint8_t *uv=ram+atlas+id;
         Material *item=mat+id/16;
         if (!item->w) {
-            if (!decode(item,uv,vram,raw)) goto fail;
+            if (!decode_material(item,uv,vram,raw,id/16)) goto fail;
             display.id[id/16]=display.count;
             PaintSource *source=display.sources+display.count++;
             source->index=id/16;
