@@ -234,13 +234,14 @@ if ((LIGHT_FLAGS & F_ENABLE_SPECULAR) != 0u && atten > 0.0) {
         // nearby bulb spans more of the shell than a distant one.
         vec3 mirror=reflect(-eye_dir,material_n);
         float angular=clamp((beam ? .0035 : .021)*L.radius*inversesqrt(d2),.012,.18);
-        float width=angular+roughness*roughness*1.65;
+        float width=angular+roughness*roughness*1.35;
         vec3 miss=ldir-mirror;
         float profile=width*width/(width*width+dot(miss,miss));
         float coat=profile*profile*angular/width;
-        float substrate=eval_ggx_specular(material_n,eye_dir,ldir,.45,.021);
-        response=(.51+.96*coatWet)*response/(1.+2.55*response)
-                 +(.82-.22*coatWet)*substrate+.66*coatWet*coat;
+        // Leave the dark tissue visible between bright, localized
+        // returns. Compress once after summing the actual lights.
+        response=(.45+1.12*coatWet)*response/(1.+.55*response)
+                 +1.43*coatWet*coat;
     }
     if (contrast && !organic && !weapon) {
         // Matte paint retains a faint dielectric catchlight. Sparse

@@ -8,6 +8,7 @@
 uint64_t g_gpu_frame_counter = 1;
 uint8_t g_ram[0x200000], g_scratch[0x400];
 CPU *g_cpu;
+uint32_t rg(uint32_t addr) { return addr; } /* NTSC-U address space */
 void log_msg(int level, const char *sys, const char *fmt, ...) { (void)level; (void)sys; (void)fmt; }
 _Noreturn void fatal(const char *fmt, ...) { (void)fmt; abort(); }
 uint32_t bus_read32(uint32_t addr) { (void)addr; abort(); }
@@ -66,6 +67,15 @@ static void test_grid(unsigned cells) {
     assert(neighbor.x == out.x && neighbor.y == out.y && neighbor.w == out.w);
     assert(pgxp_lookup(base+52*(cells*cells-1)+44, corners[3].raw, &out));
     assert(out.view_pos[3]);
+    // A shared grid corner can fall just outside the generic SXY
+    // tolerance. A different UV or a generic lookup must still fail.
+    for (unsigned i = 0; i < 4; i++) corners[i].x += 2.8f * corners[i].w;
+    pgxp_gt4_grid(base, cells, corners);
+    assert(!pgxp_lookup(center+8, raw, &out));
+    assert(!pgxp_lookup_packet(center+8, raw, 3, &out));
+    assert(pgxp_lookup_packet(center+8, raw, neighbor.grid_raw, &out));
+    assert(!pgxp_lookup_packet(center+8, raw+1, neighbor.grid_raw, &out));
+    for (unsigned i = 0; i < 4; i++) corners[i].x -= 2.8f * corners[i].w;
     corners[3].view_pos[3] = 0;
     pgxp_gt4_grid(base, cells, corners);
     assert(pgxp_lookup(center+8, raw, &out));

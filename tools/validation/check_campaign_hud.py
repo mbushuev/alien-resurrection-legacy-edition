@@ -81,7 +81,7 @@ def fixture(case):
         end = 3100
     elif case == "fade8":
         level, section, end = 8, 4, 3500
-        shots = [1825, 1826, 1950, 2593, 2594]
+        shots = [1824, 1825, 1826, 1950, 2592, 2593, 2594]
     elif case == "return9":
         level, section, end = 9, 9, 4200
         # The first prompt sends us to 9.1, which has a second save prompt.
@@ -142,16 +142,22 @@ def fixture(case):
 
 def check(folder, case, end, movies, destination, driver="vulkan"):
     log = (folder/"run.log").read_text(encoding="utf-8", errors="replace")
-    assert f"GPU device: {driver}, hardware renderer" in log, (case, "unexpected renderer")
+    if driver:
+        assert f"GPU device: {driver}, hardware renderer" in log, (case, "unexpected renderer")
     assert "SLUS-00633" in log, (case, "unsupported disc")
 
     def rows(tag):
         return [tuple(map(int, line.split("] ", 1)[1].split())) for line in log.splitlines()
                 if line.startswith("[I "+tag)]
-    hud, scene = rows("hud"), rows("scene")
+    hud, scene, view = rows("hud"), rows("scene"), rows("view")
+    assert len(view) == end
     assert len(hud) == len(scene) == end and f"reached frame limit {end}" in log
     for i, (h, s) in enumerate(zip(hud, scene), 1):
         assert h[0] == s[0] == i
+        v = view[i-1]
+        assert v[0] == i and v[4:7] == (h[9], h[10], h[8]), (case, h, v)
+        if h[2] in LEVELS and h[7] and v[2] and v[3] > 1334 and v[4:7] == (368, 240, 0):
+            assert v[1], (case, "narrow engine frame", h, v)
         if h[-1]:
             assert (1 <= h[2] <= 12 and h[4] and not h[5] and not h[6] and h[7] and
                     not h[8] and h[12] and s[1] == 2 and s[3] != 1 and not s[6] & 0x8000
@@ -172,12 +178,15 @@ def check(folder, case, end, movies, destination, driver="vulkan"):
         elif any(b-a < 5 for a, b in live):
             status = "review"
     elif case == "fade8":
-        assert live == [(1544, 1825), (2594, end)], live
-        for tick in (1825, 1826, 1950, 2593, 2594):
+        # The recompiled loader starts one field earlier. Keep both
+        # boundary assertions relative to the same entry, including PNGs.
+        start = live[0][0]
+        assert start in (1543, 1544) and live == [(start, start+281), (start+1050, end)], live
+        for tick in (1824, 1825, 1826, 1950, 2592, 2593, 2594):
             count = pixels(folder/f"{tick}.png")
-            assert (count < 20 if 1825 < tick < 2594 else count > 45), (case, tick, count)
+            assert (count < 20 if start+281 < tick < start+1050 else count > 45), (case, tick, count)
     elif case == "return9":
-        assert len(live) == 2 and live[0] == (1597, 1702), live
+        assert len(live) == 2 and live[0] in ((1596, 1701), (1597, 1702)), live
         assert live[1][0] > 3200 and live[1][1] == end and hud[-1][2:4] == (9, 1), live
     elif case == "intro":
         assert len(live) == 1 and live[0][0] >= 10800 and live[0][1] == end and rgb, live
@@ -215,12 +224,18 @@ def main():
     parser.add_argument("--jobs", type=int, default=2)
     parser.add_argument("--driver", choices=("vulkan", "direct3d12"), default="vulkan")
     parser.add_argument("--sections", action="store_true", help="survey section starts instead of exits")
+    parser.add_argument("--logic", action="store_true", help="run section survey without a GPU")
     parser.add_argument("--cases", nargs="+")
     args = parser.parse_args()
     args.out.mkdir()
     cmd = [args.exe.resolve(strict=True), "--disc", args.cue.resolve(strict=True), "--headless",
            "--save-dir", ".", "--profile", "modern", "--loc", "ru", "--renderer", "hw",
            "--gpu-driver", args.driver, "--scale", "2", "--trace-controls", "--trace-cd"]
+    if args.logic:
+        if not args.sections:
+            parser.error("--logic only supports --sections")
+        cmd = cmd[:cmd.index("--renderer")] + ["--trace-controls"]
+        args.driver = None
     cases = ["intro", "inset", "explosion", "explosion-return", "title", "fade8", "return9"] + [f"exit{n}" for n in LEVELS]
     if args.sections:
         cases = [case for case, _, playable in section_catalog(args.cue) if playable]

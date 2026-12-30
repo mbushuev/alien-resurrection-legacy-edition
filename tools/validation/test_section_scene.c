@@ -336,6 +336,7 @@ int main(int argc, char **argv) {
         assert(rq && hw.nodes==1 && hw.faces);
         // Both unchanged material hits and STP-only changes between
         // preload and draw must match a fresh build byte for byte.
+        SectionScratch reuse={0};
         for (unsigned changed=0;changed<2;changed++) {
             if (changed) for (unsigned k=0;k<sizeof vram/sizeof *vram;k++) vram[k]^=0x8000;
             section_prewarm(m,vram);
@@ -344,7 +345,11 @@ int main(int argc, char **argv) {
             SectionTree *warm=section_build(m,vram,&after,NULL,true);
             assert(warm && hw.bytes==after.bytes && !memcmp(rq,warm,hw.bytes));
             free(warm);
+            SectionTree *next=section_rebuild(&reuse,m,vram,&after,NULL,true);
+            assert(next && hw.bytes==after.bytes && !memcmp(rq,next,hw.bytes));
+            memset(next->face,0xff,hw.faces*sizeof *next->face);
         }
+        free(reuse.tree);
         free(rq);
         SectionTree *tree=section_build(m,vram,&s,emitter,false);
         assert(s.faces==hw.faces && s.materials==hw.materials && s.bytes==hw.bytes);

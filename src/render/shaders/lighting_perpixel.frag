@@ -458,12 +458,22 @@ void main() {
             // Wet the convex folds even on black chitin. Filter the
             // pigment mask in texture space to keep it attached to the mesh.
             float ridge=smoothstep(.010,.185,luma);
-            coatWet=cavity*cavity*mix(.61,1.,ridge);
-            float ripple=(.35-.20*coatWet)*(1.-.77*edge);
-            N=normalize(smoothN+relief*ripple);
+            coatWet=cavity*mix(.67,1.,ridge);
+            float ripple=(.43-.16*coatWet)*(1.-.68*edge);
+            // Thin irregular runs of liquid follow the skin UVs. Derive
+            // their slope in the smooth tangent plane, then fade before
+            // individual runs fall below a pixel. No screen/time noise.
+            float footprint=max(dot(duvdx,duvdx),dot(duvdy,duvdy));
+            float resolved=1.-smoothstep(.025,.34,footprint);
+            vec2 trail=v_uv*vec2(2.35,.61);
+            float phase=trail.x+1.18*sin(trail.y+.37*trail.x)+.64*sin(1.81*trail.y-.42*trail.x);
+            float bead=smoothstep(.24,.96,cos(phase))*(.53+.47*sin(.61*trail.x+trail.y));
+            vec2 slope=vec2(sin(phase),.31*cos(trail.y-trail.x))*(.008+.127*bead)*resolved;
+            vec3 filmN=mapped_normal(smoothN,slope,dpdx,dpdy,duvdx,duvdy);
+            N=normalize(filmN+relief*ripple);
             float bend=length(fwidth(smoothN));
             float spread=smoothstep(.012,.14,bend);
-            roughness=.337-.146*coatWet+.078*edge+.135*spread+.083*distant;
+            roughness=.253-.107*coatWet+.047*edge+.12*spread+.070*distant-.037*bead*resolved;
             F0=.023;
             finish=0.;
         }
@@ -566,22 +576,23 @@ void main() {
             // on curved surfaces. Reflecting the horizon through N keeps
             // the soft highlight moving over the shell with the viewer.
             vec3 up=u.cube_axis[1].xyz/metric;
-            float vertical=dot(reflect(-eye_dir,material_n),up);
+            vec3 bounceDir=reflect(-eye_dir,material_n);
+            float vertical=dot(bounceDir,up);
             float sky=smoothstep(.15,.95,vertical);
-            float sheen=.142*grazing2*grazing+sky*sky*(.047+.158*grazing);
+            float sheen=.042*grazing2*grazing+sky*sky*(.006+.023*grazing);
             // Mucus reflects light over dark chitin as well as pale
             // ribs. Estimate the incoming colour before pigment and
             // retain a rolloff on backlit contours, even at grazing.
             vec3 incident=clamp(lit_diff,vec3(0.),vec3(.78));
             vec3 env=incident*inversesqrt(vec3(.06)+incident);
-            // A wet curved shell gathers incident light over a wider
-            // angle in creases. Soften and conserve the highlight there.
-            float width=.10+.34*roughness;
-            float q=(vertical-.71)/width;
-            float band=1./(1.+q*q*2.5);
-            float wetEdge=(.040+.061*grazing)*band*band/width;
+            // A finite overhead lobe instead of a horizon stripe around
+            // every limb. Resolve a wider, dimmer return at distance.
+            float width=.084+roughness*.53;
+            vec3 offset=bounceDir-up;
+            float image=width*width/(width*width+dot(offset,offset));
+            float wetEdge=(.247+.27*grazing)*image*image/width;
             lit_spec+=env*(sheen+wetEdge)*coatWet/(1.+2.7*max(lit_spec,vec3(0.)));
-            lit_diff*=.971-.114*coatWet;
+            lit_diff*=.96-.125*coatWet;
         }
         if (u.fluid.y>0. && !weapon && !semi) {
             // Transport through the water column in game-world units.
@@ -610,7 +621,7 @@ void main() {
         float radiant=contrast && !weapon ? smoothstep(0.66,1.0,natural) : 0.0;
         vec3 diffuse = albedo * lit_diff+painted*(radiant*radiant*0.25*LAB_EMISSIVE);
         vec3 floor_rgb = diffuse + 0.075;
-        float limit = contrast && !weapon && !marking ? (organic ? .42 : .105) : .060;
+        float limit = contrast && !weapon && !marking ? (organic ? .68 : .105) : .060;
         vec3 reflected = limit * lit_spec / (limit + lit_spec);
         vec3 combined = sqrt(floor_rgb * floor_rgb + reflected) - 0.075;
         combined += air / (1.0 + 5.0 * air);

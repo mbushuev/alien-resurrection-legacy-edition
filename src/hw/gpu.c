@@ -279,7 +279,9 @@ static void draw_polygon(const uint32_t *w) {
         v[k].precise = v[k].tracked = false;
         if (g_pgxp) {
             PgxpVtx p;
-            if (pgxp_lookup(g_fifo_addr[i], w[i], &p) ||
+            int uv_check = quad && tex && shaded && g_ot_slot >= WS_OVERLAY_SLOTS
+                         ? (uint16_t)w[i+1] : -1;
+            if (pgxp_lookup_packet(g_fifo_addr[i], w[i], uv_check, &p) ||
                 (g_ot_slot >= WS_OVERLAY_SLOTS && pgxp_cached(w[i], &p))) {
                 float ox = (float)S.off_x, oy = (float)S.off_y, sx, sy;
                 /* Test the guest's projected coordinates before applying

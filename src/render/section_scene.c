@@ -411,6 +411,11 @@ static void split_layer(RayFace *f,const Material *item,unsigned mode,SectionSta
 
 SectionTree *section_build(const uint8_t *ram, const uint16_t *vram,
                            SectionStats *s, SectionEmitter emit, bool hardware) {
+    return section_rebuild(NULL,ram,vram,s,emit,hardware);
+}
+
+SectionTree *section_rebuild(SectionScratch *scratch, const uint8_t *ram, const uint16_t *vram,
+                             SectionStats *s, SectionEmitter emit, bool hardware) {
     *s=(SectionStats){0};
     unsigned map=addr(ram+0xa4758);
     if (!valid(map,1,64)) return NULL;
@@ -432,7 +437,20 @@ SectionTree *section_build(const uint8_t *ram, const uint16_t *vram,
     Material *mat=calloc(MATERIALS,sizeof *mat);
     uint16_t *raw=malloc(256*256*sizeof *raw);
     size_t bytes=offsetof(SectionTree,face)+total*sizeof(RayFace);
-    SectionTree *tree=calloc(1,bytes);
+    SectionTree *tree;
+    if (scratch) {
+        if (scratch->capacity < bytes) {
+            free(scratch->tree);
+            scratch->tree=calloc(1,bytes);
+            scratch->capacity=scratch->tree ? bytes : 0;
+        }
+        tree=scratch->tree;
+        // Every face and paint entry is written below. Keep the unused
+        // node area zeroed as in the standalone (calloc) builder.
+        if (tree) memset(tree->node,0,hardware ? sizeof(RayNode) : sizeof tree->node);
+    } else {
+        tree=calloc(1,bytes);
+    }
     if (!mat || !raw || !tree) goto fail;
     display.vertices=vertices;
     display.shades=nv<SECTION_COLORS ? nv : SECTION_COLORS;
@@ -521,7 +539,7 @@ SectionTree *section_build(const uint8_t *ram, const uint16_t *vram,
 fail:
     free(mat);
     free(raw);
-    free(tree);
+    if (!scratch) free(tree);
     return NULL;
 }
 

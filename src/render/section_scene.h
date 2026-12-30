@@ -31,6 +31,11 @@ typedef struct {
 typedef void (*SectionEmitter)(const RayFace *face, const PanelSeed *light, int reverse);
 void section_lights(const uint8_t *ram, SectionEmitter emit);
 void section_prewarm(const uint8_t *ram, const uint16_t *vram);
+// Optional single-writer storage. The renderer owns and frees scratch.tree.
+// No guest data is retained for reuse across section builds.
+typedef struct { SectionTree *tree; size_t capacity; } SectionScratch;
+SectionTree *section_rebuild(SectionScratch *scratch, const uint8_t *ram, const uint16_t *vram,
+                             SectionStats *stats, SectionEmitter emit, bool hardware);
 SectionTree *section_build(const uint8_t *ram, const uint16_t *vram,
                            SectionStats *stats, SectionEmitter emit, bool hardware);
 

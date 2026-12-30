@@ -904,6 +904,12 @@ static void trace_perf(uint64_t before) {
              stats.uploads, stats.evictions, stats.cache_kb,
              g_region == REGION_USA ? mem_r8(0xa488a) : 0, g_cycle_scale, stats.deferred);
     }
+    if (opt.window_test && g_win && (g_frame == 10 || g_frame % 300 == 0)) {
+        int w=0, h=0;
+        SDL_GetWindowSizeInPixels(g_win,&w,&h);
+        LOGI("target", "%ld %d %d %d", g_frame, w, h,
+             !!(SDL_GetWindowFlags(g_win) & SDL_WINDOW_FULLSCREEN));
+    }
     if (!opt.headless)
         LOGI("present", "%ld %u %u %u %u %u %u %u", g_frame, stats.prepare_us, stats.light_us,
              stats.scene_us, stats.acquire_us, stats.display_us, stats.submit_us, stats.fence_us);
@@ -1632,7 +1638,10 @@ static void timed_present(void) {
     if (g_turbo) {
         g_next_frame_ns = now;
     } else if (g_next_frame_ns > now) {
-        if (divided) SDL_DelayPrecise(g_next_frame_ns - now);
+        // Keep precise waits through the loading prompt on high refresh
+        // displays. The disc clock still uses its original field period.
+        if (divided || (g_divided_frame_ns && g_legacy_60 && !opt.headless))
+            SDL_DelayPrecise(g_next_frame_ns - now);
         else SDL_DelayNS(g_next_frame_ns - now);
     } else if ((g_legacy_active || g_legacy_title) && g_legacy_60 && now - g_next_frame_ns > period) {
         /* After a host stall, leave at most half a refresh of debt.
@@ -2802,9 +2811,9 @@ int main(int argc, char **argv) {
         if (opt.headless || opt.pace_test || !opt.save_dir || opt.max_frames <= 0 ||
             opt.launcher_page || opt.launcher_shot || !opt.renderer_set || opt.software)
             fatal("--window-test requires --renderer hw, --save-dir and --frames");
-        // Scripted tests normally use a window. Honour explicit fullscreen
-        // only for AURIGA measurements, never a saved profile preference.
-        g_cfg.fullscreen = auriga_report_dir && opt.fullscreen_test;
+        // Scripted tests ignore a saved fullscreen preference. Respect
+        // an explicit --fullscreen for section traces as well as AURIGA.
+        g_cfg.fullscreen = opt.fullscreen_test;
     }
     bool launcher = !opt.headless && (!opt.no_launcher || opt.launcher_shot || opt.launcher_page);
 

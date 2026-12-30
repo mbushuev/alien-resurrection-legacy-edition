@@ -300,7 +300,9 @@ static struct {
     uint64_t probe_frame;
     SDL_GPUGraphicsPipeline *trace_pipe, *probe_pipe, *room_pipe;
     SDL_GPUBuffer *section, *section_storage; /* section is NULL until a valid upload */
-    uint32_t section_capacity;
+    SectionScratch section_scratch;
+    uint32_t section_capacity, section_transfer_capacity;
+    SDL_GPUTransferBuffer *section_transfer;
     SDL_GPUGraphicsPipeline *region_pipe;
     bool region_resolve;
     SDL_GPUGraphicsPipeline *path_pipe, *section_pipe, *resolve_pipe;
@@ -1516,21 +1518,40 @@ static void prepare_section(const Stage6FrameState *s) {
     if (!want) return;
     uint64_t start=SDL_GetTicksNS();
     SectionStats *st=&H.section_stats;
-    SectionTree *tree=section_build(g_ram,g_vram,st,section_emitter,g_rt_hardware);
+    SectionTree *tree=section_rebuild(&H.section_scratch,g_ram,g_vram,st,section_emitter,g_rt_hardware);
     if (!tree) {
         if (g_trace_lighting) LOGI("path","section %x unavailable, using local rays",id);
         return;
     }
+    uint64_t mapped=H.cfg.trace_perf ? SDL_GetTicksNS() : 0;
     SDL_GPUTransferBufferCreateInfo info={.usage=SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD,.size=upload_size(st->bytes,offsetof(SectionTree,face))};
-    SDL_GPUTransferBuffer *tb=SDL_CreateGPUTransferBuffer(H.dev,&info);
-    void *data=tb ? SDL_MapGPUTransferBuffer(H.dev,tb,false) : NULL;
+    // Keep one staging allocation. Cycle only when the last upload
+    // is still in flight. Smaller maps reuse the larger buffer.
+    if (info.size>H.section_transfer_capacity) {
+        SDL_GPUTransferBufferCreateInfo reserve=info;
+        if (g_rt_hardware && reserve.size < 12u*1024*1024) reserve.size=12u*1024*1024;
+        SDL_GPUTransferBuffer *next=SDL_CreateGPUTransferBuffer(H.dev,&reserve);
+        if (!next && reserve.size!=info.size) {
+            reserve=info;
+            next=SDL_CreateGPUTransferBuffer(H.dev,&reserve);
+        }
+        if (next) {
+            if (H.section_transfer) SDL_ReleaseGPUTransferBuffer(H.dev,H.section_transfer);
+            H.section_transfer=next;
+            H.section_transfer_capacity=reserve.size;
+        }
+    }
+    SDL_GPUTransferBuffer *tb=info.size<=H.section_transfer_capacity ? H.section_transfer : NULL;
+    void *data=tb ? SDL_MapGPUTransferBuffer(H.dev,tb,true) : NULL;
     if (data) {
+        uint64_t staging=H.cfg.trace_perf ? SDL_GetTicksNS() : 0;
         if (g_rt_hardware) {
             rq.solid=group_solid(tree->face,st->faces);
             rq.section=rq.build(tree->face,st->faces,rq.solid);
             rq.scene[0]=rq.scene[1]=rq.section;
             rq.moving[0]=rq.moving[1]=0;
         }
+        uint64_t indexed=H.cfg.trace_perf ? SDL_GetTicksNS() : 0;
         // Preserve the shader ABI but skip the unused two MiB CPU
         // node array on Ray Query. Keep the empty root initialized.
         const uint32_t header=offsetof(SectionTree,face);
@@ -1578,14 +1599,18 @@ static void prepare_section(const Stage6FrameState *s) {
                      id,i,l->center[0],l->center[1],l->center[2],l->half_width,
                      l->half_height,l->rgb[0],l->rgb[1],l->rgb[2]);
             }
+            if (H.cfg.trace_perf)
+                LOGI("setup", "%04x %llu %llu %llu %llu", id,
+                     (unsigned long long)((mapped-start)/1000),
+                     (unsigned long long)((staging-mapped)/1000),
+                     (unsigned long long)((indexed-staging)/1000),
+                     (unsigned long long)((SDL_GetTicksNS()-indexed)/1000));
             LOGI("path","section %04x rooms %u faces %u nodes %u materials %u lamps %u bytes %u setup %.2f ms",
                  id,st->rooms,st->faces,st->nodes,st->materials,H.static_count,info.size,
                  (SDL_GetTicksNS()-start)/1e6);
         }
     }
     if (!H.section) LOGI("path","section allocation failed, using local rays");
-    if (tb) SDL_ReleaseGPUTransferBuffer(H.dev,tb);
-    free(tree);
 }
 
 // The BLAS and coverage stay resident. Change only the colour table
@@ -2548,10 +2573,10 @@ static void prefill_world(SDL_GPURenderPass *rp) {
 // independent. The high half of the CLUT word is unused by the PS1.
 static void skin_normals(void) {
     enum { SIZE=4096 };
-    typedef struct { float p[3], base[3], sum[3]; } Joint;
+    typedef struct { int x,y,z; float base[3], sum[3]; } Joint;
     static Joint joints[SIZE];
     static uint16_t entries[SIZE];
-    unsigned used=0,liquid=0,skin=0;
+    unsigned used=0,liquid=0,skin=0,flipped=0;
     bool clear=true;
     for (uint32_t i=0;i<H.nverts;i++) {
         HwVertex *v=H.verts+i;
@@ -2559,28 +2584,35 @@ static void skin_normals(void) {
         if (!(v->info[0]&COAT_ORGANIC)) continue;
         ++skin;
         if (clear) { memset(entries,0,sizeof entries); clear=false; }
-        int x=(int)roundf(v->view_pos[0]*4),y=(int)roundf(v->view_pos[1]*4),z=(int)roundf(v->view_pos[2]*4);
+        // The two triangles of a PSX strip have opposite winding.
+        // Transport normals to a common hemisphere *before* joining,
+        // otherwise a diagonal splits a curved highlight in two.
+        float n[3]={v->normal[0],v->normal[1],v->normal[2]};
+        if (panel_dot(n,v->view_pos)>0.f) {
+            for (int k=0;k<3;k++) n[k]=-n[k];
+            flipped++;
+        }
+        int x=(int)roundf(v->view_pos[0]*16),y=(int)roundf(v->view_pos[1]*16),z=(int)roundf(v->view_pos[2]*16);
         unsigned h=(x*73856093u ^ y*19349663u ^ z*83492791u)&(SIZE-1);
         v->info[1]&=0xffff;
         for (int j=0;j<12;j++,h=(h+1)&(SIZE-1)) {
             if (!entries[h]) {
                 entries[h]=++used;
                 Joint *p=&joints[used-1];
-                memcpy(p->p,v->view_pos,sizeof p->p);
-                memcpy(p->base,v->normal,sizeof p->base);
+                p->x=x; p->y=y; p->z=z;
+                memcpy(p->base,n,sizeof p->base);
                 memset(p->sum,0,sizeof p->sum);
             }
             Joint *p=&joints[entries[h]-1];
-            if (panel_dot(p->base,v->normal)<0.055f ||
-                memcmp(p->p,v->view_pos,sizeof p->p)) continue;
-            for (int k=0;k<3;k++) p->sum[k]+=v->normal[k];
+            if (p->x!=x || p->y!=y || p->z!=z || panel_dot(p->base,n)<-0.12f) continue;
+            for (int k=0;k<3;k++) p->sum[k]+=n[k];
             v->info[1]|=(uint32_t)entries[h]<<16;
             break;
         }
     }
     if (g_trace_lighting && (skin || liquid))
-        LOGI("coating","%u skin=%u groups=%u water=%u submerged=%u lights=%u",
-             (unsigned)g_gpu_flip_counter,skin,used,liquid,!!mem_r32(0x800a8758),stage6_get_frame()->light_count);
+        LOGI("coating","%u skin=%u groups=%u water=%u submerged=%u lights=%u flipped=%u",
+             (unsigned)g_gpu_flip_counter,skin,used,liquid,!!mem_r32(0x800a8758),stage6_get_frame()->light_count,flipped);
     if (!skin) return;
     for (uint32_t i=0;i<H.nverts;i++) {
         HwVertex *v=H.verts+i;
@@ -5527,6 +5559,8 @@ void render_shutdown(void) {
     if (H.probe_history) SDL_ReleaseGPUTexture(H.dev,H.probe_history);
     if (H.radiance) SDL_ReleaseGPUTexture(H.dev,H.radiance);
     if (H.paint_transfer) SDL_ReleaseGPUTransferBuffer(H.dev,H.paint_transfer);
+    if (H.section_transfer) SDL_ReleaseGPUTransferBuffer(H.dev,H.section_transfer);
+    free(H.section_scratch.tree);
     if (H.section_storage) SDL_ReleaseGPUBuffer(H.dev,H.section_storage);
     for (int i=0;i<2;i++) if (H.history[i]) SDL_ReleaseGPUTexture(H.dev,H.history[i]);
     if (H.section_pipe) SDL_ReleaseGPUGraphicsPipeline(H.dev,H.section_pipe);

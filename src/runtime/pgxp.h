@@ -52,6 +52,7 @@ int64_t pgxp_nclip(int64_t n, const uint32_t sxy[3]);
 /* lookup for the GPU: the tracked projection of a packet word read from
  * `addr` (anywhere relative to the camera) */
 bool pgxp_lookup(uint32_t addr, uint32_t word, PgxpVtx *out);
+bool pgxp_lookup_packet(uint32_t addr, uint32_t word, int uv, PgxpVtx *out);
 
 /* screen position of a tracked projection, if it is in front of the camera
  * and not absurdly far off-screen */

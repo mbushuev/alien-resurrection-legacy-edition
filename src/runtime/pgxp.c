@@ -59,7 +59,7 @@ static CacheSlot *cache_slot(uint32_t raw) {
     return &cache[((raw ^ (raw >> 16)) * 2654435761u) >> 19];
 }
 
-static bool in_tol(const PgxpVtx *v) {
+static bool in_tol(const PgxpVtx *v, int uv) {
     /* A camera-local weapon can legitimately be several pixels from
      * the rounded SXY. Its address and packed bytes were verified above. */
     if (v->weapon && v->view_pos[3]) return true;
@@ -77,6 +77,11 @@ static bool in_tol(const PgxpVtx *v) {
     /* SXY discards the fractional bits. Measure distance to the
      * quantization interval, with the same slack on both sides. */
     float limit = g_pgxp_tolerance + 0.5f;
+    // Chained integer midpoints of a subdivided GT4 can lose another
+    // pixel per axis. Only allow this for a matched world packet with
+    // the original SXY, atlas and UV, never for coordinate cache hits.
+    if (v->grid_uv && v->view_pos[3] && uv == v->grid_raw)
+        limit += 1.f;
     bool ok = fabsf(sx - ((float)x + 0.5f)) <= limit &&
               fabsf(sy - ((float)y + 0.5f)) <= limit;
     if (!ok && g_trace_pgxp) g_pgxp_stats.tolerance++;
@@ -92,7 +97,7 @@ bool pgxp_cached(uint32_t raw, PgxpVtx *out) {
     if (slot->frame != g_gpu_frame_counter || slot->key != raw)
         return false;
     const PgxpVtx *p = projection(slot->id);
-    if (!p || p->raw != raw || !in_tol(p))
+    if (!p || p->raw != raw || !in_tol(p, -1))
         return false;
     *out = *p;
     if (g_trace_pgxp)
@@ -203,8 +208,12 @@ static bool unpack(PgxpWord word, uint32_t raw, PgxpVtx *out) {
 }
 
 bool pgxp_lookup(uint32_t addr, uint32_t word, PgxpVtx *out) {
+    return pgxp_lookup_packet(addr, word, -1, out);
+}
+
+bool pgxp_lookup_packet(uint32_t addr, uint32_t word, int uv, PgxpVtx *out) {
     PgxpWord *s = addr ? pgxp_mem_slot(addr) : NULL;
-    return s && unpack(*s, word, out) && in_tol(out);
+    return s && unpack(*s, word, out) && in_tol(out, uv);
 }
 
 /* The original subdivision uses a 5x5 scratchpad grid at 1F800200h.
