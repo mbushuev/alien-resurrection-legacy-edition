@@ -156,8 +156,11 @@ def check(folder, case, end, movies, destination, driver="vulkan"):
         assert h[0] == s[0] == i
         v = view[i-1]
         assert v[0] == i and v[4:7] == (h[9], h[10], h[8]), (case, h, v)
-        if h[2] in LEVELS and h[7] and v[2] and v[3] > 1334 and v[4:7] == (368, 240, 0):
-            assert v[1], (case, "narrow engine frame", h, v)
+        # Check the configured ratio as well as the wide bit. A fallback
+        # that resets both to 4:3 must not skip this assertion. Pure guest
+        # runs have no wide hardware viewport.
+        if driver and h[2] in LEVELS and h[7] and v[4:7] == (368, 240, 0):
+            assert v[1:4] == (1, 1, 1778), (case, "narrow engine frame", h, v)
         if h[-1]:
             assert (1 <= h[2] <= 12 and h[4] and not h[5] and not h[6] and h[7] and
                     not h[8] and h[12] and s[1] == 2 and s[3] != 1 and not s[6] & 0x8000
@@ -178,8 +181,9 @@ def check(folder, case, end, movies, destination, driver="vulkan"):
         elif any(b-a < 5 for a, b in live):
             status = "review"
     elif case == "fade8":
-        # The recompiled loader starts one field earlier. Keep both
+        # Disc timing can shift entry by one field. Keep both
         # boundary assertions relative to the same entry, including PNGs.
+        assert len(live) == 2, (case, live)
         start = live[0][0]
         assert start in (1543, 1544) and live == [(start, start+281), (start+1050, end)], live
         for tick in (1824, 1825, 1826, 1950, 2592, 2593, 2594):
@@ -230,7 +234,7 @@ def main():
     args.out.mkdir()
     cmd = [args.exe.resolve(strict=True), "--disc", args.cue.resolve(strict=True), "--headless",
            "--save-dir", ".", "--profile", "modern", "--loc", "ru", "--renderer", "hw",
-           "--gpu-driver", args.driver, "--scale", "2", "--trace-controls", "--trace-cd"]
+           "--gpu-driver", args.driver, "--scale", "2", "--aspect", "16:9", "--trace-controls", "--trace-cd"]
     if args.logic:
         if not args.sections:
             parser.error("--logic only supports --sections")
