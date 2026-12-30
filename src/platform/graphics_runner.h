@@ -83,7 +83,9 @@ struct GraphicsRun {
         height = SDL_max(200,(int)SDL_roundf(dm->h * dm->pixel_density));
         wide = cfg.color.mode != COLOR_SDR &&
             SDL_GetBooleanProperty(SDL_GetWindowProperties(window),SDL_PROP_WINDOW_HDR_ENABLED_BOOLEAN,false);
-        search = {-1,graphics_limit(height) + 1,{}};
+        int last = graphics_limit(width, height, cfg.widescreen ? cfg.aspect_w : 4,
+                                              cfg.widescreen ? cfg.aspect_h : 3);
+        search = {-1,last + 1,{}};
         std::string dir = std::string(path) + ".probe-" + std::to_string(SDL_GetTicksNS());
         SDL_PathInfo info;
         if (dir.size() >= 1000 || SDL_GetPathInfo(dir.c_str(),&info) || !SDL_CreateDirectory(dir.c_str())) return;

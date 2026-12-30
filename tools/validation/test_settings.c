@@ -16,8 +16,11 @@ int region_language_code(const char *id) { (void)id; return -1; }
 double fov_original_deg(double k) { (void)k; return 53.0; }
 
 static void test_tuning(void) {
-    assert(graphics_limit(800) == 7 && graphics_limit(1080) == 8);
-    assert(graphics_limit(2160) == GRAPHICS_COUNT - 1);
+    assert(graphics_limit(1280,800,16,9) == 5); /* active area 1280x720 */
+    assert(graphics_limit(1280,800,16,10) == 7);
+    assert(graphics_limit(1280,800,4,3) == 7);
+    assert(graphics_limit(1920,1080,16,9) == 8);
+    assert(graphics_limit(3840,2160,16,9) == GRAPHICS_COUNT - 1);
     for (int top=5; top<GRAPHICS_COUNT; ++top) {
         for (int pass=-1; pass<=top; ++pass) {
             GraphicsSearch s = {-1,top+1,{0}};
@@ -33,8 +36,21 @@ static void test_tuning(void) {
             assert(graphics_fits(s.choice) == (pass>=0));
         }
     }
+    /* Deck OLED: 2x maps can miss the peak budget while 3x MSAA2 with
+     * traced shadows passes. Do not assume cost rises across backends. */
+    GraphicsSearch deck = {-1,graphics_limit(1280,800,16,9)+1,{0}};
+    int count = 0;
+    while (graphics_next(&deck) >= 0) {
+        assert(++count <= 4);
+        int i = graphics_next(&deck);
+        bool pass = i <= 2 || i == 4 || i == 5;
+        GraphicsResult r = {i,graphics_tiers[i].msaa,1,1136,13000,15962,pass ? 16501 : 17705};
+        assert(graphics_record(&deck,r));
+    }
+    assert(deck.choice.tier == 5 && deck.choice.msaa == 2);
+
     GraphicsSearch s = {-1,12,{0}};
-    GraphicsResult bad = {5,4,1,1136,12000,14000,14500};
+    GraphicsResult bad = {4,4,1,1136,12000,14000,14500};
     assert(!graphics_record(&s,bad)); /* MSAA higher than requested */
     bad.msaa = 0;
     bad.frames = 0;

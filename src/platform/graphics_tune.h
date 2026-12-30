@@ -42,8 +42,13 @@ static inline void graphics_apply(Settings *s, int tier, int msaa) {
     s->path_shadows = t->traced_shadows;
 }
 
-/* Stop near display resolution. A scale step is 240 lines. */
-static inline int graphics_limit(int height) {
+/* Match the viewport fit in display_pass. A scale step is 240 lines.
+ * Letterbox bars require output pixels but no extra world resolution. */
+static inline int graphics_limit(int width, int height, int aspect_w, int aspect_h) {
+    if (aspect_w > 0 && aspect_h > 0) {
+        int64_t fit = ((int64_t)width * aspect_h + aspect_w / 2) / aspect_w;
+        if (fit < height) height = (int)fit;
+    }
     int last = GRAPHICS_COUNT - 1;
     while (last > 5 && (graphics_tiers[last].scale - 1) * 240 >= height) --last;
     return last;
@@ -68,6 +73,14 @@ typedef struct {
 } GraphicsSearch;
 
 static inline int graphics_next(const GraphicsSearch *s) {
+    /* Shadow maps and traced shadows are alternative passes. On Ray Query
+     * hardware the first traced tier can run faster than the last map tier.
+     * Split at that boundary before bisecting within either family, so a
+     * slow shadow map cannot rule out every traced preset. */
+    if (s->low < 0) {
+        for (int i = 0; i < s->high; ++i)
+            if (graphics_tiers[i].traced_shadows) return i;
+    }
     return s->high - s->low > 1 ? (s->high + s->low) / 2 : -1;
 }
 

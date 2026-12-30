@@ -2437,8 +2437,13 @@ extern "C" bool launcher_run(SDL_Window *win, Settings *cfg, Settings *saved, co
     save_if_dirty();
 
     while (L.result < 0) {
+        bool repaint = !tuning.child;
         SDL_Event e;
         while (SDL_PollEvent(&e)) {
+            if ((e.type >= SDL_EVENT_WINDOW_FIRST && e.type <= SDL_EVENT_WINDOW_LAST) ||
+                e.type == SDL_EVENT_MOUSE_MOTION || e.type == SDL_EVENT_MOUSE_BUTTON_DOWN ||
+                e.type == SDL_EVENT_MOUSE_BUTTON_UP)
+                repaint = true;
             if (e.type == SDL_EVENT_QUIT ||
                 (e.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED && e.window.windowID == SDL_GetWindowID(win)))
                 L.result = 0;
@@ -2457,9 +2462,11 @@ extern "C" bool launcher_run(SDL_Window *win, Settings *cfg, Settings *saved, co
         }
         if (L.result >= 0) break;
         if (tuning.child) {
+            const int trial = tuning.trials, scene = tuning.scene;
+            const float progress = tuning.fraction;
             tuning.poll(*L.cfg);
-            // Leave GPU time to the game and keep cancellation responsive.
-            SDL_Delay(65);
+            repaint |= trial != tuning.trials || scene != tuning.scene || progress != tuning.fraction;
+            SDL_Delay(40);
         }
         if (SDL_GetWindowFlags(win) & SDL_WINDOW_MINIMIZED) {
             SDL_Delay(16);
@@ -2482,6 +2489,9 @@ extern "C" bool launcher_run(SDL_Window *win, Settings *cfg, Settings *saved, co
                 write_shot(dd, SDL_GetGPUSwapchainTextureFormat(L.dev, win));
             L.result = L.auto_start && L.disc == DISC_OK ? 1 : 0;
         }
+        // The probe shares the GPU with this window. Keep polling controls
+        // but don't resubmit an identical progress screen between updates.
+        if (tuning.child && !repaint) continue;
         SDL_GPUCommandBuffer *cmd = SDL_AcquireGPUCommandBuffer(L.dev);
         SDL_GPUTexture *sw = nullptr;
         SDL_WaitAndAcquireGPUSwapchainTexture(cmd, win, &sw, nullptr, nullptr);
