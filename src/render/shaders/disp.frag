@@ -72,7 +72,7 @@ vec2 transmitted_uv() {
     vec4 w=vec4((1.-f.x)*f.y,f.x*f.y,f.x*(1.-f.y),(1.-f.x)*(1.-f.y));
     g-=1.;
     vec2 shift=vec2(dot(mod(g,32.),w),dot(floor(g/32.),w))-15.;
-    vec2 p=v_uv+shift*vec2(.121,.19)/size;
+    vec2 p=v_uv+shift*vec2(.31,.515)/size;
     if(any(lessThan(textureGather(optics,p,3),vec4(1.)))) return v_uv;
     if ((u.fx&2u)!=0u) {
         vec2 origin=vec2(mod(u.rect.x,384.),u.rect.y);

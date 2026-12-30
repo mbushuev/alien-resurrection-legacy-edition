@@ -450,10 +450,16 @@ void main() {
         if (organic) {
             vec3 smoothN=v_normal*inversesqrt(max(dot(v_normal,v_normal),1e-6));
             if (dot(smoothN,Ng)<0.) smoothN=-smoothN;
-            N=normalize(smoothN+.12*(N-Ng));
-            float film=smoothstep(.05,.42,luma)*cavity;
-            roughness=.39-.107*film+.075*(1.-cavity)+.06*edge+.065*distant;
-            F0=.024;
+            // A clear liquid coat bridges small pits in the underlying
+            // texture. Keep larger folds, but broaden a subpixel glint
+            // instead of letting it switch on and off at a joint.
+            vec3 relief=N-Ng;
+            float surface=smoothstep(.025,.28,luma)*cavity;
+            N=normalize(smoothN+relief*(.29-.13*surface)*(1.-.65*edge));
+            float bend=length(fwidth(smoothN));
+            float spread=smoothstep(.012,.14,bend);
+            roughness=.315-.092*surface+.11*(1.-cavity)+.073*edge+.10*spread+.08*distant;
+            F0=.025;
             finish=0.;
         }
         if (trim) {
@@ -550,9 +556,23 @@ void main() {
             // A wide grazing reflection of the guest's ambient light.
             // No arbitrary rim colour and no glow in unlit rooms.
             float grazing=1.-clamp(dot(material_n,eye_dir),0.,1.);
-            float wet=smoothstep(.045,.38,luma)*cavity*cavity;
-            lit_spec+=min(lit_diff,vec3(1.))*(.016*grazing*grazing*grazing)*wet;
-            lit_diff*=.97;
+            float wet=mix(.46,1.,smoothstep(.018,.21,luma))*cavity*cavity;
+            // Integrate a broad upper hemisphere from the local irradiance
+            // on curved surfaces. Reflecting the horizon through N keeps
+            // the soft highlight moving over the shell with the viewer.
+            vec3 up=u.cube_axis[1].xyz/metric;
+            float vertical=dot(reflect(-eye_dir,material_n),up);
+            float sky=smoothstep(.15,.95,vertical);
+            float sheen=.040*grazing*grazing*grazing+sky*sky*(.030+.090*grazing);
+            // Mucus reflects light over dark chitin as well as pale
+            // ribs. Estimate the incoming colour before pigment and
+            // retain a rolloff on backlit contours, even at grazing.
+            vec3 incident=min(max(lit_diff,room_base*soft.y),vec3(.78));
+            vec3 env=incident*inversesqrt(vec3(.06)+incident);
+            float ridge=1.-smoothstep(.0,.148+.16*edge,abs(vertical-.71));
+            float wetEdge=(.089+.142*grazing)*ridge*ridge;
+            lit_spec+=env*(sheen+wetEdge)*wet/(1.+2.2*max(lit_spec,vec3(0.)));
+            lit_diff*=.982-.084*wet;
         }
         if (u.fluid.y>0. && !weapon && !semi) {
             // Transport through the water column in game-world units.
@@ -560,11 +580,16 @@ void main() {
             float path=eye_range*u.fluid.z;
             vec2 floorPos=v_world_pos.xz+vec2(.56,-.28)*v_world_pos.y;
             vec3 wave=pool_waves(floorPos,u.fluid.x);
-            vec3 crossWave=pool_waves(floorPos.yx*vec2(-1.36,1.24)+125.*wave.xy,u.fluid.x*.86);
-            float d=min(abs(wave.z+.17),abs(crossWave.z-.19));
-            float band=1.-smoothstep(.016,.15+fwidth(d),d);
+            // Cross the same refracted fronts with the opposing ripple.
+            // A single second harmonic avoids evaluating a full second
+            // swell on every covered pixel of every submerged polygon.
+            vec2 crossPhase=mat2(.021,.054,.038,-.019)*(floorPos+wave.xy*138.);
+            vec2 crossWave=sin(crossPhase+vec2(-1.17,.96)*u.fluid.x);
+            vec2 line=abs(vec2(wave.z+.145,.42*crossWave.x+.30*crossWave.y-.125));
+            vec2 band=1.-smoothstep(vec2(.008),vec2(.126,.094)+fwidth(line),line);
             float energy=dot(lit_diff,vec3(.24,.57,.19));
-            float focus=1.+(.58*band*band-.045)*smoothstep(.025,.49,energy);
+            float flash=dot(band*band,vec2(.49,.32))+.19*band.x*band.y;
+            float focus=1.+(flash-.048)*smoothstep(.025,.49,energy);
             vec3 transmission=exp(-path*vec3(.00095,.00031,.00024));
             lit_diff*=transmission*focus;
             lit_spec*=transmission;

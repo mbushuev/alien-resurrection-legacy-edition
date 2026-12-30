@@ -212,11 +212,11 @@ if (area_light && visibility_room > 0.0) {
     float open = mix(1.0,soft.y,mix(0.18,0.80,roughCoat));
     // A painted panel already has diffuse lighting above. Do not
     // add another broad patch with a nonzero minimum reflectivity.
-    float coat = smoothstep(.055,.91,finish) * mix(.63,.21,roughCoat) *
+    float coat = smoothstep(.055,.91,finish) * mix(.75,.29,roughCoat) *
                  (1.-.55*edge) * (1.-self_lit) * open;
     float reach = (1.0 - smoothstep(0.42, 4.0, r2)) * visibility_room;
     float core = smoothstep(0.04,0.38,lobe);
-    float gain = LAB_REFLECTION * (.54+.98*core) * lobe * coat * horizon * L.intensity * reach;
+    float gain = LAB_REFLECTION * (.50+1.38*core) * lobe * coat * horizon * L.intensity * reach;
     // Increase the image of the source itself. A more distant
     // glint should not raise the whole brushed-metal floor.
     float gleam = 1.0/(1.0+q);
@@ -227,9 +227,13 @@ if ((LIGHT_FLAGS & F_ENABLE_SPECULAR) != 0u && atten > 0.0) {
     float response = eval_ggx_specular(material_n, eye_dir,
                                       projected ? normalize(ldir*metric) : ldir, roughness, F0);
     if (organic) {
-        // Thin fluid over a diffuse substrate. Bound the peak near
-        // the grazing silhouette independently of the metal BRDF.
-        response=.68*response/(1.+5.5*response);
+        // Wet cuticle: a tight, colourless dielectric return inside a
+        // softer lobe from the tissue below. Both see the same source,
+        // visibility and falloff. No screen-space rim or painted sparkle.
+        float wet=smoothstep(.018,.24,luma)*cavity;
+        float substrate=eval_ggx_specular(material_n,eye_dir,ldir,.49,.021);
+        response=(.76+.46*wet)*response/(1.+4.3*response)
+                 +(.64-.19*wet)*substrate;
     }
     if (contrast && !organic && !weapon) {
         // Matte paint retains a faint dielectric catchlight. Sparse

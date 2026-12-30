@@ -2,6 +2,12 @@
 #include <stdint.h>
 #include <stdbool.h>
 
+#ifdef _WIN32
+enum { TEXCACHE_SLOTS = 4096 };
+#else
+enum { TEXCACHE_SLOTS = 2048 };
+#endif
+
 typedef struct TextureKey {
     uint16_t tpage, clut;
     uint32_t uv_rect;
@@ -26,7 +32,7 @@ typedef struct CacheStats {
     unsigned hits, uploads, fallback, magnified, evictions, bytes, peak, deferred;
 } CacheStats;
 void texcache_init(int scale, CacheUpload upload, CacheRelease release);
-void texcache_expand(void);
+void texcache_expand(unsigned mib);
 CacheStats texcache_shutdown(void);
 CacheStats texcache_stats(void);
 /* Once per guest VBlank, even without presentation or tracing. */

@@ -225,9 +225,10 @@ typedef struct {
     float specular, traced, reserved[2];
     PanelLight lights[PANEL_COUNT];
     PanelImage image[PANEL_COUNT];
+    float world[3][4]; // same camera inverse as the path and refraction passes
 } PanelUniform;
 
-_Static_assert(sizeof(PanelUniform) == 80 + (64+272)*PANEL_COUNT, "panel uniform layout");
+_Static_assert(sizeof(PanelUniform) == 128 + (64+272)*PANEL_COUNT, "panel uniform layout");
 
 #define MAX_VERTS 65536
 #define MAX_DRAWS 8192
@@ -4471,6 +4472,8 @@ static bool prepare_glow(const DisplayInfo *d, SDL_GPUTexture **coverage,
         // Section paths have already had a temporal and spatial resolve.
         panels->traced=traced ? (traced==H.radiance ? 1.0f : 2.0f) : 0.0f;
         panels->reserved[0]=wide_frame() ? 1.0f : 0.0f;
+        panels->reserved[1]=params[24];
+        if (params[27]) memcpy(panels->world,params+12,sizeof panels->world);
         panels->specular=!g_disable_reflections && !g_disable_light_specular;
         memcpy(panels->rect, params, sizeof panels->rect);
         memcpy(panels->camera, params+4, sizeof panels->camera);
@@ -5081,7 +5084,16 @@ static void init_texture_cache(void) {
         int scale = v->texture_filter == TEX_MMPX4 ? 4 : v->texture_filter == TEX_MMPX2 ? 2 : 1;
         init_cache_rgba();
         texcache_init(scale, cache_upload, cache_release);
-        if (SDL_GetSystemRAM() >= 8192) texcache_expand();
+        int ram_mb=SDL_GetSystemRAM();
+        if (ram_mb>=8192) {
+#ifdef _WIN32
+            // Extra space only on larger hosts. Atlas storage is allocated
+            // on demand, never reserved up front.
+            texcache_expand(ram_mb>=24576 ? 256 : ram_mb>=16384 ? 192 : 128);
+#else
+            texcache_expand(96);
+#endif
+        }
         LOGI("render", "Texture cache filter=%d MMPX=%dx mip=%d anisotropy=%d",
             v->texture_filter, scale, v->mipmaps || v->anisotropy, v->anisotropy);
     }

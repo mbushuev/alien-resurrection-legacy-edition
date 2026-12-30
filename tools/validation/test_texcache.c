@@ -65,7 +65,7 @@ static void test_prefetch(void) {
     }
     assert(texcache_stats().uploads==8 && !texcache_spare());
     texcache_frame(false);
-    for (unsigned i=8;i<=2048;i++) assert(get(256,0,i|(i<<16)));
+    for (unsigned i=8;i<=TEXCACHE_SLOTS;i++) assert(get(256,0,i|(i<<16)));
     assert(texcache_stats().evictions==1 && get(256,0,0)==a);
     assert(texcache_stats().evictions==1);
     texcache_shutdown();
@@ -173,7 +173,7 @@ int main(void) {
     assert(get(256,0,0x07070000u) != images[0]);
     assert(get(256,0,0x070f0008u) == images[1]);
     /* Force slot eviction and reuse. Every handle must be released once. */
-    for (unsigned i = 0; i < 3000; i++)
+    for (unsigned i = 0; i < TEXCACHE_SLOTS; i++)
         assert(get(256,0,i | (i << 16)));
     stats = texcache_shutdown();
     assert(stats.evictions && stats.peak <= 64u*1024*1024 && uploaded == released);
@@ -202,7 +202,7 @@ int main(void) {
     /* Expanded capacity is opt-in. Retain sixteen 6 MiB surfaces and
      * enforce the new byte cap on the seventeenth. */
     texcache_init(4,upload,release);
-    texcache_expand();
+    texcache_expand(96);
     for (unsigned i = 0; i < 16; i++)
         assert(get(256 + (i % 8) + (i / 8) * 16,0,0xffff0000u));
     texcache_frame(true);
@@ -213,6 +213,21 @@ int main(void) {
     assert(get(256,0,0xfefe0000u));
     stats = texcache_shutdown();
     assert(stats.evictions && stats.peak <= 96u*1024*1024 && uploaded == released);
+
+    /* Windows tiers can keep more than sixteen resident. No change to
+     * the per-frame work limit, and a second call must not shrink it. */
+    for (unsigned cap=128;cap<=256;cap+=64) {
+        texcache_init(4,upload,release);
+        texcache_expand(cap);
+        texcache_expand(96);
+        for (unsigned i=0;i<cap/6;i++) {
+            unsigned rect=0xffff0000u|i;
+            assert(get(256,0,rect));
+        }
+        stats=texcache_shutdown();
+        assert(!stats.evictions && stats.peak>96u*1024*1024 &&
+               stats.peak<=cap*1024*1024 && uploaded==released);
+    }
 
     /* An initial burst should drain on demand, even if a draw initially
      * used the VRAM shader. Blend mode, unused CLUT bits and direct-colour
@@ -245,22 +260,23 @@ int main(void) {
     stats = texcache_shutdown();
     assert(stats.deferred == 4 && uploaded == released);
 
-    /* Adversarial scans over both limits. With 2049 keys, unprotected
-     * LRU evicts all 2048 entries on every subsequent pass. */
+    /* Adversarial scans over both limits. Adding a single key to
+     * a full LRU would evict every entry on each subsequent pass. */
+    const unsigned extra=TEXCACHE_SLOTS | ((unsigned)TEXCACHE_SLOTS<<16);
     texcache_init(1, upload, release);
-    for (unsigned i = 0; i < 2048; i++)
+    for (unsigned i = 0; i < TEXCACHE_SLOTS; i++)
         assert(get(256, 0, i | (i << 16)));
     for (int pass = 0; pass < 3; pass++) {
         texcache_frame(true);
-        assert(!get(256, 0, 0x08000800u));
-        for (unsigned i = 0; i < 2048; i++)
+        assert(!get(256, 0, extra));
+        for (unsigned i = 0; i < TEXCACHE_SLOTS; i++)
             assert(get(256, 0, i | (i << 16)));
     }
-    assert(texcache_stats().uploads == 2048 && !texcache_stats().evictions);
+    assert(texcache_stats().uploads == TEXCACHE_SLOTS && !texcache_stats().evictions);
     texcache_frame(true);
     a = get(256, 0, 0);
     texcache_frame(true);
-    assert(get(256, 0, 0x08000800u));
+    assert(get(256, 0, extra));
     assert(get(256, 0, 0) == a);
     stats = texcache_shutdown();
     assert(stats.evictions == 1 && stats.deferred == 3 && uploaded == released);

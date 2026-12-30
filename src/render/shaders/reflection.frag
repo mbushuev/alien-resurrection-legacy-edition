@@ -24,7 +24,11 @@ layout(set = 3, binding = 0, std140) uniform Lights {
     float specular; float traced; vec2 reserved;
     Panel lamps[24];
     PanelImage image[24];
+    vec4 world[3];
 } u;
+
+#define SECTION_PATH
+#include "water.glsl"
 
 vec3 phosphor(int i,ivec2 ij) {
     int k=ij.x+ij.y*8;
@@ -223,8 +227,8 @@ void main() {
     // The receiver stores a pigment-based estimate. A neutral grey
     // texel alone is insufficient evidence for a mirror finish.
     bool liquid=finish>1.25;
-    float coat = smoothstep(.285,.88,finish);
-    float smoothFilm = smoothstep(.69,1.,finish);
+    float coat = smoothstep(.268,.80,finish);
+    float smoothFilm = smoothstep(.61,.97,finish);
     float range = s.w * length(eye) * u.inv_fade;
     float valid = (1.0 - smoothstep(2.4,6.1,range)) * smoothstep(0.015,0.06,nv);
     if (valid <= 0.0) return;
@@ -240,8 +244,19 @@ void main() {
     float path = max(length(incoming),1e-5);
     incoming /= path;
     vec3 air = vec3(0);
-    vec3 ray = reflect(incoming,n);
-    nv = clamp(-dot(incoming,n),0.0,1.0);
+    // Reconstruct the physical receiver first. Only the optical normal
+    // follows the waves, never the shadow lookup or the depth plane.
+    vec3 optical=n;
+    if (liquid) {
+        vec4 point=vec4(pos,1.);
+        vec2 xz=vec2(dot(u.world[0],point),dot(u.world[2],point));
+        vec2 slope=interface_waves(xz,u.reserved.y).xy;
+        vec3 up=u.world[1].xyz;
+        vec3 wave=(up+u.world[0].xyz*slope.x+u.world[2].xyz*slope.y)/metric;
+        if (dot(wave,wave)>1e-12) optical=normalize(dot(wave,n)<0. ? -wave : wave);
+    }
+    vec3 ray = reflect(incoming,optical);
+    nv = clamp(-dot(incoming,optical),0.0,1.0);
     vec3 sum = vec3(0);
     // Diffuse response follows the original coloured surface. Use the
     // scene before weapon and lens overlays to avoid any feedback loop.
@@ -328,7 +343,7 @@ void main() {
                 width *= 1.0-0.39*focus;
                 // Convolve the finite source with a roughness cone. Spread
                 // broad fixtures without widening a tube into a wall of light.
-                float blur=dist*(1.-smoothFilm)*mix(display ? .110 : .046,.009,linear);
+                float blur=dist*(1.-smoothFilm)*mix(display ? .074 : .040,.010,linear);
                 float spread=width+blur;
                 float integral=(half_size.x+width)*(half_size.y+width)/
                                ((half_size.x+spread)*(half_size.y+spread));
@@ -347,39 +362,27 @@ void main() {
             spec *= (1.0+0.44*focus)*(1.0-0.31*slit);
             if (smoothFilm>0. && spec>0.008 && slit<1.0 && u.image[i].rect.z!=0.0)
                 imprint=mix(imprint,panel_image(i,face_uv),smoothFilm*smoothstep(0.008,0.45,spec)*(1.0-slit));
-            float lobe = footprint_lobe + 0.88*spec;
-            float falloff = 1.0-mix(nv,clamp(abs(dot(incoming,D)),0.0,1.0),aligned);
-            float energy = footprint_lobe * (0.16 + 0.84*falloff*falloff) + 0.88*spec*fresnel;
-            // Suppress long low-intensity tails on rough panels.
-            // The broad pool follows the finish. Preserve the narrow
-            // Fresnel image of a saturated source on low-albedo metals:
-            // treating dark pigment as zero specular erases CRTs on grates.
-            vec3 rgb=light.color_age.rgb;
-            float hi=max(rgb.r,max(rgb.g,rgb.b));
-            float chroma=hi-min(rgb.r,min(rgb.g,rgb.b));
-            float signal=smoothstep(0.27*hi,0.51*hi+0.001,chroma);
-            float glaze=smoothstep(.285,.52,finish)*(1.0-coat);
-            float core=0.88*spec*fresnel*glaze*mix(0.28,1.0,signal);
-            // Small luminous strips can register on a dark grating at the
-            // mirror angle. Keep this return local to the projected lamp
-            // and require real emission, never the diffuse skirt.
-            float glint=spec*smoothstep(.22,.82,spec)*smoothstep(.12,.65,hi);
-            float imageCore=(display ? .19 : .43)*core;
-            if (!liquid) imageCore+=glint*fresnel*(1.-coat)*mix(.085,.31,slit);
-            float glossy = u.specular * (energy*coat+imageCore) * smoothstep(0.0,0.075,lobe) *
+            // Separate the image of the emitter from the much wider
+            // diffuse footprint. Roughness broadens the image above.
+            // Do not attenuate that integrated energy a second time.
+            float falloff=1.-mix(nv,clamp(abs(dot(incoming,D)),0.,1.),aligned);
+            float poolEnergy=footprint_lobe*(.16+.84*falloff*falloff);
+            float lobe=footprint_lobe+.88*spec;
+            float alignment=smoothstep(.018,.31,spec);
+            float glaze=smoothstep(.258,.415,finish);
+            // A colour texture only estimates finish. Dark steel can
+            // reflect a lamp even if most of the artwork is black.
+            float steel=glaze*mix(.45,1.,coat);
+            float source=mix(display ? .50 : .68,display ? .66 : .86,smoothFilm);
+            float narrow=1.+slit*mix(.48,.11,smoothFilm);
+            float image=.88*spec*fresnel*steel*source*narrow;
+            float skirt=poolEnergy*coat*(display ? .095 : .20);
+            float energy=liquid ? poolEnergy+.88*spec*fresnel :
+                                  skirt+image*mix(.53,1.,alignment);
+            float glossy = u.specular * energy * smoothstep(0.0,0.075,lobe) *
                            (extent/(extent+0.055*dist)) * smoothstep(0.0,extent*0.65,facing) * sqrt(emit);
-            // Concentrate the extra energy at the image of the lamp.
-            // Leave the rough, weak skirt alone to keep unlit decking matte.
-            response = glossy * LAB_REFLECTION * (2.04 + 1.72*smoothstep(0.04,0.38,lobe));
-            // A small luminous strip has little diffuse footprint but can
-            // remain visible at grazing angles well beyond the near field.
-            // Keep a display legible on smooth steel at a grazing angle.
-            // Matte receivers mainly collect diffuse light, not a copy of the screen.
-            // The room tracer already carries the surroundings. Reserve
-            // a local glint for well-aligned lamps. A dry floor does
-            // not mirror the entire wall at a shallow viewing angle.
-            if (!liquid) response*=mix(.32,.71,smoothFilm)*mix(.48,1.20,smoothstep(.025,.72,spec));
-            if (display) response *= mix(.42,.62,smoothFilm);
+            response=glossy*LAB_REFLECTION*(2.04+1.72*smoothstep(.04,.38,lobe));
+            if (liquid && display) response*=.62;
             response *= 1.0 + 0.42*smoothstep(0.70,2.4,range)*smoothstep(0.05,0.42,spec);
         }
         if (weight*max(response,irradiance) < 0.00015) continue;

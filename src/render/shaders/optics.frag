@@ -143,16 +143,40 @@ float water_slope() {
     vec2 page=u.rect.xy+u.rect.zw*v_uv;
     vec4 p=vec4(vec3((page-u.cam.xy)/u.cam.zw,1.)*r.w,1.);
     vec2 xz=vec2(dot(u.world[0],p),dot(u.world[2],p));
-    vec2 slope=pool_waves(xz,u.fluid.x).xy;
+    vec2 slope=interface_waves(xz,u.fluid.x).xy;
     vec2 across=normalize(vec2(u.world[0].x,u.world[2].x)+vec2(.00001,0));
     vec2 offset=vec2(dot(across,slope),dot(vec2(-across.y,across.x),slope));
-    vec2 code=round(clamp(offset*116.+15.,0.,30.));
+    vec2 code=round(clamp(offset*99.+15.,0.,30.));
     return 1.+dot(code,vec2(1.,32.));
 }
 
-// Intersect a short view ray with sparse rising bubbles in world cells.
-// Each layer follows a different current. Occlude against the actual wall
-// before shading a thin rim and a small upper catchlight.
+// A bubble is a thin, curved interface. Its rim catches more light
+// than the centre. The upper arc and the weaker return from the lower
+// wall share the same projected radius and subpixel coverage.
+float bubble(vec3 delta,vec3 dir,vec3 right,vec3 up,float radius,float limit,float farT) {
+    float t=dot(delta,dir);
+    if(t<5. || t>=min(limit,farT)) return 0.;
+    vec2 p=vec2(dot(delta,right),dot(delta,up));
+    p.y*=1.+.09*radius;
+    // Fine entrained air, never lens-sized circles as the eye
+    // crosses a pocket. Fade out above the resolved angular size.
+    float angular=radius/t;
+    if(angular>=.009) return 0.;
+    float aa=max(.028,t*.00124);
+    float outer=radius+aa;
+    if(dot(p,p)>outer*outer) return 0.;
+    float d=length(p);
+    float rim=1.-smoothstep(.0,aa+.19*radius,abs(d-.81*radius));
+    float top=1.-smoothstep(.0,aa+.42*radius,length(p-radius*vec2(-.24,.54)));
+    float sub=1.-smoothstep(.0,aa+.38*radius,length(p-radius*vec2(.17,-.62)));
+    float fade=smoothstep(11.,44.,t)*(1.-smoothstep(.60*farT,farT,t));
+    fade*=(1.-smoothstep(.0045,.009,angular))*smoothstep(0.,radius*2.,limit-t)*min(1.,radius*radius/(aa*aa));
+    return fade*(.37*rim+.94*top+.25*sub);
+}
+
+// Two rising currents with distinct drift and buoyancy. Each air pocket
+// trails smaller beads. Reject the whole cluster before the expensive
+// wobble and shading, and stop at the actual receiver, including water.
 vec3 bubbles() {
     vec4 r=receiver(v_uv);
     if (r.w<=0.) return vec3(0);
@@ -165,41 +189,50 @@ vec3 bubbles() {
     vec3 dir=world/max(.001,limit);
     vec3 right=normalize(vec3(dir.z,0,-dir.x)+vec3(.00001,0,0));
     vec3 up=cross(dir,right);
+    vec3 inv=1./mix(dir,vec3(.00001),lessThan(abs(dir),vec3(.00001)));
     float total=0.;
-    for(int k=0;k<3;k++) {
-        float cell=50.+22.*float(k);
-        vec3 travel=vec3(2.+float(k),19.+10.*float(k),-1.7)*u.fluid.x;
-        vec3 org=eye-travel+float(k)*115.4;
+    for(int k=0;k<2;k++) {
+        float cell=k==0 ? 28. : 48.;
+        float farT=cell*3.9;
+        vec3 current=k==0 ? vec3(1.7,14.,-2.4) : vec3(3.2,26.,-.8);
+        vec3 org=eye-current*u.fluid.x+float(k)*115.4;
         vec3 id=floor(org/cell);
-        vec3 inv=1./mix(dir,vec3(.00001),lessThan(abs(dir),vec3(.00001)));
         vec3 next=((id+step(vec3(0),dir))*cell-org)*inv;
-        for(int j=0;j<7;j++) {
+        for(int j=0;j<8;j++) {
             vec3 h=fract(id*vec3(.1031,.1030,.0973));
             h+=dot(h,h.yxz+33.33);
             vec3 seed=fract((h.xxy+h.yxx)*h.zyx);
-            vec3 delta=(id+.15+.70*seed)*cell-org;
-            delta.xz+=3.*sin(seed.xy*32.+u.fluid.x*vec2(1.67,1.23));
-            float t=dot(delta,dir);
-            if(t>6. && t<limit) {
-                vec2 offset=vec2(dot(delta,right),dot(delta,up));
-                float radius=mix(.45,2.35,seed.x*seed.x);
-                float aa=max(.08,t*.0016);
-                float d=length(offset);
-                float rim=1.-smoothstep(.0,aa+.21*radius,abs(d-.78*radius));
-                float spot=1.-smoothstep(.0,aa+.41*radius,length(offset-radius*vec2(.28,-.46)));
-                float fade=smoothstep(6.,32.,t)*(1.-smoothstep(2.3*cell,3.7*cell,t));
-                total+=fade*min(1.,radius/aa)*(.43*rim+spot);
+            vec3 delta=(id+.23+.54*seed)*cell-org;
+            vec3 miss=delta-dot(delta,dir)*dir;
+            if(dot(miss,miss)<.055*cell*cell) {
+                vec2 drift=sin(seed.xy*32.+u.fluid.x*(vec2(1.45,1.1)+seed.zy*.92));
+                delta.xz+=.046*cell*drift;
+                delta.y+=.024*cell*drift.y;
+                float radius=cell*mix(.0054,.013,seed.x*seed.x);
+                total+=bubble(delta,dir,right,up,radius,limit,farT);
+                if(seed.y>=.45) {
+                    vec3 tail=vec3((seed.z-.5)*.16,-.08-.059*seed.x,(seed.y-.5)*.14);
+                    tail.xz-=.032*drift;
+                    total+=bubble(delta+cell*tail,dir,right,up,radius*.67,limit,farT);
+                    if(seed.z>.39) {
+                        tail.xz=-tail.zx;
+                        tail.y*=.53+.14*drift.x;
+                        total+=bubble(delta+cell*tail,dir,right,up,radius*.59,limit,farT);
+                    }
+                }
             }
             float stepT=min(next.x,min(next.y,next.z));
-            if(stepT>min(limit,cell*3.7)) break;
+            if(stepT>min(limit,farT)) break;
             vec3 axis=step(next,vec3(stepT));
             id+=axis*sign(inv);
             next+=axis*abs(inv)*cell;
         }
     }
-    float beam=1.-smoothstep(.03,.46,length((v_uv-.5)*vec2(1.6,1)));
+    float beam=1.-smoothstep(.03,.47,length((v_uv-.5)*vec2(1.6,1)));
     vec3 sky=textureLod(world_color,page/vec2(384,240),0).rgb;
-    return vec3(.56,.86,.94)*total*(.078+min(.28,.23*u.fluid.z)*beam+.31*max(sky.g,sky.b));
+    vec3 light=vec3(.097,.15,.16)+min(.43,.39*u.fluid.z)*beam*vec3(.81,.94,1.)
+               +.31*min(sky,vec3(.71));
+    return light*total/(1.+.29*total);
 }
 
 void main() {

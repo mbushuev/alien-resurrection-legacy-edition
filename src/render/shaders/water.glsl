@@ -15,8 +15,23 @@ vec3 pool_waves(vec2 p,float seconds) {
 #endif
     vec4 c=cos(phase+.78*sin(phase.yzwx*.54))*weight;
     c*=.8+.2*flow.xyxy;
-    return vec3(dot(c,vec4(.058,-.039,.026,.014)),dot(c,vec4(.037,.014,.021,-.012)),
-                dot(c,vec4(.38,.32,.21,.09)));
+    vec2 slope=vec2(dot(c,vec4(.058,-.039,.026,.014)),dot(c,vec4(.037,.014,.021,-.012)));
+    float height=dot(c,vec4(.38,.32,.21,.09));
+    return vec3(slope,height);
+}
+
+// Short ripples disperse faster than the swell. Modulation by the
+// long crests breaks the regular spacing without per-frame noise.
+// Keep these frequencies out of the underwater caustic calculation.
+vec3 interface_waves(vec2 p,float seconds) {
+    vec3 wave=pool_waves(p,seconds);
+    vec2 phase=vec2(.196*p.x+.113*p.y,-.133*p.x+.255*p.y)
+              +seconds*vec2(2.63,-3.04)+wave.z*vec2(3.1,-2.7);
+    vec2 c=cos(phase);
+    float chop=smoothstep(-.56,.76,wave.z);
+    wave.xy*=1.10+.33*chop;
+    wave.xy+=mat2(.026,.013,-.011,.022)*c*(.32+.68*chop);
+    return wave;
 }
 
 #if !defined(TRACED_WORLD) && !defined(SECTION_PATH)
@@ -26,7 +41,7 @@ vec4 pool_surface(vec3 baked) {
     vec3 metric=vec3(1,max(.5,u.metric_y),1);
     vec3 V=normalize((vec3(0,0,u.eye_z)-v_view_pos.xyz)*metric);
     mat3 basis=mat3(u.cube_axis[0].xyz,u.cube_axis[1].xyz,u.cube_axis[2].xyz);
-    vec3 ripple=pool_waves(v_world_pos.xz,u.fluid.x);
+    vec3 ripple=interface_waves(v_world_pos.xz,u.fluid.x);
     vec3 N=normalize((basis*vec3(ripple.x,1,ripple.y))/metric);
     if(dot(N,V)<0.) N=-N;
     float nv=clamp(dot(V,N),0.,1.);
@@ -60,9 +75,13 @@ vec4 pool_surface(vec3 baked) {
     }
     float angle=fresnel+.42*internal;
     float fill=dot(baked,vec3(.24,.57,.19));
-    float crest=smoothstep(.23,.89,ripple.z);
-    vec3 film=vec3(.56,.86,1.)*sqrt(fill)*(.067+.148*angle)*(.84+.55*ripple.z+.69*crest);
-    float opacity=clamp(.125+.48*fresnel+.20*internal,.08,.62);
+    // Grazing light traces the crest. A face-on view stays clear
+    // enough to see the actual submerged structure through the sheet.
+    float crest=smoothstep(.14,.86,ripple.z);
+    float slope=smoothstep(.028,.125,length(ripple.xy));
+    vec3 film=vec3(.63,.88,.96)*sqrt(fill)*(.081+.23*angle)
+             *(.66+.29*ripple.z+.74*crest+1.16*crest*slope);
+    float opacity=clamp(.11+.57*fresnel+.23*internal,.08,.68);
     return vec4(film+source/(1.+1.6*source),opacity);
 }
 #endif
