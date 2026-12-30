@@ -4381,7 +4381,7 @@ static SDL_GPUTexture *light_target(uint32_t w, uint32_t h, SDL_GPUTextureFormat
 }
 
 static bool prepare_glow(const DisplayInfo *d, SDL_GPUTexture **coverage,
-                         SDL_GPUTexture **reflection) {
+                         SDL_GPUTexture **reflection, bool *optics) {
     if (!g_modern_lighting || (!g_contrast_lighting && !g_lens_flares) || !d->enabled || d->rgb24 || movie_inset() ||
         hd_screen_is_active() || !lighting_scene())
         return false;
@@ -4428,14 +4428,7 @@ static bool prepare_glow(const DisplayInfo *d, SDL_GPUTexture **coverage,
     }
     SDL_GPUColorTargetInfo ct = {.texture = H.optics, .cycle = false,
         .load_op = SDL_GPU_LOADOP_CLEAR, .store_op = SDL_GPU_STOREOP_STORE};
-    SDL_GPURenderPass *rp = SDL_BeginGPURenderPass(H.cmd, &ct, 1, NULL);
-    SDL_BindGPUGraphicsPipeline(rp, H.optics_pipe);
-    SDL_GPUTextureSamplerBinding ts[] = {
-        {g_lens_flares ? H.streaks : H.glow[0], H.linear},
-        {H.glow[2], H.linear},
-        {surface ? H.receivers[page].color : H.glow[0], H.nearest},
-        {surface ? H.receivers[page].scene : H.glow[0], H.linear}};
-    SDL_BindGPUFragmentSamplers(rp, 0, ts, 4);
+    SDL_GPURenderPass *rp;
     float params[28] = {(float)(d->x % 384), (float)d->y, (float)d->w, (float)d->h,
                         0, 0, 0, 0, surface && g_contrast_lighting ? H.receivers[page].inv_fade : 0, (float)g_lens_flares,
                         surface ? H.receivers[page].panels.metric_y : 1, (float)!g_disable_light_bounce};
@@ -4452,10 +4445,24 @@ static bool prepare_glow(const DisplayInfo *d, SDL_GPUTexture **coverage,
     float fade=params[8];
     if (g_ray_tracing && surface && H.receivers[page].traced)
         params[8]=0; // world AO and diffuse tracing replace screen contact
-    SDL_PushGPUFragmentUniformData(H.cmd, 0, params, sizeof params);
+    // Mirror optics.frag main. A dry, traced frame with no diffraction
+    // has zero RGB and no displacement. Do not write or read the old
+    // target in this case, including on the first frame out of water.
+    *optics=params[8]>0 || params[9]>0 || params[25]>0 || params[27]>0;
+    if (*optics) {
+        rp = SDL_BeginGPURenderPass(H.cmd, &ct, 1, NULL);
+        SDL_BindGPUGraphicsPipeline(rp, H.optics_pipe);
+        SDL_GPUTextureSamplerBinding ts[] = {
+            {g_lens_flares ? H.streaks : H.glow[0], H.linear},
+            {H.glow[2], H.linear},
+            {surface ? H.receivers[page].color : H.glow[0], H.nearest},
+            {surface ? H.receivers[page].scene : H.glow[0], H.linear}};
+        SDL_BindGPUFragmentSamplers(rp, 0, ts, 4);
+        SDL_PushGPUFragmentUniformData(H.cmd, 0, params, sizeof params);
+        SDL_DrawGPUPrimitives(rp, 3, 1, 0, 0);
+        SDL_EndGPURenderPass(rp);
+    }
     params[8]=fade;
-    SDL_DrawGPUPrimitives(rp, 3, 1, 0, 0);
-    SDL_EndGPURenderPass(rp);
     SDL_GPUTexture *traced = surface ? trace_room(page,params) : NULL;
     if (surface && g_contrast_lighting && !g_disable_room_relight &&
         (H.receivers[page].panels.count > 0 || traced)) {
@@ -4497,7 +4504,7 @@ static bool prepare_glow(const DisplayInfo *d, SDL_GPUTexture **coverage,
 
 typedef struct {
     SDL_GPUTexture *coverage, *reflection;
-    bool glow;
+    bool glow, optics;
 } SceneLight;
 
 static SDL_GPUTexture *color_texture(SDL_GPUTextureFormat fmt, Uint32 w, Uint32 h) {
@@ -4590,14 +4597,16 @@ static void display_pass(SDL_GPUTexture *target, SDL_GPUGraphicsPipeline *pipe,
             dw = dh * aspect;
         }
         if (!H.calibration && hd_text_has_frame_draws()) {
-            hd_text_prepare(H.dev, H.cmd, dw, dh, d.w, d.h,
-                            g_ws_wide_display && !d.rgb24);
-            hd_ready = true;
+            // A queued HUD can be suppressed by a scene transition.
+            // Only allocate a compositing pass for actual geometry.
+            hd_ready = hd_text_prepare(H.dev, H.cmd, dw, dh, d.w, d.h,
+                                       g_ws_wide_display && !d.rgb24);
         }
     }
     SDL_GPUTexture *coverage=ready ? ready->coverage : NULL;
     SDL_GPUTexture *reflection=ready ? ready->reflection : NULL;
-    bool glow=ready ? ready->glow : prepare_glow(&d, &coverage, &reflection);
+    bool optics=ready && ready->optics;
+    bool glow=ready ? ready->glow : prepare_glow(&d, &coverage, &reflection, &optics);
     SDL_GPUColorTargetInfo ct = {.texture = target,
                                  .clear_color = {0, 0, 0, 1},
                                  .load_op = SDL_GPU_LOADOP_CLEAR,
@@ -4618,7 +4627,7 @@ static void display_pass(SDL_GPUTexture *target, SDL_GPUGraphicsPipeline *pipe,
             {H.vram, H.linear},
             {glow ? H.glow[1] : H.vram, H.linear},
             {glow ? H.glow[3] : H.vram, H.linear},
-            {glow ? H.optics : H.vram, H.linear},
+            {optics ? H.optics : H.vram, H.linear},
             {coverage ? coverage : H.vram, H.linear},
             {reflection ? reflection : H.vram, H.linear}};
         SDL_BindGPUFragmentSamplers(rp, 0, ts, 6);
@@ -4638,7 +4647,8 @@ static void display_pass(SDL_GPUTexture *target, SDL_GPUGraphicsPipeline *pipe,
         u.levels[0]=color->peak; u.levels[1]=color->paper;
         u.levels[2]=0.01f*color->knee; u.levels[3]=exp2f(0.05f*color->black);
         u.gain[0]=exp2f(0.1f*color->exposure);
-        if(reflection && d.x/384<2 && H.receivers[d.x/384].liquid) u.fx|=65536u;
+        if(optics) u.fx|=262144u;
+        if(optics && reflection && d.x/384<2 && H.receivers[d.x/384].liquid) u.fx|=65536u;
         // Sample the game's own per-line water displacement, using
         // pairs of offsets per vec4. No procedural second camera wave.
         if (glow && g_contrast_lighting && g_modern_lighting && g_pgxp_world &&
@@ -4842,7 +4852,7 @@ void render_present(void) {
                 hd_screen_update(g_vram,d.x,d.y,d.w,d.h,d.rgb24,g_ws_enabled && g_ws_aspect>1.45f);
                 if (g_pgxp && g_pgxp_cpu && !g_ws_enabled && !H.cfg.software)
                     gpu_active_area(&d);
-                light.glow=prepare_glow(&d,&light.coverage,&light.reflection);
+                light.glow=prepare_glow(&d,&light.coverage,&light.reflection,&light.optics);
                 ready=&light;
             }
             present_split(&at, &H.timing.light_us);

@@ -2964,17 +2964,17 @@ void hd_text_chapter(SDL_GPUDevice *dev, SDL_GPUCommandBuffer *cmd, float w, flo
     upload_text(dev,cmd);
 }
 
-void hd_text_prepare(SDL_GPUDevice *dev, SDL_GPUCommandBuffer *cmd,
+bool hd_text_prepare(SDL_GPUDevice *dev, SDL_GPUCommandBuffer *cmd,
                      float vp_w, float vp_h, int disp_w, int disp_h,
                      bool widescreen_43_safe) {
     T.nverts = 0;
     T.nbatches = 0;
-    if (auriga_shot || !hd_text_has_frame_draws()) return;
+    if (auriga_shot || !hd_text_has_frame_draws()) return false;
 
     if (hd_screen_is_active()) {
         emit_2k_screen(vp_w, vp_h);
         upload_text(dev, cmd);
-        return;
+        return T.nverts && T.nbatches;
     }
 
     float dw = (float)(disp_w > 0 ? disp_w : 320);
@@ -3225,6 +3225,7 @@ void hd_text_prepare(SDL_GPUDevice *dev, SDL_GPUCommandBuffer *cmd,
     emit_stage4_hud(vp_w, vp_h, dw, dh);
 
     upload_text(dev, cmd);
+    return T.nverts && T.nbatches;
 }
 
 void hd_text_draw(SDL_GPURenderPass *rp, SDL_GPUCommandBuffer *cmd,

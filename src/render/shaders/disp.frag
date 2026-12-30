@@ -187,7 +187,7 @@ vec3 hdr_scene(vec3 code,vec2 uv) {
         vec3 glow=.70*texture(glow_near,uv).rgb+.50*texture(glow_wide,uv).rgb;
         float relief=mix(.13,1.,smoothstep(.015,.26,peak));
         lighting=visible*(glow*(1.65*LAB_BLOOM*u.glow)*(1.-.97*smoothstep(.1,.4,sat))
-                  +texture(optics,uv).rgb*mix(.58,1.,relief));
+                  +((u.fx&262144u)!=0u ? texture(optics,uv).rgb : vec3(0))*mix(.58,1.,relief));
         if((u.fx&4u)!=0u) reflected=visible*texture(reflections,uv).rgb;
     }
     // Translate deltas authored in display codes into linear light at
@@ -251,7 +251,7 @@ void main() {
     }
     if ((u.fx & 1u) != 0u) {
         vec3 original = o_col.rgb;
-        vec4 lens = texture(optics, v_uv);
+        vec4 lens = (u.fx&262144u)!=0u ? texture(optics, v_uv) : vec4(0);
         // Redistribute the same energy towards the emitter. Keep the wide
         // tail weak in shadows so a bright door preserves the dark corridor.
         vec3 halo = 0.70 * texture(glow_near, v_uv).rgb + 0.50 * texture(glow_wide, v_uv).rgb;
