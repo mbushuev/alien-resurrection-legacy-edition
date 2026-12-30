@@ -279,6 +279,7 @@ static void write_shot(const char *path, bool vram) {
         if (render_capture(&rgb, &w, &h)) {
             png_write_rgb(path, rgb, w, h);
             free(rgb);
+            if (opt.hdr_proof && !render_write_hdr(path)) fatal("HDR capture failed for %s", path);
         }
     } else {
         DisplayInfo d;
@@ -2111,7 +2112,7 @@ static void parse_args(int argc, char **argv) {
                    "  --auriga        live cinematic through campaign sections (US disc)\n"
                    "  --auriga-study  separate fog and moving point light study\n"
                    "  --output auto|sdr|scrgb|pq  requested display encoding, falls back to SDR\n"
-                   "  --hdr-proof       --auriga-capture with linear FP16 data and SDR previews\n"
+                   "  --hdr-proof       linear FP16 + SDR previews for --auriga-capture or headless --shot\n"
                    "  --calibration     display OLED reference patches\n"
                    "  --auriga-displays  10 s chase then 18 s hall monitor and reflection study\n"
                    "  --auriga-stress  pursuit and explosion (21 s)\n"
@@ -2780,7 +2781,8 @@ int main(int argc, char **argv) {
         if (!strncmp(argv[i],"--auriga",8)) { auriga_preset();break; }
     }
     parse_args(argc, argv);
-    if (opt.hdr_proof && !auriga_capture) fatal("--hdr-proof requires --auriga-capture");
+    if (opt.hdr_proof && !auriga_capture && (!opt.headless || opt.software || !opt.nshots))
+        fatal("--hdr-proof requires --auriga-capture or --headless --renderer hw --shot");
     if (auriga_report_dir) {
         if (!auriga_show || !opt.save_dir || opt.software || opt.pace_test ||
             opt.trace_perf || opt.nshots || opt.nstates || opt.npokes || opt.record.count ||

@@ -16,7 +16,7 @@ layout(set = 3, binding = 0) uniform DUni {
     float scale; uint rgb24; uint filter_id; uint downsample;
     vec2 output_size; float glow; uint fx;
     vec4 levels; // peak nits, paper white nits, knee, near black multiplier
-    vec4 gain;   // manual linear exposure
+    vec4 gain;   // manual linear exposure, normalized camera matte
     vec4 warp[32]; // original underwater offsets at four-line intervals
 } u;
 #include "common.glsl"
@@ -196,7 +196,10 @@ vec3 hdr_scene(vec3 code,vec2 uv) {
     float room=1.-max3(code);
     vec3 base=linear_srgb(code);
     vec3 halo=max(linear_srgb(code+lighting*room)-base,vec3(0));
-    vec3 spec=linear_srgb(code+reflected*(0.96*room/(room+max(.23,max3(reflected)))))-base;
+    // Favour faint returns. Bright panels retain their existing limit.
+    float energy=max3(reflected);
+    float response=1.10-.14*smoothstep(.08,.30,energy);
+    vec3 spec=linear_srgb(code+reflected*(response*room/(room+max(.23,energy))))-base;
     vec3 ambient=sane(base+halo+spec);
     vec3 low=ambient;
     if((u.fx&8u)!=0u) {
@@ -207,7 +210,7 @@ vec3 hdr_scene(vec3 code,vec2 uv) {
         vec3 graded=clamp(grade_scene(encode_srgb(ambient),uv),0.,1.);
         low=linear_srgb(graded);
         float p=max3(graded);
-        float target=pow(p,2.34)*mix(.54,1.,smoothstep(.025,.46,p));
+        float target=pow(p,2.29)*mix(.61,1.,smoothstep(.025,.46,p));
         low*=target/max(1e-7,max3(low));
     }
     vec3 hot=linear_srgb(unpack_light(code))+halo+max(vec3(0),spec);
@@ -243,6 +246,12 @@ vec2 underwater_uv(vec2 uv) {
 void main() {
     v_uv=(u.fx&131072u)!=0u ? underwater_uv(screen_uv) : screen_uv;
     resolve_scene();
+    // Keep the native overlay (including subtitles) outside the aperture.
+    // No scene glow, wet floor or highlight reconstruction in the bars.
+    if (min(screen_uv.y,1.-screen_uv.y)<u.gain.y) {
+        if ((u.fx&64u)!=0u) o_col.rgb=linear_srgb(o_col.rgb)*u.levels.y;
+        return;
+    }
     if ((u.fx&192u)==192u) {
         vec3 scene=hdr_scene(clamp(o_col.rgb,0.,1.),v_uv);
         if ((u.fx&32u)!=0u) scene*=pow(float((u.fx>>8u)&255u)/255.,2.2);

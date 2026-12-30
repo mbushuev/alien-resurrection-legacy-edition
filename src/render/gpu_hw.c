@@ -250,7 +250,7 @@ typedef struct {
  * Cache only the variants used in this session. In particular switching
  * back on D3D12 should not compile all the lighting shaders a second time. */
 typedef struct {
-    SDL_GPUGraphicsPipeline *draw_pipe[2][5], *s6_pipe[2][5], *water[2], *traced_world, *opaque_depth, *traced_visible;
+    SDL_GPUGraphicsPipeline *draw_pipe[2][6], *s6_pipe[2][5], *water[2], *traced_world, *opaque_depth, *traced_visible;
     SDL_GPUGraphicsPipeline *reflect_world, *reflect_visible;
     SDL_GPUGraphicsPipeline *image_pipe, *blit_pipe;
 } PipelineSet;
@@ -280,6 +280,8 @@ static struct {
     Uint32 dl_bytes;
     bool depth_clear;
     uint64_t depth_frame;
+    // The page being scanned out can lag behind the draw by a field.
+    struct { uint64_t flip; uint16_t section; bool packed; float matte; } world[2];
     SDL_GPUTexture *vram, *vram_read, *upload, *tmp, *offscreen;
     int off_w, off_h;
     SDL_GPUBuffer *vbuf;
@@ -431,6 +433,8 @@ static SDL_GPUShader *make_shader(const ShaderBlob *b, SDL_GPUShaderStage stage,
     return make_shader_ex(b, stage, samplers, 0, uniforms);
 }
 
+enum { BLEND_MIST = 4 };
+
 static SDL_GPUColorTargetBlendState blend_state(int mode) {
     SDL_GPUColorTargetBlendState b = {0};
     if (mode < 0)
@@ -440,6 +444,14 @@ static SDL_GPUColorTargetBlendState blend_state(int mode) {
     b.dst_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ZERO;
     b.alpha_blend_op = SDL_GPU_BLENDOP_ADD;
     switch (mode) {
+    case BLEND_MIST:
+        // Only the particle atlas in a shoulder-encoded HDR scene.
+        // C' = C * (1 - density) + scatter * density. Overlapping
+        // puffs converge on diffuse light instead of encoding a lamp.
+        b.src_color_blendfactor = SDL_GPU_BLENDFACTOR_CONSTANT_COLOR;
+        b.dst_color_blendfactor = SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_COLOR;
+        b.color_blend_op = SDL_GPU_BLENDOP_ADD;
+        break;
     case 0:
         b.src_color_blendfactor = SDL_GPU_BLENDFACTOR_CONSTANT_COLOR;
         b.dst_color_blendfactor = SDL_GPU_BLENDFACTOR_CONSTANT_COLOR;
@@ -2079,10 +2091,27 @@ static bool title_background(void) {
            mem_r32(0x800A4630u)==UINT32_MAX && !movie_inset();
 }
 
+// A scripted level camera can own the entire view without a HUD or a
+// living player. Only admit a resident campaign scene, never a movie.
+static bool campaign_camera(void) {
+    if (g_region!=REGION_USA || !g_camera.view_valid || !g_camera.h || movie_inset()) return false;
+    unsigned level=mem_r8(0x800A4612u);
+    // hd_screen_update runs at presentation. At draw time it can still
+    // describe the previous load screen, especially on sparse captures.
+    return level>=1 && level<=12;
+}
+
 static bool lighting_scene(void) {
     if (g_region==REGION_USA && mem_r16(0x800A4610u)!=2) return false;
-    return stage4_is_gameplay_live() || title_background() ||
+    return stage4_is_gameplay_live() || title_background() || campaign_camera() ||
            (g_path_tracing && g_legacy_demo && mem_r32(0x800A48C4u) && !movie_inset());
+}
+
+static bool packed_page(const DisplayInfo *d) {
+    unsigned page=(unsigned)d->x/384;
+    return page<2 && H.world[page].packed &&
+        (g_region!=REGION_USA || H.world[page].section==mem_r16(0x800A4612u)) &&
+        g_gpu_flip_counter-H.world[page].flip<=2;
 }
 
 static void receiver_pass(uint32_t at, bool clear, bool coverage, bool liquid) {
@@ -2655,6 +2684,32 @@ static void skin_normals(void) {
     }
 }
 
+// The guest mattes its camera by subtracting white across both edges.
+// Bloom and reflections are composited later. Derive the live aperture
+// from the actual pair of quads, including replayed frames and pans.
+static float camera_matte(const DrawCmd *d) {
+    if (d->blend!=2 || d->image || d->count!=12 || d->sy!=0 || d->sw<320) return 0;
+    const HwVertex *v=H.verts+d->first;
+    float top=0, bottom=(float)d->sh;
+    for (int i=0;i<12;i++) {
+        if ((v[i].info[0]&(1u<<16)) || v[i].r!=255 || v[i].g!=255 || v[i].b!=255 ||
+            (v[i].x!=d->sx && v[i].x!=d->sx+d->sw)) return 0;
+        float y=v[i].y;
+        if (y<d->sh*.5f) top=fmaxf(top,y);
+        else bottom=fminf(bottom,y);
+    }
+    if (top<=0 || bottom<=top || top+bottom!=d->sh) return 0;
+    // All eight corners must be present. A partial fade or one bright
+    // strip should never mask the surrounding scene.
+    unsigned corners=0;
+    for (int i=0;i<12;i++) {
+        float y=v[i].y;
+        unsigned row=y==0 ? 0 : y==top ? 1 : y==bottom ? 2 : y==d->sh ? 3 : 4;
+        corners|=1u<<(row*2+(v[i].x!=d->sx));
+    }
+    return corners==255 ? top/d->sh : 0;
+}
+
 static void flush_draws(void) {
     if (!H.ndraws) {
         H.nverts = 0;
@@ -2667,13 +2722,29 @@ static void flush_draws(void) {
     H.warm_draws += H.ndraws;
     bool use_s6_any = false;
     bool has_world_3d = false, has_weapon = false, has_water = false, has_skin = false;
+    bool packed = wide_frame() && g_modern_lighting && lighting_scene() &&
+                  !title_background() && !movie_inset();
     if (g_modern_lighting && H.light_ssbo && H.light_tb && H.variants[H.samples].s6_pipe[0][0]) {
         for (uint32_t i = 0; i < H.ndraws; i++) {
             DrawCmd *d = &H.draws[i];
+            if (d->layer==LAYER_UI_2D && (unsigned)d->sx<768 &&
+                H.world[d->sx/384].flip==g_gpu_flip_counter) {
+                float matte=camera_matte(d);
+                if (matte>0) H.world[d->sx/384].matte=matte;
+            }
             if (!d->image && d->count && (H.verts[d->first].info[0]&COAT_ORGANIC)) has_skin=true;
             if (!d->image && (d->layer == LAYER_WORLD_3D || d->layer == LAYER_WATER || d->layer == LAYER_VIEWMODEL_3D)) {
                 use_s6_any = true;
                 if (d->layer==LAYER_WATER) has_water=true;
+                if (d->layer==LAYER_WORLD_3D && (unsigned)d->sx<768 && d->sy<240) {
+                    unsigned page=d->sx/384;
+                    if (H.world[page].flip!=g_gpu_flip_counter || H.world[page].packed!=packed) {
+                        H.world[page].flip=g_gpu_flip_counter;
+                        H.world[page].section=g_region==REGION_USA ? mem_r16(0x800A4612u) : 0;
+                        H.world[page].packed=packed;
+                        H.world[page].matte=0;
+                    }
+                }
                 if (d->layer != LAYER_VIEWMODEL_3D) has_world_3d = true;
                 else has_weapon = true;
             }
@@ -2697,6 +2768,13 @@ static void flush_draws(void) {
                 v->r=rgb&255;
                 v->g=(rgb>>8)&255;
                 v->b=(rgb>>16)&255;
+                // Keep the internal curl visible through several layers.
+                // Density is carried by the same modulated sprite RGB.
+                if (packed && g_region==REGION_USA) {
+                    v->r=(5*v->r+4)/8;
+                    v->g=(5*v->g+4)/8;
+                    v->b=(5*v->b+4)/8;
+                }
             }
         }
     }
@@ -2921,25 +2999,32 @@ static void flush_draws(void) {
             cur_blend = -2;
             cur_pass = 99;
         }
-        if (d->blend != cur_blend || d->depth != cur_depth) {
+        int blend=d->blend;
+        if (packed && g_region==REGION_USA && blend==1 && d->pass==2 &&
+            d->layer==LAYER_TRANSPARENT_3D && fx_smoke(H.verts[d->first].info[0],H.verts[d->first].info[1]))
+            blend=BLEND_MIST;
+        if (blend != cur_blend || d->depth != cur_depth) {
             cur_depth = d->depth;
             SDL_GPUGraphicsPipeline *pipe = want_s6
                 ? H.variants[H.samples].s6_pipe[cur_depth][d->blend + 1]
-                : H.variants[H.samples].draw_pipe[cur_depth][d->blend + 1];
+                : H.variants[H.samples].draw_pipe[cur_depth][blend + 1];
             if (want_s6==3) pipe=H.variants[H.samples].water[cur_depth];
             if (bound_traced_world) {
                 if (reflected) pipe = bound_visible ? set->reflect_visible : set->reflect_world;
                 else pipe = bound_visible ? set->traced_visible : set->traced_world;
             }
             SDL_BindGPUGraphicsPipeline(rp, pipe);
-            if (d->blend == 0) {
+            if (blend==BLEND_MIST) {
+                SDL_FColor k={.685f,.685f,.685f,1.f};
+                SDL_SetGPUBlendConstants(rp,k);
+            } else if (blend == 0) {
                 SDL_FColor k = {0.5f, 0.5f, 0.5f, 0.5f};
                 SDL_SetGPUBlendConstants(rp, k);
             } else if (d->blend == 3) {
                 SDL_FColor k = {0.25f, 0.25f, 0.25f, 0.25f};
                 SDL_SetGPUBlendConstants(rp, k);
             }
-            cur_blend = d->blend;
+            cur_blend = blend;
         }
         if (d->pass != cur_pass) {
             if (want_s6) {
@@ -2968,7 +3053,7 @@ static void flush_draws(void) {
                 sfu.light_count = s6->light_count;
                 sfu.cell_count = want_s6 != 2 ? s6->cell_count : 0;
                 sfu.flags = STAGE6_F_ENABLE_LIGHTING;
-                if (wide_frame() && want_s6==1 && lighting_scene() && !title_background() && !movie_inset())
+                if (packed && want_s6==1)
                     sfu.flags|=512u;
                 if (g_contrast_lighting) sfu.flags |= STAGE6_F_CONTRAST;
                 if (!g_disable_light_specular) sfu.flags |= STAGE6_F_ENABLE_SPECULAR;
@@ -3079,7 +3164,10 @@ static void push_draw(SDL_GPUTexture *cached, SDL_GPUTexture *material, RenderLa
     if (H.ndraws) {
         DrawCmd *l = &H.draws[H.ndraws - 1];
         if (!l->image && l->cached == cached && l->material == material && l->layer == layer && l->depth == depth && l->blend == blend && l->pass == pass && l->sx == sx && l->sy == sy &&
-            l->sw == sw && l->sh == sh && l->first + l->count == first) {
+            l->sw == sw && l->sh == sh && l->first + l->count == first &&
+            (blend!=1 || pass!=2 || layer!=LAYER_TRANSPARENT_3D ||
+             fx_smoke(H.verts[first].info[0],H.verts[first].info[1])==
+             fx_smoke(H.verts[l->first].info[0],H.verts[l->first].info[1]))) {
             l->count += count;
             return;
         }
@@ -3943,6 +4031,7 @@ static void hw_vram_reload(void) {
     H.shadow_clear = true;
     H.loading_fields=0;
     H.map=H.direct_count=H.path_count=H.probe_phase=0;
+    memset(H.world,0,sizeof H.world);
     H.receivers[0].valid=H.receivers[1].valid=false;
     upload_rect(0, 0, VRAM_W, VRAM_H, false);
     H.dirty = false;
@@ -4790,7 +4879,15 @@ static void display_pass(SDL_GPUTexture *target, SDL_GPUGraphicsPipeline *pipe,
         }
         if(linear && !H.movie_frame) u.fx|=64u;
         if(!d.rgb24 && !movie_inset() && !hd_screen_is_active() && lighting_scene() &&
-           g_modern_lighting && !title_background()) u.fx|=128u;
+           g_modern_lighting && !title_background() && (!linear || packed_page(&d))) u.fx|=128u;
+        if ((u.fx&128u) && (unsigned)d.x<768 && g_gpu_flip_counter-H.world[d.x/384].flip<=2)
+            u.gain[1]=H.world[d.x/384].matte;
+        if (g_trace_lighting)
+            LOGI("colour","flip=%u level=%04x state=%u map=%x live=%d cam=%d page=%d movie=%d hd=%d hdr=%d scene=%d",
+                 (unsigned)g_gpu_flip_counter, g_region==REGION_USA ? mem_r16(0x800A4612u) : 0,
+                 g_region==REGION_USA ? mem_r16(0x800A4610u) : 0,
+                 mem_r32(rg(0x800A48C4u)), stage4_is_gameplay_live(), g_camera.view_valid,
+                 d.x, d.rgb24 || movie_inset(), hd_screen_is_active(), !!(u.fx&64u), !!(u.fx&128u));
         if(auriga_shot) u.fx|=32u|((uint32_t)(255.f*auriga_fade())<<8);
         SDL_PushGPUFragmentUniformData(H.cmd, 0, &u, sizeof u);
         SDL_DrawGPUPrimitives(rp, 3, 1, 0, 0);
@@ -5232,7 +5329,7 @@ static void init_draw_pipelines(void) {
     SDL_GPUShader *vs = make_shader(&k_draw_vert, SDL_GPU_SHADERSTAGE_VERTEX, 0, 1);
     SDL_GPUShader *fs = make_shader(&k_draw_frag, SDL_GPU_SHADERSTAGE_FRAGMENT, 2, 1);
     for (int z = 0; z <= (H.depth != NULL); z++)
-        for (int m = -1; m < 4; m++)
+        for (int m = -1; m <= BLEND_MIST; m++)
             H.variants[H.samples].draw_pipe[z][m + 1] = make_draw_pipeline(vs, fs, blend_state(m), z != 0, m == -1);
     SDL_ReleaseGPUShader(H.dev, fs);
     fs = make_shader(&k_hd_frag, SDL_GPU_SHADERSTAGE_FRAGMENT, 1, 0);
@@ -5297,6 +5394,7 @@ static bool replace_targets(int scale, int requested) {
     H.depth = depth;
     H.depth_clear = depth != NULL;
     H.path_count=0;
+    memset(H.world,0,sizeof H.world);
     H.receivers[0].valid = H.receivers[1].valid = false;
     H.S = scale;
     H.samples = samples;
@@ -5640,6 +5738,9 @@ void render_shutdown(void) {
                 if (set->draw_pipe[z][m]) SDL_ReleaseGPUGraphicsPipeline(H.dev,set->draw_pipe[z][m]);
                 if (set->s6_pipe[z][m]) SDL_ReleaseGPUGraphicsPipeline(H.dev,set->s6_pipe[z][m]);
             }
+        for (int z=0;z<2;++z)
+            if (set->draw_pipe[z][BLEND_MIST+1])
+                SDL_ReleaseGPUGraphicsPipeline(H.dev,set->draw_pipe[z][BLEND_MIST+1]);
         if (set->image_pipe) SDL_ReleaseGPUGraphicsPipeline(H.dev,set->image_pipe);
         if (set->blit_pipe) SDL_ReleaseGPUGraphicsPipeline(H.dev,set->blit_pipe);
     }

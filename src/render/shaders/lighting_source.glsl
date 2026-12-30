@@ -79,7 +79,7 @@ if (beam) {
         // face-on panels without starving the tunnel sides.
         float side = 1.0-smoothstep(0.48,0.96,face_cos);
         float flood = mix(0.25+0.20*side, 0.115, reach);
-        float peak = mix(1.035+0.22*side,1.62,reach);
+        float peak = mix(1.21+0.23*side,1.92,reach);
         // Preserve the central hot spot. Keep a wider pool
         // in the short, unlit part of a corridor.
         float shade = 1.0-smoothstep(0.06,0.32,dot(albedo*room_base,luma_weights));
