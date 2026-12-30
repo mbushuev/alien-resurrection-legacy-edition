@@ -37,6 +37,7 @@
 #include "effect_light.h"
 #include "light_cell.h"
 #include "panel_priority.h"
+#include "panel_bounds.h"
 #include "texcache.h"
 #include "ray_scene.h"
 #include "section_scene.h"
@@ -1227,6 +1228,7 @@ static void upload_faces(void *out,const void *src,size_t bytes,size_t header) {
 // The 64x64 coverage and texels are always refreshed by pack_room.
 typedef struct {
     uint8_t face[RAY_LIMIT][offsetof(RayFace,cut)];
+    PanelBounds bounds[(RAY_LIMIT+PANEL_GROUP-1)/PANEL_GROUP];
     unsigned count, solid, generation;
     bool shadow;
 } CasterPose;
@@ -1245,7 +1247,12 @@ static bool same_casters(int page, unsigned count, unsigned solid) {
     p->count=count;
     p->solid=solid;
     p->generation=H.section_generation;
-    if (!same) p->shadow=false;
+    if (!same) {
+        p->shadow=false;
+        for (unsigned i=0;i<count;i+=PANEL_GROUP)
+            panel_bounds(&p->bounds[i/PANEL_GROUP],H.tree->face+i,
+                         count-i<PANEL_GROUP ? count-i : PANEL_GROUP);
+    }
     return same;
 }
 
@@ -1921,13 +1928,26 @@ static void panel_shadows(int page, uint32_t at, bool reset) {
         SDL_PushGPUFragmentUniformData(H.cmd,0,params,sizeof params);
     }
     for (int i=0;i<(int)u->count;++i) {
+        // Only restrict the live pass after the static depth copy.
+        const CasterPose *p=poses+page;
+        PanelSpan spans[2]={{0,H.receivers[page].ray_vertices/3}};
+        unsigned ranges=1;
+        if (local && !reset && !section && g_path_tracing && H.section &&
+            g_rt_hardware && spans[0].count==p->count) {
+            ranges=panel_spans(p->bounds,p->count,views[i],spans);
+            if (!ranges) continue;
+        }
         SDL_GPUViewport vp={(i%PANEL_COLS)*PANEL_TILE,(i/PANEL_COLS)*PANEL_TILE,
                             PANEL_TILE,PANEL_TILE,0,1};
         SDL_SetGPUViewport(rp,&vp);
         struct { float m[16]; uint32_t page_mask, pad[3]; } v={.page_mask=1u<<(29+page)};
         memcpy(v.m,views[i],sizeof v.m);
         SDL_PushGPUVertexUniformData(H.cmd,0,&v,world ? sizeof v.m : sizeof v);
-        if (!world || local) SDL_DrawGPUPrimitives(rp,world ? H.receivers[page].ray_vertices : H.nverts,1,0,0);
+        if (!world) SDL_DrawGPUPrimitives(rp,H.nverts,1,0,0);
+        else if (local) {
+            for (unsigned j=0;j<ranges;++j)
+                SDL_DrawGPUPrimitives(rp,3*spans[j].count,1,3*spans[j].start,0);
+        }
         if (section) {
             SDL_BindGPUGraphicsPipeline(rp,H.section_pipe);
             SDL_BindGPUVertexStorageBuffers(rp,0,&H.section,1);

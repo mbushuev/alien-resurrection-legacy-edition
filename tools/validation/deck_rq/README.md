@@ -1,13 +1,15 @@
 # Steam Deck backend comparison
 
-This is a private Linux comparison host for the RebornSetup-1647479-x86_64.AppImage kit. It reuses the locally compiled game archive. Keep the executable, kit, user data and captures private. Normal builds support the same optional Vulkan module. Never register rq.json or install rq.so globally.
+This is a private Linux comparison host for the RebornSetup-1647479-x86_64.AppImage kit. It builds the production game host from source and uses the kit for Zig and ImGui. Keep the executable, kit, user data and captures private. Normal builds support the same optional Vulkan module. Never register rq.json or install rq.so globally.
 
 ## Build on the Deck
 
-Use a fresh scratch directory outside both the game and source trees. Supply the existing game location, the directory of the extracted AppImage and an include folder containing SDL3, vulkan and vk_video headers. The test used SDL 3.4.18, Vulkan SDK 1.4.350.0 and the AppImage's Zig 0.14.1. System commands needed include git, nm, python3, glslangValidator and spirv-val. Reproduction settings, commands for making lead.state and measurements are in [the research notes](../../../docs/research/2026-12-29-deck-render.md).
+Use a fresh scratch directory outside both the game and source trees. Supply the existing game location, the directory of the extracted AppImage and an include folder containing SDL3, vulkan and vk_video headers. The test used SDL 3.4.18, Vulkan SDK 1.4.350.0 and the AppImage's Zig 0.14.1. Export the file list and override table with CMake on the source host. Copy this directory to the Deck together with the same source revision. A new translation needs Python 3 and the player's local US disc. Reproduction settings, commands for making lead.state and measurements are in [the research notes](../../../docs/research/2026-12-29-deck-render.md).
 
 ```sh
-# Set GAME, APPDIR, SDK, QA and REPO to absolute paths first.
+# On the source host from the repo root, with a new absolute output path:
+cmake "-DOUT=$MANIFEST" -P tools/validation/deck_rq/export.cmake
+# On Deck set GAME, APPDIR, SDK, QA, DISC, MANIFEST and REPO to absolute paths.
 set -eu
 umask 077
 cd "$QA"
@@ -17,7 +19,7 @@ mkdir -p tmp data conf cache state
 test ! -e config.ini
 cp "$HOME/.local/share/AlienResurrectionReborn/config.ini" .
 lab="$REPO/tools/validation/deck_rq"
-python3 "$lab/build.py" --game "$GAME" --sdk "$SDK" --appdir "$APPDIR" --out "$QA/rq" --rq
+python3 "$lab/build.py" --game "$GAME" --sdk "$SDK" --appdir "$APPDIR" --out "$QA/rq" --manifest "$MANIFEST" --disc "$DISC" --rq
 unset DISPLAY
 export SDL_VIDEODRIVER=wayland WAYLAND_DISPLAY=wayland-0
 run() {
@@ -36,12 +38,12 @@ Set REBORN_RQ_TIMING=1 for the hardware invocation only to collect optional per-
 
 ## Testing a generator change
 
-By default the comparison host links the installed game's existing archive. Renderer-only rebuilds do not pick up inlined PGXP changes. Use `--game-code /absolute/path/to/game_code.a` on both builds to compare the same new local translation without replacing the installed archive. Use only a trusted archive generated locally for the same disc, kit and target. See the [second Deck measurements](../../../docs/research/2026-12-29-deck-frame.md) for reproduction and limits.
+Use --disc after changes to the generator, override lists or inline PGXP functions. The old installed archive can predate the AURIGA wrappers. For renderer-only comparisons, pass `--game-code $QA/rq/build/game_code.a` instead of `--disc` on subsequent builds to compare the same new local translation without replacing the installed archive. Use only a trusted archive generated locally for the same disc, kit and target. See the [second Deck measurements](../../../docs/research/2026-12-29-deck-frame.md) for reproduction and limits.
 
 ## Constraints
 
 * A single SDL game device records on one graphics thread. The private layer intercepts the SDL Vulkan render-pass path. The launcher creates its own ordinary device first. Unsupported devices and missing modules use the portable shader path. Driver failures after device creation, including allocation errors, can still terminate the process.
-* One immutable BLAS per section, a pooled moving BLAS per display page and a two-instance TLAS. Whole solid faces use Vulkan opaque geometry, cutouts use the 64×64 coverage test, and glass, sprites and arcs keep software traversal. The BLAS order and shader material indices must match. Dynamic resources are held through command buffer reuse. Section replacement waits for device idle.
+* One immutable BLAS per section, a pooled moving BLAS per display page and a two-instance TLAS. Whole solid faces use Vulkan opaque geometry, cutouts use the 64×64 coverage test, and glass, sprites and arcs keep software traversal. The BLAS order and shader material indices must match. Dynamic resources are held through command buffer reuse. Section replacement retains the preceding acceleration structures until the build fence permits retirement.
 * Benchmark with section Path Tracing enabled throughout. Do not mix with live renderer reconfiguration or experiment-only rear-class omission switches. Hardware triangle ties and first-hit order can differ from software. This test does not qualify every driver, map, overlay or mode.
 
 ## Separate local play test on the Deck

@@ -1,0 +1,68 @@
+// cc -std=c11 -O2 -Isrc/render tools/validation/test_panel_bounds.c -lm
+#include "panel_bounds.h"
+#include <assert.h>
+#include <stdio.h>
+
+static unsigned seed=123;
+static float random_unit(void) {
+    seed=seed*1664525u+1013904223u;
+    return (float)(seed>>8)*(1.f/8388608.f)-1;
+}
+
+// Check all three vertices against every homogeneous clip plane. A group
+// containing even a single potentially visible triangle must be retained.
+static int visible(const RayFace *f, const float m[16]) {
+    unsigned outside=31;
+    for (unsigned i=0;i<3;i++) {
+        float x=m[12], y=m[13], w=m[15];
+        for (int j=0;j<3;j++) {
+            float a=f->a[j]+(i==0?0:i==1?f->ab[j]:f->ac[j]);
+            x+=a*m[4*j];
+            y+=a*m[4*j+1];
+            w+=a*m[4*j+3];
+        }
+        outside &= (x>w) | ((x < -w)<<1) | ((y>w)<<2) | ((y < -w)<<3) | ((w<m[14])<<4);
+    }
+    return !outside;
+}
+
+int main(void) {
+    PanelBounds boxes[(RAY_LIMIT+PANEL_GROUP-1)/PANEL_GROUP]={0};
+    PanelSpan spans[2];
+    float m[16]={.4f,0,0,0,0,-.4f,0,0,0,0,0,1,0,0,1,0};
+    assert(!panel_spans(boxes,0,m,spans));
+    for (unsigned i=0;i<RAY_LIMIT/PANEL_GROUP;i++) boxes[i].center[2]=-20;
+    assert(!panel_spans(boxes,RAY_LIMIT,m,spans));
+    boxes[1].center[2]=boxes[7].center[2]=10;
+    assert(panel_spans(boxes,7*PANEL_GROUP+1,m,spans)==2);
+    assert(spans[0].start==PANEL_GROUP && spans[0].count==PANEL_GROUP);
+    assert(spans[1].start==7*PANEL_GROUP && spans[1].count==1);
+    RayFace group[PANEL_GROUP]={0};
+    unsigned rejected=0;
+    for (unsigned t=0;t<12000;t++) {
+        unsigned count=1+t%PANEL_GROUP;
+        for (int j=0;j<3;j++) {
+            float center=32000*random_unit();
+            for (unsigned i=0;i<count;i++) {
+                group[i].a[j]=center+100*random_unit();
+                group[i].ab[j]=200*random_unit();
+                group[i].ac[j]=200*random_unit();
+            }
+        }
+        for (int j=0;j<16;j++) m[j]=random_unit();
+        // Include near tangencies and emitters inside the group.
+        for (int j=0;j<4;j++) {
+            m[12+j]=600*random_unit();
+            for (int k=0;k<3;k++) m[12+j]-=group[0].a[k]*m[4*k+j];
+        }
+        m[14]=1;
+        panel_bounds(boxes,group,count);
+        if (!panel_intersects(boxes,m)) {
+            for (unsigned i=0;i<count;i++) assert(!visible(&group[i],m));
+            rejected++;
+        }
+    }
+    assert(rejected>1000);
+    printf("PASS, %u of 12000 groups rejected conservatively\n",rejected);
+    return 0;
+}
