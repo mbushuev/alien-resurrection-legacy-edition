@@ -184,6 +184,26 @@ static void test_openings(void) {
     write16(m+STATE+6,2048);
     section_light_rooms(&s,m,a);
     assert(s.reachable==3 && section_light_reachable(&s,b) && !section_light_reachable(&s,c));
+    const float right[]={1,0,0}, left[]={-1,0,0};
+    // Same target and view. With no contiguous space across the
+    // centreline even a reachable side room gets less priority.
+    LightRooms line={.count=3,.reachable=7,
+        .box={{0,0,0,128,99,99},{128,0,0,1024,99,99},{1024,0,0,1600,99,99}}};
+    const float far_point[]={1100,50,50};
+    section_rank_rooms(&line,a,right);
+    float direct=section_panel_priority(&line,far_point);
+    line.box[1][1]=600;
+    line.box[1][4]=699;
+    section_rank_rooms(&line,a,right);
+    assert(section_panel_priority(&line,far_point)<direct*0.25f);
+    assert(section_light_reachable(&line,far_point));
+    section_rank_rooms(&s,a,right);
+    float towards=section_panel_priority(&s,b);
+    assert(section_panel_priority(&s,a)==1 && towards>0);
+    assert(section_panel_priority(&s,outside)==1);
+    section_rank_rooms(&s,a,left);
+    assert(section_panel_priority(&s,b)<towards && section_panel_priority(&s,b)>0);
+    assert(!section_light_reachable(&s,c));
     write16(m+STATE+6,0);
     section_light_rooms(&s,m,a);
     assert(s.reachable==1);

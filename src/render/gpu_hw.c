@@ -335,7 +335,7 @@ static struct {
     unsigned static_count;
     PanelRecord panels[PANEL_CACHE];
     uint64_t panel_frame;
-    uint32_t panel_epoch;
+    uint32_t panel_epoch, panel_rooms;
     SDL_GPUGraphicsPipeline *reflection_pipe, *filter_pipe, *panel_pipe;
     SDL_GPUGraphicsPipeline *receiver_pipe, *coverage_pipe, *optics_pipe;
     struct {
@@ -1691,10 +1691,14 @@ static void collect_panels(int page) {
     if (H.panel_epoch!=s->epoch || H.panel_frame>g_gpu_flip_counter) {
         memset(H.panels,0,sizeof H.panels);
         H.panel_epoch=s->epoch;
+        H.panel_rooms=0;
     }
     bool advance=H.panel_frame!=g_gpu_flip_counter;
     H.panel_frame=g_gpu_flip_counter;
     prepare_section(s);
+    uint32_t rooms=stage6_connected_rooms();
+    bool opened=(rooms & H.panel_rooms) && (rooms & ~H.panel_rooms);
+    if (advance) H.panel_rooms=rooms;
     if (H.section && advance) update_section_paint();
     if (H.section) for (unsigned i=0;i<H.static_count;i++) {
         const PanelLight *p=H.static_lamps+i;
@@ -1772,6 +1776,19 @@ static void collect_panels(int page) {
     // Never combine colour, position or visibility across faces. The
     // unmodified per-panel score also keeps small, isolated lamps viable.
     if (total>PANEL_COUNT) {
+        // Compress only the scheduling score. A row of bright monitors
+        // behind an open door used to displace every fixture in view.
+        // Keep radiance, shadow tests and the GPU tile count unchanged.
+        for (int j=0;j<total;j++) {
+            PanelRecord *r=H.panels+eligible[j];
+            const float *p=r->light.center;
+            float delta[3];
+            for (int k=0;k<3;k++)
+                delta[k]=p[k]-s->view_to_world[k][3]-s->eye_z*s->view_to_world[k][2];
+            float dist2=panel_dot(delta,delta);
+            float depth=panel_dot(g_camera.view[2],delta)/scale;
+            r->score=sqrtf(r->score)*stage6_panel_priority(p)*panel_view_priority(depth,dist2);
+        }
         for (int j=0;j<total;++j) for (int k=0;k<j;++k) {
             int a=eligible[j], b=eligible[k];
             const PanelRecord *x=H.panels+a, *y=H.panels+b;
@@ -1783,7 +1800,7 @@ static void collect_panels(int page) {
     for (int j=0;j<total;++j) {
         int i=eligible[j];
         PanelRecord *r=H.panels+i;
-        r->score=(r->score+bonus[i])*(r->resident ? 1.06f : 1);
+        r->score=(r->score+bonus[i])*(r->resident ? 1.20f : 1);
         int n=count;
         while (n && H.panels[selected[n-1]].score<r->score) --n;
         if (n==PANEL_COUNT) continue;
@@ -1805,8 +1822,11 @@ static void collect_panels(int page) {
         PanelRecord *r=H.panels+selected[j];
         if (r->resident) continue;
         r->resident=true;
-        // A newly discovered fixture already has its own age ramp.
-        r->level=r->first_seen==g_gpu_flip_counter ? PANEL_FADE_STEPS : 1;
+        // Fade in newly connected rooms and returning contenders.
+        // Keep the first image and short in-game pulses at full energy.
+        // Draw-only fixtures already have their own age ramp.
+        bool fresh=r->first_seen==g_gpu_flip_counter;
+        r->level=fresh && !(r->mount && opened) ? PANEL_FADE_STEPS : 1;
         ++occupied;
     }
 

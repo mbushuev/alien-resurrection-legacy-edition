@@ -35,6 +35,48 @@ bool section_light_reachable(const LightRooms *s,const float p[3]) {
     return !rooms || (rooms&s->reachable)!=0;
 }
 
+// Approximate the region of visible receivers with widening spheres
+// along the optical axis. Distance to the box, not its centre: walking
+// across an open doorway should not transfer the whole budget at once.
+// This is a scheduling hint only. It never opens a path through a door.
+void section_rank_rooms(LightRooms *s,const float eye[3],const float forward[3]) {
+    if (!s->reachable) return;
+    // A distant room can be reachable via a side corridor even though
+    // the view axis crosses a solid wall. Reduce the importance of all
+    // later samples smoothly as the gap grows. Not an occlusion test.
+    float transmission=1;
+    for (int k=0;k<=12;k++) {
+        float point[3], depth=128.f*k, width=180+0.42f*depth;
+        for (int j=0;j<3;j++) point[j]=eye[j]+forward[j]*depth;
+        float gap2=width*width;
+        for (unsigned i=0;i<s->count;i++) {
+            if (!(s->reachable & (1u<<i))) continue;
+            const int16_t *b=s->box[i];
+            float d2=0;
+            for (int j=0;j<3;j++) {
+                float x=point[j];
+                float d=x<b[j] ? b[j]-x : x>b[j+3] ? x-b[j+3] : 0;
+                d2+=d*d;
+            }
+            gap2=fminf(gap2,d2);
+            float w=width*width/(width*width+d2);
+            float influence=transmission*w*w;
+            s->priority[i]=k ? fmaxf(s->priority[i],influence) : influence;
+        }
+        transmission*=128*128/(128*128+gap2);
+    }
+}
+
+float section_panel_priority(const LightRooms *s,const float p[3]) {
+    if (!s->reachable) return 1;
+    uint32_t mask=containing(s,p,8)&s->reachable;
+    if (!mask) return 1;
+    float best=0;
+    for (unsigned i=0;mask;i++,mask>>=1)
+        if (mask&1) best=fmaxf(best,s->priority[i]);
+    return 0.04f+0.96f*best;
+}
+
 void section_light_rooms(LightRooms *s,const uint8_t *ram,const float eye[3]) {
     *s=(LightRooms){0};
     unsigned map=addr(ram+0xa4758);

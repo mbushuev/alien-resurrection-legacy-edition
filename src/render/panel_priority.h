@@ -2,6 +2,15 @@
 #include <math.h>
 #include <stdbool.h>
 
+// Soft preference for emitters ahead of the eye. Near lights retain
+// peripheral influence even behind the player. Never use the camera
+// frustum as an eligibility test for a reflected source.
+static inline float panel_view_priority(float depth,float dist2) {
+    float front=fminf(1,fmaxf(0,depth/sqrtf(dist2+128*128)+0.35f));
+    float proximity=128*128/(dist2+128*128);
+    return 0.16f+0.84f*(proximity+(1-proximity)*front*front*(3-2*front));
+}
+
 // One physical luminaire can be painted across several polygons. Keep
 // individual shadow maps, but let coplanar neighbours share priority.
 typedef struct {

@@ -2,6 +2,19 @@
 #include <assert.h>
 
 int main(void) {
+    // A rear light may still reach visible floor. Turning towards it
+    // raises the priority smoothly and the eye itself is well defined.
+    float rear=panel_view_priority(-800,800*800);
+    float side=panel_view_priority(0,800*800);
+    float front=panel_view_priority(800,800*800);
+    assert(rear>0 && rear<side && side<front && front<=1);
+    assert(panel_view_priority(-80,80*80)>rear);
+    assert(panel_view_priority(0,0)==1);
+    for (int z=-800;z<800;z++) {
+        float a=panel_view_priority((float)z,800*800);
+        float b=panel_view_priority((float)z+1,800*800);
+        assert(a<=b && b-a<0.002f);
+    }
     PanelLight a={.size=40, .tangent={1,0,0}, .bitangent={0,1,0}};
     PanelLight b=a;
     b.center[0]=100;

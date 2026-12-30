@@ -508,6 +508,14 @@ static bool camera_inverse(const float m[3][4], float scale) {
 
 static LightRooms light_rooms;
 
+uint32_t stage6_connected_rooms(void) {
+    return light_rooms.reachable;
+}
+
+float stage6_panel_priority(const float p[3]) {
+    return section_panel_priority(&light_rooms,p);
+}
+
 bool stage6_light_reachable(const float p[3]) {
     return section_light_reachable(&light_rooms,p);
 }
@@ -762,6 +770,9 @@ void stage6_sync_camera_lights(void) {
             for (int j=0;j<3;j++)
                 eye[j]=S6.view_to_world[j][3]+S6.eye_z*S6.view_to_world[j][2];
             section_light_rooms(&light_rooms,g_ram,eye);
+            float forward[3];
+            for (int j=0;j<3;j++) forward[j]=m[2][j]/wscale;
+            section_rank_rooms(&light_rooms,eye,forward);
             if (g_trace_lighting)
                 LOGI("rooms","%u %u %08x",(unsigned)g_gpu_flip_counter,light_rooms.count,light_rooms.reachable);
         }
