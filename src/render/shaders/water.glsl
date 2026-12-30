@@ -1,3 +1,14 @@
+#include "../water_modes.h"
+// Analytic normal of the displaced MAP surface. The raster receiver
+// stores the rest normal, so add this derivative exactly once.
+vec3 swell(vec2 p,float seconds) {
+    vec3 wave=vec3(0.);
+#define MODE(x,z,a,w,b) {vec2 k=vec2(x,z);float phase=dot(p,k)+w*seconds+b;wave+=a*vec3(-k*cos(phase),sin(phase));}
+    WATER_MODES(MODE)
+#undef MODE
+    return wave;
+}
+
 // World-space gravity waves. Keep the large waves at grazing angles
 // and filter short ripples as their footprint falls below a sample.
 vec3 pool_waves(vec2 p,float seconds) {
@@ -25,6 +36,9 @@ vec3 pool_waves(vec2 p,float seconds) {
 // Keep these frequencies out of the underwater caustic calculation.
 vec3 interface_waves(vec2 p,float seconds) {
     vec3 wave=pool_waves(p,seconds);
+    vec3 motion=swell(p,seconds);
+    wave.xy=.46*wave.xy+motion.xy;
+    wave.z=.66*wave.z+.16*motion.z;
     vec2 phase=vec2(.196*p.x+.113*p.y,-.133*p.x+.255*p.y)
               +seconds*vec2(2.63,-3.04)+wave.z*vec2(3.1,-2.7);
     vec2 c=cos(phase);
@@ -41,7 +55,7 @@ vec3 interface_waves(vec2 p,float seconds) {
 }
 
 #if !defined(TRACED_WORLD) && !defined(SECTION_PATH)
-// The original MAP sheet owns coverage and depth. Premultiplied absorption
+// The displaced MAP sheet owns coverage and depth. Premultiplied absorption
 // leaves the actual geometry on the far side visible in both directions.
 vec4 pool_surface(vec3 baked) {
     vec3 metric=vec3(1,max(.5,u.metric_y),1);

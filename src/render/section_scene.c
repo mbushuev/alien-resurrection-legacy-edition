@@ -168,8 +168,26 @@ static struct {
 static struct {
     unsigned count;
     uint8_t hits[MATERIALS];
-    struct WaterTile { int16_t x0,z0,x1,z1,y; uint16_t material; } tiles[2048];
+    struct WaterTile {
+        int16_t x0,z0,x1,z1,y;
+        uint16_t material;
+        int16_t x[4],z[4];
+    } tiles[2048];
 } pools;
+
+// The circular cistern has angled banks. Bounding boxes alone also
+// capture a wedge of dry floor at each corner. Use PSX strip order.
+static bool water_triangle(const struct WaterTile *t,int a,const float eye[3]) {
+    bool left=false,right=false;
+    for(int i=0;i<3;i++){
+        int j=a+i,k=a+(i+1)%3;
+        float dx=t->x[k]-t->x[j],dz=t->z[k]-t->z[j];
+        float side=dx*(eye[2]-t->z[j])-dz*(eye[0]-t->x[j]);
+        left|=side>0.f;
+        right|=side<0.f;
+    }
+    return left!=right;
+}
 
 bool section_water_level(const float eye[3],float *height) {
     float best=1e9f;
@@ -177,7 +195,8 @@ bool section_water_level(const float eye[3],float *height) {
     for (unsigned i=0;i<pools.count;i++) {
         const struct WaterTile *t=pools.tiles+i;
         if (pools.hits[t->material]<4 ||
-            eye[0]<t->x0-1 || eye[0]>t->x1+1 || eye[2]<t->z0-1 || eye[2]>t->z1+1) continue;
+            eye[0]<t->x0 || eye[0]>t->x1 || eye[2]<t->z0 || eye[2]>t->z1) continue;
+        if (!water_triangle(t,0,eye) && !water_triangle(t,1,eye)) continue;
         float distance=fabsf(eye[1]-t->y);
         if (distance<best) {
             best=distance;
@@ -423,7 +442,7 @@ void section_coatings(const uint8_t *ram) {
         const uint8_t *uv=ram+0xb94c8+first_map*16+id;
         if (word(uv+12) || (word(uv+6)&96)!=32) continue;
         unsigned k;
-        struct WaterTile tile={INT16_MAX,INT16_MAX,INT16_MIN,INT16_MIN,0,id/16};
+        struct WaterTile tile={INT16_MAX,INT16_MAX,INT16_MIN,INT16_MIN,0,id/16,{0},{0}};
         for (k=0;k<4;k++) {
             unsigned corner=word(f+2*k);
             if (corner%3 || corner/3>=nv) break;
@@ -431,6 +450,7 @@ void section_coatings(const uint8_t *ram) {
             int16_t x=word(point),y=word(point+2),z=word(point+4);
             if (k && y!=tile.y) break;
             tile.y=y;
+            tile.x[k]=x; tile.z[k]=z;
             if (tile.x0>x) tile.x0=x;
             if (tile.x1<x) tile.x1=x;
             if (tile.z0>z) tile.z0=z;

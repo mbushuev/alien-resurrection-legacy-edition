@@ -719,6 +719,10 @@ void main() {
         float waterPath=0.,receiverDepth=u.fluid.y;
         if (waterColumn && sheet) {
             receiverDepth=u.fluid.w-v_world_pos.y;
+            // Only receivers within the 3.46-unit crest envelope can
+            // switch sides. Deep geometry uses the mean water level.
+            if(abs(receiverDepth)<8.)
+                receiverDepth+=swell(v_world_pos.xz,u.fluid.x).z*(1.-smoothstep(4.,8.,abs(receiverDepth)));
             float fraction=clamp(max(receiverDepth,u.fluid.y)/
                 max(.001,abs(receiverDepth-u.fluid.y)),0.,1.);
             waterPath=length(pos*metric)*u.fluid.z*fraction;
@@ -847,6 +851,9 @@ void main() {
         if (waterColumn) {
             float path=sheet ? waterPath : eye_range*u.fluid.z;
             vec2 floorPos=v_world_pos.xz+vec2(.56,-.28)*v_world_pos.y;
+            // Advect the existing caustic ridges with the surface slope.
+            vec3 motion=swell(floorPos,u.fluid.x);
+            floorPos+=motion.xy*56.;
             vec3 wave=pool_waves(floorPos,u.fluid.x);
             // Cross the same refracted fronts with the opposing ripple.
             // A single second harmonic avoids evaluating a full second

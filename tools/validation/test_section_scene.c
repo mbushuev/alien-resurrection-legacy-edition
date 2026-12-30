@@ -304,6 +304,13 @@ static void test_water(void) {
     assert(!section_water_level(eye,&y));
     eye[0]=153;
     assert(section_water_level(eye,&y) && y==70);
+    // Tight diagonal shore. The dry corner is inside the tile AABB.
+    write16(m+VERT+12*28,158);
+    section_coatings(m);
+    eye[2]=1;
+    assert(!section_water_level(eye,&y));
+    eye[2]=12;
+    assert(section_water_level(eye,&y) && y==70);
     write16(m+QUADS+7*12,65535);
     section_coatings(m);
     assert(!section_water_level(eye,&y));

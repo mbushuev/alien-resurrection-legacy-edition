@@ -6,11 +6,6 @@
 bool auriga_show,auriga_shot;
 unsigned auriga_ticks,auriga_chapter;
 
-unsigned auriga_section(void) {
-    static const unsigned section[]={0x101,0x201,0x102,0x309};
-    return section[auriga_chapter];
-}
-
 // Each cut keeps the original room, textures, collision mesh and game
 // simulation. Coordinates and targets use MAP units, +Y up.
 typedef struct { float t,p[6]; } Mark;
@@ -166,7 +161,59 @@ static const Shot displays=SHOT(0,5,18,3560,434,1514,path14);
 static const Shot study=SHOT(2,9,18,4650,1345,4690,path11);
 static const Shot stress=SHOT(0,5,18,3560,434,1514,path12);
 
+// Repeatable survey of the other liquid sheets on the US disc. These
+// coordinates select the camera and player only. Rendering is unchanged.
+typedef struct {
+    const char *name;
+    unsigned section, above, below;
+    int x,y,z,dx,dz;
+} PoolRoute;
+static const PoolRoute basins[]={
+    {"8.2",0x208,6,0,2410,1430,1306,0,1},
+    {"9.3-east",0x309,3,4,5380,762,2280,0,1},
+    {"9.8",0x809,8,8,5360,152,1430,1,0},
+    {"9.9-high",0x909,11,12,1660,812,1504,-1,0},
+    {"9.9-ne",0x909,11,12,2720,812,268,0,-1},
+    {"9.9-nw",0x909,11,12,1990,812,580,0,-1},
+    {"9.9-se",0x909,11,12,2720,812,2730,0,1},
+    {"9.9-sw",0x909,11,12,1990,812,2424,0,1},
+    {"9.9-low",0x909,14,13,4750,418,1504,1,0}
+};
+static const PoolRoute *basin;
+static Mark survey_path[7];
+static Shot survey;
+
+unsigned auriga_section(void) {
+    static const unsigned section[]={0x101,0x201,0x102,0x309};
+    return basin ? basin->section : section[auriga_chapter];
+}
+
+bool auriga_pool_active(void){return basin!=NULL;}
+
+bool auriga_pool(const char *name) {
+    for(unsigned i=0;i<sizeof basins/sizeof *basins;i++){
+        const PoolRoute *b=&basins[i];
+        if(strcmp(name,b->name)) continue;
+        basin=b;
+        // Seconds, forward travel, lens height, aim offset, horizontal reach.
+        static const int path[][5]={
+            {0,-45,118,-94,130},{2,-20,58,-50,160},{4,0,0,-10,150},
+            {6,18,-76,25,135},{8,22,-86,110,50},{10,0,0,34,154},{12,-30,96,-68,120}
+        };
+        unsigned n=sizeof path/sizeof *path;
+        for(unsigned j=0;j<n;j++){
+            const int *p=path[j];
+            int x=b->x+p[1]*b->dx, y=b->y+p[2], z=b->z+p[1]*b->dz;
+            survey_path[j]=(Mark){p[0],{x,y,z,x+p[4]*b->dx,y+p[3],z+p[4]*b->dz}};
+        }
+        survey=(Shot){AURIGA_DIVE,b->above,12,{b->x,b->y+36,b->z},survey_path,n};
+        return true;
+    }
+    return false;
+}
+
 static const Shot *stage(void) {
+    if(basin)return &survey;
     if(auriga_displays)return &displays;
     return auriga_study ? &study : auriga_stress_v1 ? &stress : NULL;
 }
@@ -232,6 +279,7 @@ _Static_assert(sizeof labels/sizeof *labels==sizeof cuts/sizeof *cuts, "missing 
 const char *auriga_name(void) {
     float t;
     const Shot *s=current(&t);
+    if(s==&survey)return basin->name;
     if(s==&displays)return "displays";
     if(s==&study)return "mist";
     if(s==&stress)return "load";
@@ -242,7 +290,7 @@ bool auriga_mark(void) {
     float t;
     const Shot *s=current(&t);
     unsigned frame=(unsigned)lroundf(t*60);
-    if(s==&displays)return frame%30==15;
+    if(s==&survey || s==&displays)return frame%30==15;
     if(s->path==path4 && frame%30==15)return true;
     if(s==&study || s==&stress)return frame%90==45 || (s==&stress && frame==89);
     if(s==cuts && (frame==30 || frame==115 || (!auriga_stress_v1 && (frame==90 || frame==150 || frame==181))))return true;
@@ -270,6 +318,7 @@ unsigned auriga_ambush_start(void) {
 unsigned auriga_room(void) {
     float t;
     const Shot *s=current(&t);
+    if(basin)return mem_r32(0xa8758) ? basin->below : basin->above;
     if(s->chapter==AURIGA_DIVE && s->room==3 && t>5 && t<14 && mem_r32(0xa8758))return 4;
     if(s->chapter==AURIGA_INCIDENT && s->room==3)return 2;
     return s->room;
@@ -277,6 +326,7 @@ unsigned auriga_room(void) {
 
 bool auriga_lamp_on(void) {
     if(auriga_reference || auriga_study)return false;
+    if(basin)return true;
     if(auriga_stress && auriga_chapter==AURIGA_HALL)return true;
     float t;
     const Shot *s=current(&t);
@@ -295,7 +345,7 @@ float auriga_fade(void){
     const Shot *s=current(&t);
     float in=(s!=stage() && s>cuts && s[-1].chapter==s->chapter && s[-1].room==s->room)?1.f:t;
     float out=(s!=stage() && s+1<cuts+sizeof cuts/sizeof *cuts && s[1].chapter==s->chapter && s[1].room==s->room)?1.f:s->seconds-t;
-    if (s->chapter==AURIGA_DIVE && s->room==6)out*=2.4f;
+    if (!basin && s->chapter==AURIGA_DIVE && s->room==6)out*=2.4f;
     if(s==cuts) {
         in*=.14f;
         if(!auriga_stress_v1)out=((float)GATE_TICK-auriga_ticks)/60.f;
@@ -306,11 +356,11 @@ float auriga_fade(void){
 void auriga_place(void){
     float t;
     const Shot *s=current(&t);
-    bool pool=s->chapter==AURIGA_DIVE && s->room==3;
+    bool pool=!basin && s->chapter==AURIGA_DIVE && s->room==3;
     bool immerse=pool && auriga_ticks==289;
     bool airlock=s==cuts && auriga_ticks==(auriga_stress_v1 ? 91 : GATE_TICK);
     bool pursuit=s==cuts && auriga_ticks==HALL_TICK;
-    if(t!=0.f && !airlock && !pursuit && !immerse && !(pool && auriga_ticks==841))return;
+    if(t!=0.f && !(basin && (auriga_ticks==241 || auriga_ticks==601)) && !airlock && !pursuit && !immerse && !(pool && auriga_ticks==841))return;
     if(s->chapter==AURIGA_HALL && s->room==5)return;
     unsigned player=mem_r32(0xa49e8)&0x1fffffu;
     if(player<0x10000 || player>0x1ffe00)return;
@@ -318,12 +368,21 @@ void auriga_place(void){
     const int gate[3]={3610,440,2860};
     const int *pos=airlock?gate:pursuit?cuts[1].anchor:immerse?water:s->anchor;
     unsigned room=airlock?2:pursuit?5:immerse?4:s->room;
+    int wet[3];
+    if(basin){
+        room=basin->above;
+        if(auriga_hold || auriga_sweep || (t>=4 && t<10)){
+            room=basin->below;
+            wet[0]=basin->x;wet[1]=basin->y-86;wet[2]=basin->z;
+            pos=wet;
+        }
+    }
     for(unsigned k=0;k<3;k++){
         mem_w32(player+48+4*k,pos[k]*4096);
         mem_w32(player+68+4*k,0);
     }
     mem_w16(player+326,room);
-    if(s->chapter==AURIGA_DIVE && s->room==6)mem_w16(player+62,1744);
+    if(!basin && s->chapter==AURIGA_DIVE && s->room==6)mem_w16(player+62,1744);
     // Redirected stderr may block on a reader at the exact camera cut.
     // Keep the position log for explicit actor diagnostics only.
     if(auriga_trace) LOGI("Auriga","room %u at tick %u, anchor %d %d %d",room,auriga_ticks,
@@ -388,7 +447,7 @@ static void encounter(CPU *c) {
     c->hi=hi;c->lo=lo;
 }
 bool auriga_attached(void) {
-    if (!auriga_shot || auriga_chapter!=AURIGA_DIVE || auriga_room()!=6)return false;
+    if (basin || !auriga_shot || auriga_chapter!=AURIGA_DIVE || auriga_room()!=6)return false;
     unsigned p=mem_r32(0xa49e8)&0x1fffffu;
     return p>=0x10000 && p<=0x1ffe00 && mem_r8(p+0x171)==9;
 }

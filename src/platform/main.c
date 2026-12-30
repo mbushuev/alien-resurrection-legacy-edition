@@ -1697,7 +1697,7 @@ void platform_vblank(void) {
                 mem_w16(0xa4612,section);
                 mem_w16(0x96bbe,section);
             }
-            if(elapsed>=(auriga_load?1100:2060) && mem_r16(0xa4612)==section && stage4_is_gameplay_live()){
+            if(elapsed>=(auriga_load?1100:auriga_pool_active()?1630:2060) && mem_r16(0xa4612)==section && stage4_is_gameplay_live()){
                 g_turbo=false;
                 g_next_frame_ns=g_frame_end_ns=0;
                 if(g_win) SDL_SetWindowTitle(g_win, auriga_report_dir ?
@@ -2127,6 +2127,7 @@ static void parse_args(int argc, char **argv) {
                    "  --auriga-ambush  mission 2 feeding room\n"
                    "  --auriga-corridor   ventilation shafts and ambush\n"
                    "  --auriga-dive   dive and surface in the pump room\n"
+                   "  --auriga-pool ID    8.2, 9.3-east, 9.8, 9.9-{high,low,ne,nw,se,sw}\n"
                    "  --skip-intro    skip the boot loader and intro movies\n"
                    "  --language ID   European disc: en, fr, de, it or es\n"
                    "  --fullscreen    start in fullscreen\n"
@@ -2460,6 +2461,11 @@ static void parse_args(int argc, char **argv) {
             auriga_report_dir=v;
             auriga_capture=!strcmp(a,"--auriga-capture");
             ++i;
+        } else if (!strcmp(a,"--auriga-pool") && v) {
+            if(auriga_show || !auriga_pool(v))fatal("Select one AURIGA pool (see --help)");
+            ++i;
+            auriga_chapter=AURIGA_DIVE;
+            auriga_single=auriga_show=opt.no_launcher=true;
         } else if (!strcmp(a,"--auriga-hold")) {
             auriga_hold=true;
         } else if (!strcmp(a,"--auriga-sweep")) {

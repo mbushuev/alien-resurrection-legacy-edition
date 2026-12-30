@@ -34,6 +34,7 @@
 #include "render.h"
 #include "hd_text.h"
 #include "stage6_gpu.h"
+#include "water_modes.h"
 #include "effect_light.h"
 #include "light_cell.h"
 #include "panel_priority.h"
@@ -2950,6 +2951,92 @@ static int gun_lights(int page,const Stage6FrameState *s,PanelLight *out) {
 
 static uint64_t coating_frame=UINT64_MAX;
 
+// The same continuous wave at every shared vertex, independent of tile,
+// camera and submission order. A displaced vertex is also a depth sample
+// for the reflection receiver. Keep the original packet for repeat draws.
+static float water_seconds(void) {
+    return (float)(g_gpu_flip_counter%245760u)/60.0f;
+}
+
+static float swell_height(float x,float z,float seconds) {
+#define SWELL(kx,kz,a,w,phase) + (float)(a)*sinf((float)(kx)*x+(float)(kz)*z+(float)(w)*seconds+(float)(phase))
+    return 0.f WATER_MODES(SWELL);
+#undef SWELL
+}
+
+static HwVertex water_point(const HwVertex *v,int i,int j,int n,
+                            const Stage6FrameState *s,float cx,float cy) {
+    float b=(float)i/n, c=(float)j/n, a=(float)(n-i-j)/n;
+    HwVertex p=*v;
+#define MIX3(f) (a*v[0].f+b*v[1].f+c*v[2].f)
+    for (int k=0;k<3;k++) p.view_pos[k]=MIX3(view_pos[k]);
+    p.u=MIX3(u); p.v=MIX3(v); p.w=MIX3(w);
+    p.r=(uint8_t)(MIX3(r)+.5f); p.g=(uint8_t)(MIX3(g)+.5f); p.b=(uint8_t)(MIX3(b)+.5f);
+#undef MIX3
+    // Interpolate homogeneous coordinates to retain the PSX centre,
+    // page origin and existing depth bias, including clipped triangles.
+    float *q=p.view_pos, z=q[2], iz=1.f/z;
+    float aw=a*v[0].view_pos[2],bw=b*v[1].view_pos[2],cw=c*v[2].view_pos[2];
+    p.x=(aw*v[0].x+bw*v[1].x+cw*v[2].x)*iz;
+    p.y=(aw*v[0].y+bw*v[1].y+cw*v[2].y)*iz;
+    const float (*m)[4]=s->view_to_world;
+    float xw=m[0][0]*q[0]+m[0][1]*q[1]+m[0][2]*z+m[0][3];
+    float zw=m[2][0]*q[0]+m[2][1]*q[1]+m[2][2]*z+m[2][3];
+    // Keep already clipped vertices on the clip plane.
+    float f=fminf(1.f,fmaxf(0.f,(z/s->world_to_gte_scale-2.f)*.08333333f));
+    float dy=swell_height(xw,zw,water_seconds())*f*f*(3.f-2.f*f);
+    float dx=g_camera.view[0][1]*dy, up=g_camera.view[1][1]*dy, dz=g_camera.view[2][1]*dy;
+    q[0]+=dx; q[1]+=up; q[2]+=dz;
+    p.x+=(g_camera.h*g_ws_k*dx-(p.x-cx)*dz)/q[2];
+    p.y+=(g_camera.h*up-(p.y-cy)*dz)/q[2];
+    if(p.w!=1.f) p.w*=(q[2]+.064f)/(z+.064f);
+    return p;
+}
+
+// Use the same edge subdivision on the entire batch to avoid T-junctions.
+// Reserve the expanded range first. A mixed solid/STP draw keeps its
+// original solid vertices and only the liquid pass references the mesh.
+static void swell_mesh(const Stage6FrameState *s) {
+    if(!g_camera.view_valid || !g_camera.h || !(s->world_to_gte_scale>0.f))return;
+    unsigned count=0;
+    for(unsigned i=0;i<H.ndraws;i++) if(H.draws[i].layer==LAYER_WATER)count+=H.draws[i].count;
+    if(!count)return;
+    int n=3;
+    while(n && count>(MAX_VERTS-H.nverts)/(n*n))--n;
+    if(!n)return;
+    unsigned start=H.nverts;
+    for(unsigned i=0;i<H.ndraws;i++){
+        DrawCmd *d=H.draws+i;
+        if(d->layer!=LAYER_WATER || d->count%3 || (unsigned)d->sx>=768)continue;
+        float cx=384.f*(d->sx/384)+g_camera.pivot[0], cy=g_camera.pivot[1];
+        unsigned first=H.nverts;
+        for(unsigned k=d->first;k<d->first+d->count;k+=3){
+            const HwVertex *v=H.verts+k;
+            if(!(v[0].view_pos[2]>0 && v[1].view_pos[2]>0 && v[2].view_pos[2]>0) ||
+               v[0].view_pos[3]<.5f || v[1].view_pos[3]<.5f || v[2].view_pos[3]<.5f){
+                memcpy(H.verts+H.nverts,v,3*sizeof *v); H.nverts+=3;
+                continue;
+            }
+            HwVertex grid[4][4];
+            for(int u=0;u<=n;u++) for(int w=0;w<=n-u;w++)
+                grid[u][w]=water_point(v,u,w,n,s,cx,cy);
+            for(int u=0;u<n;u++) for(int w=0;w<n-u;w++){
+                H.verts[H.nverts++]=grid[u][w];
+                H.verts[H.nverts++]=grid[u+1][w];
+                H.verts[H.nverts++]=grid[u][w+1];
+                if(w+u+1<n){
+                    H.verts[H.nverts++]=grid[u+1][w];
+                    H.verts[H.nverts++]=grid[u+1][w+1];
+                    H.verts[H.nverts++]=grid[u][w+1];
+                }
+            }
+        }
+        d->first=first;
+        d->count=H.nverts-first;
+    }
+    if(g_trace_lighting) LOGI("swell","%u %u %u %d",(unsigned)g_gpu_flip_counter,count,H.nverts-start,n);
+}
+
 static WaterView water_view(const Stage6FrameState *s) {
     WaterView w={0};
     if (!g_contrast_lighting || !g_modern_lighting || g_region!=REGION_USA) return w;
@@ -2963,9 +3050,9 @@ static WaterView water_view(const Stage6FrameState *s) {
     const float (*m)[4]=s->view_to_world;
     float eye[3]={m[0][3],m[1][3],m[2][3]}, height;
     if (!section_water_level(eye,&height)) return w;
-    float depth=height-eye[1];
+    float depth=height+swell_height(eye[0],eye[2],water_seconds())-eye[1];
     // Ignore vertically stacked rooms beyond the camera/pivot transition.
-    if ((!swimming && depth>64.f) || (swimming && depth< -64.f)) return w;
+    if ((!swimming && depth>144.f) || (swimming && depth< -144.f)) return w;
     w.plane=true;
     // NTSC-U's MAP colour builder reads the live RGB gains at 8001A8A8.
     // Its red quarter gain starts one flip after the ripple table. Identify
@@ -3073,6 +3160,7 @@ static void flush_draws(void) {
             }
         }
     }
+    if (has_water && g_contrast_lighting) swell_mesh(stage6_get_frame());
     uint32_t bytes = H.nverts * (uint32_t)sizeof(HwVertex), at;
     bool cycle;
     uint8_t *p = stage_map(H.vtb, &H.vtb_off, VTB_SIZE, bytes, 256, &at, &cycle);
@@ -3362,7 +3450,7 @@ static void flush_draws(void) {
                 }
                 if (g_contrast_lighting && want_s6!=2 && g_region==REGION_USA) {
                     // Continuous phase, independent of the presentation clock.
-                    sfu.fluid[0]=(float)(g_gpu_flip_counter%245760u)/60.0f;
+                    sfu.fluid[0]=water_seconds();
                     if (water.plane) sfu.flags|=STAGE6_F_WATER_PLANE;
                     if (water.tinted) sfu.flags|=STAGE6_F_WATER_TINT;
                     sfu.fluid[1]=water.depth;
@@ -4763,7 +4851,7 @@ static SDL_GPUTexture *trace_section(int page, const TraceView *v) {
     p.path[0]=(float)H.section_stats.nodes;
     p.path[1]=(float)((H.path_count+(g_test_pt_phase ? 8u : 0u))%64);
     p.path[2]=fminf(0.977f,(float)H.path_count/(1+H.path_count));
-    p.liquid[0]=(float)(g_gpu_flip_counter%245760u)/60.0f;
+    p.liquid[0]=water_seconds();
     p.liquid[1]=H.world[page].water.immersion;
     p.path[3]=g_disable_path_rear ? -131072 : 131072;
     unsigned next=H.path_count&1;
@@ -4960,7 +5048,7 @@ static bool prepare_glow(const DisplayInfo *d, SDL_GPUTexture **coverage,
         (H.receivers[page].liquid || H.world[page].water.depth>0.f)) {
         const Stage6FrameState *s=stage6_get_frame();
         memcpy(params+12,s->view_to_world,sizeof s->view_to_world);
-        params[24]=(float)(g_gpu_flip_counter%245760u)/60.0f;
+        params[24]=water_seconds();
         params[25]=H.world[page].water.depth;
         params[27]=H.receivers[page].liquid;
         if (s->light_count && (s->lights[0].flags&4)) params[26]=s->lights[0].intensity;
