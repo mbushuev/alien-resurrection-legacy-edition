@@ -178,6 +178,7 @@ void main() {
     mat3 m=transpose(mat3(u.world[0].xyz,u.world[1].xyz,u.world[2].xyz));
     vec3 N=normalize(m*(n/vec3(dot(m[0],m[0]),dot(m[1],m[1]),dot(m[2],m[2]))));
     bool pool=finish>1.25;
+    bool skin=finish<.20;
     vec3 start=pos+0.85*N;
     if (pool) {
         vec2 ripple=interface_waves(pos.xz,u.liquid.x).xy;
@@ -210,12 +211,16 @@ void main() {
         float tir=(1.-smoothstep(.56,.75,nv))*u.liquid.y;
         weight=.052+.54*f+.22*tir;
     }
+    // Fresnel of a clear fluid on dark tissue. Share the existing
+    // glossy path, including occluders outside the view.
+    if (skin) weight=.105+.39*pow(1.-nv,5.);
     if (u.options.z>0 && weight>0.004 && nv>0.012) {
         // Truncated GGX microfacet sampling. Limit the long tail at one
         // sample per pixel, and preserve grazing energy on polished steel.
         // Map coat directly to roughness. The extra polish curve
         // below controls highlight energy independently of spread.
         float rough=mix(0.33,0.075,smoothstep(0.12,0.95,coat));
+        if (skin) rough=.106;
         if (pool) rough=.046;
         float phi=6.2831853*xi.y;
         vec3 tangent=normalize(cross(N,abs(N.z)<0.95 ? vec3(0,0,1) : vec3(0,1,0)));
@@ -229,7 +234,15 @@ void main() {
         // stronger specular detail for bright geometry and particles.
         float energy=max(li.r,max(li.g,li.b));
         float returnGain=pool ? 1.26 : mix(.13,1.04,smoothstep(.025,.29,energy));
-        radiance+=weight*returnGain*smoothstep(0.004,0.008,weight)*li/(mix(0.188,0.092,polish)+li);
+        if (skin) {
+            // li is linear, the receiver accumulates display deltas.
+            // A clear interface over dark chitin returns bright detail
+            // even where the underlying game texture is nearly black.
+            vec3 image=sqrt(li*weight);
+            radiance+=image*(.44+.83*smoothstep(.014,.23,energy))/(1.+image);
+        } else {
+            radiance+=weight*returnGain*smoothstep(0.004,0.008,weight)*li/(mix(0.188,0.092,polish)+li);
+        }
         // The conventional glossy shoulder maps even a bright flash to
         // the same range as painted walls. Restore the emitter core in
         // proportion to surface finish, preserving hue on overlapping hits.
@@ -239,5 +252,5 @@ void main() {
     }
     // Only the intermediate texture uses signed depth. The receiver
     // still lies on the wall even while the reflected actor or beam moves.
-    o_col=vec4(radiance,(actor || pool) ? -z : z);
+    o_col=vec4(radiance,(actor || skin || pool) ? -z : z);
 }

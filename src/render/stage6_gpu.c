@@ -512,6 +512,10 @@ uint32_t stage6_connected_rooms(void) {
     return light_rooms.reachable;
 }
 
+float stage6_panel_aperture(const float p[3]) {
+    return section_panel_aperture(&light_rooms,p);
+}
+
 float stage6_panel_priority(const float p[3]) {
     return section_panel_priority(&light_rooms,p);
 }

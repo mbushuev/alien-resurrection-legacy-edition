@@ -455,31 +455,19 @@ void main() {
         float coatWet=0.;
         if (organic) {
             vec3 smoothN=v_normal*inversesqrt(max(dot(v_normal,v_normal),1e-6));
-            if (dot(smoothN,Ng)<0.) smoothN=-smoothN;
-            // A clear liquid coat bridges small pits in the underlying
-            // texture. Keep larger folds, but broaden a subpixel glint
-            // instead of letting it switch on and off at a joint.
-            vec3 relief=N-Ng;
-            // Wet the convex folds even on black chitin. Filter the
-            // pigment mask in texture space to keep it attached to the mesh.
-            float ridge=smoothstep(.010,.185,luma);
-            coatWet=cavity*mix(.67,1.,ridge);
-            float ripple=(.43-.16*coatWet)*(1.-.68*edge);
-            // Thin irregular runs of liquid follow the skin UVs. Derive
-            // their slope in the smooth tangent plane, then fade before
-            // individual runs fall below a pixel. No screen/time noise.
-            float footprint=max(dot(duvdx,duvdx),dot(duvdy,duvdy));
-            float resolved=1.-smoothstep(.025,.34,footprint);
-            vec2 trail=v_uv*vec2(2.35,.61);
-            float phase=trail.x+1.18*sin(trail.y+.37*trail.x)+.64*sin(1.81*trail.y-.42*trail.x);
-            float bead=smoothstep(.24,.96,cos(phase))*(.53+.47*sin(.61*trail.x+trail.y));
-            vec2 slope=vec2(sin(phase),.31*cos(trail.y-trail.x))*(.008+.127*bead)*resolved;
-            vec3 filmN=mapped_normal(smoothN,slope,dpdx,dpdy,duvdx,duvdy);
-            N=normalize(filmN+relief*ripple);
-            float bend=length(fwidth(smoothN));
-            float spread=smoothstep(.012,.14,bend);
-            roughness=.253-.107*coatWet+.047*edge+.12*spread+.070*distant-.037*bead*resolved;
-            F0=.023;
+            if (dot(smoothN,V)<0.) smoothN=-smoothN;
+            // Wet ridges and drier pits follow the model's pigment and
+            // height field. Filter curvature before evaluating the lobe.
+            float ridge=smoothstep(.015,.23,luma);
+            float spread=smoothstep(.015,.19,length(fwidth(smoothN)));
+            // Let surface tension bridge the smallest grooves. Use
+            // the height map rather than a repeating droplet pattern.
+            vec2 relief=mapped ? (material.rg*255.-128.)/128. : vec2(0.);
+            float channel=smoothstep(.025,.26,dot(relief,relief))*(1.-edge);
+            N=mapped_normal(smoothN,relief*(.23-.11*ridge)*(1.-edge),dpdx,dpdy,duvdx,duvdy);
+            coatWet=min(1.,.58+.29*ridge+.19*channel)*cavity;
+            roughness=.215-.104*coatWet+.033*edge+.115*spread+.055*distant;
+            F0=.021;
             finish=0.;
         }
         if (trim) {
@@ -573,30 +561,15 @@ void main() {
         lit_diff -= min(blocked_room, contrast ? 0.85 * room_base : 0.45 * baked);
         if (contrast) lit_spec *= cavity * cavity;
         if (organic && (LIGHT_FLAGS&F_ENABLE_SPECULAR)!=0u) {
-            // A wide grazing reflection of the guest's ambient light.
-            // No arbitrary rim colour and no glow in unlit rooms.
+            // Retain the tissue below the clear coat. Illumination
+            // comes from actual lights and the traced environment.
+            // The game bakes some fixtures into the vertex light.
+            // Integrate that residual irradiance through the fluid
+            // Fresnel term. No fixed sky direction or specular floor.
             float grazing=1.-clamp(dot(material_n,eye_dir),0.,1.);
-            float grazing2=grazing*grazing;
-            // Integrate a broad upper hemisphere from the local irradiance
-            // on curved surfaces. Reflecting the horizon through N keeps
-            // the soft highlight moving over the shell with the viewer.
-            vec3 up=u.cube_axis[1].xyz/metric;
-            vec3 bounceDir=reflect(-eye_dir,material_n);
-            float vertical=dot(bounceDir,up);
-            float sky=smoothstep(.15,.95,vertical);
-            float sheen=.042*grazing2*grazing+sky*sky*(.006+.023*grazing);
-            // Mucus reflects light over dark chitin as well as pale
-            // ribs. Estimate the incoming colour before pigment and
-            // retain a rolloff on backlit contours, even at grazing.
-            vec3 incident=clamp(lit_diff,vec3(0.),vec3(.78));
-            vec3 env=incident*inversesqrt(vec3(.06)+incident);
-            // A finite overhead lobe instead of a horizon stripe around
-            // every limb. Resolve a wider, dimmer return at distance.
-            float width=.084+roughness*.53;
-            vec3 offset=bounceDir-up;
-            float image=width*width/(width*width+dot(offset,offset));
-            float wetEdge=(.247+.27*grazing)*image*image/width;
-            lit_spec+=env*(sheen+wetEdge)*coatWet/(1.+2.7*max(lit_spec,vec3(0.)));
+            float fresnel=.021+.979*pow(grazing,5.);
+            vec3 irradiance=min(max(lit_diff,vec3(0.)),vec3(.66));
+            lit_spec+=irradiance*coatWet*coatWet*fresnel*(.12+.49*grazing*grazing);
             lit_diff*=.96-.125*coatWet;
         }
         if (u.fluid.y>0. && !weapon && !semi) {

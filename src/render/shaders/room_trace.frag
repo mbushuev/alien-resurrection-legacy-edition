@@ -74,7 +74,7 @@ void main() {
     float nv=clamp(-dot(N,dir),0.0,1.0);
     float fresnel=.026+.135*pow(1.0-nv,5.0);
     // Skip rays whose maximum contribution is below display precision.
-    float response=coat*fresnel;
+    float response=finish<.20 ? .021+.23*pow(1.-nv,5.) : coat*fresnel;
     if (u.options.z>0.0 && response>0.004 && nv>0.012) {
         vec3 ray=reflect(dir,N);
         float t=1650;

@@ -1840,7 +1840,7 @@ static void collect_panels(int page) {
         PanelLight *l=&out->lights[count++];
         *l=r->light;
         float t=(float)r->level/PANEL_FADE_STEPS;
-        l->weight*=t*t*(3-2*t);
+        l->weight*=t*t*(3-2*t)*stage6_panel_aperture(r->light.center);
         panel_to_view(l,s,&r->light);
         if (g_trace_lighting && r->mount)
             LOGI("mount","%u %u %.2f %.2f %.2f %.3f %.3f %.3f %.3f %d",
@@ -2668,6 +2668,22 @@ static void skin_normals(void) {
             for (int k=0;k<3;k++) n[k]=-n[k];
             flipped++;
         }
+        // Weight by the opening at this corner. A diagonal through a
+        // quad then contributes the same angle as the two outer edges.
+        // Preserve the original face normal for depth and shadow maps.
+        float angle=1.f;
+        unsigned first=i-i%3;
+        if (first+2<H.nverts) {
+            const HwVertex *a=&H.verts[first+(i+1)%3],*b=&H.verts[first+(i+2)%3];
+            float u[3],w[3];
+            for (int k=0;k<3;k++) {
+                u[k]=a->view_pos[k]-v->view_pos[k];
+                w[k]=b->view_pos[k]-v->view_pos[k];
+            }
+            float product=panel_dot(u,u)*panel_dot(w,w);
+            if (product>1e-10f)
+                angle=acosf(fmaxf(-1.f,fminf(1.f,panel_dot(u,w)/sqrtf(product))));
+        }
         int x=(int)roundf(v->view_pos[0]*16),y=(int)roundf(v->view_pos[1]*16),z=(int)roundf(v->view_pos[2]*16);
         unsigned h=(x*73856093u ^ y*19349663u ^ z*83492791u)&(SIZE-1);
         v->info[1]&=0xffff;
@@ -2681,7 +2697,7 @@ static void skin_normals(void) {
             }
             Joint *p=&joints[entries[h]-1];
             if (p->x!=x || p->y!=y || p->z!=z || panel_dot(p->base,n)<-0.12f) continue;
-            for (int k=0;k<3;k++) p->sum[k]+=n[k];
+            for (int k=0;k<3;k++) p->sum[k]+=angle*n[k];
             v->info[1]|=(uint32_t)entries[h]<<16;
             break;
         }

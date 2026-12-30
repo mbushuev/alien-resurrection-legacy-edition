@@ -44,8 +44,9 @@ bool intersectScene(vec3 org, vec3 dir, float minT, uint flags, inout float maxT
     return true;
 }
 float scene_blocked(vec3 org,vec3 dir,float reach, bool distanceRequired) {
-    // A title or section with no MAP uses the original local tree.
-    if (u.path.x <= 0.0) return u.options.x > 0.0 ? blocked_local(org,dir,reach) : 0.0;
+    // direct_rays and the section path pass both require a loaded MAP.
+    // Avoid inlining the software BVH in every hardware visibility query.
+    if (u.path.x <= 0.0) return 0.0;
     int id; vec3 bary; bool live;
     return intersectScene(org,dir,0.18,distanceRequired ? gl_RayFlagsNoneEXT : gl_RayFlagsTerminateOnFirstHitEXT,reach,id,bary,live) ? reach : 0.0;
 }

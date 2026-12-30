@@ -181,6 +181,18 @@ static void test_openings(void) {
     assert(section_light_reachable(&s,outside));
     section_light_rooms(&s,m,b);
     assert(s.reachable==2 && !section_light_reachable(&s,a));
+    assert(section_panel_aperture(&s,a)==0 && section_panel_aperture(&s,b)==1);
+    write16(m+STATE+6,512);
+    section_light_rooms(&s,m,a);
+    assert(section_panel_aperture(&s,b)==.5f && section_panel_aperture(&s,a)==1);
+    assert(section_panel_aperture(&s,outside)==1);
+    // A second unblocked path beats the partly open panel.
+    write16(m+PORTALS+64+14,0);
+    write16(m+PORTALS+64+6,0);
+    section_light_rooms(&s,m,a);
+    assert(section_panel_aperture(&s,b)==1);
+    write16(m+PORTALS+64+14,1);
+    write16(m+PORTALS+64+6,2);
     write16(m+STATE+6,2048);
     section_light_rooms(&s,m,a);
     assert(s.reachable==3 && section_light_reachable(&s,b) && !section_light_reachable(&s,c));

@@ -236,12 +236,18 @@ if ((LIGHT_FLAGS & F_ENABLE_SPECULAR) != 0u && atten > 0.0) {
         float angular=clamp((beam ? .0035 : .021)*L.radius*inversesqrt(d2),.012,.18);
         float width=angular+roughness*roughness*1.35;
         vec3 miss=ldir-mirror;
-        float profile=width*width/(width*width+dot(miss,miss));
+        // Gravity projects the liquid into long, shallow streaks.
+        // Broaden the reflection across the run while conserving its
+        // peak on smooth patches. On horizontal skin the lobe is round.
+        vec3 across=cross(material_n,u.cube_axis[1].xyz/metric);
+        float streak=dot(miss,across);
+        float variance=max(.06*dot(miss,miss),dot(miss,miss)-.94*streak*streak);
+        float profile=width*width/(width*width+variance);
         float coat=profile*profile*angular/width;
         // Leave the dark tissue visible between bright, localized
         // returns. Compress once after summing the actual lights.
-        response=(.45+1.12*coatWet)*response/(1.+.55*response)
-                 +1.43*coatWet*coat;
+        response=(.27+1.36*coatWet)*response/(1.+.34*response)
+                 +2.08*coatWet*coat;
     }
     if (contrast && !organic && !weapon) {
         // Matte paint retains a faint dielectric catchlight. Sparse

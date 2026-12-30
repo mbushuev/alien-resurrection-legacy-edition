@@ -2,7 +2,7 @@
 #extension GL_GOOGLE_include_directive : require
 layout(set = 2, binding = 0) uniform sampler2D source_tex;
 layout(set = 2, binding = 1) uniform sampler2D material_map;
-layout(location = 2) flat in vec3 v_normal;
+layout(location = 2) in vec3 v_normal;
 layout(location = 3) in float v_depth;
 layout(location = 4) noperspective in vec3 v_color;
 layout(location = 0) out vec4 o_col;
@@ -63,8 +63,12 @@ void main() {
     float neutral = 1.0 - smoothstep(0.08, 0.32, high-low);
     float metal = mix(0.065, 1.0, smoothstep(0.0, 0.42, low)) * neutral;
     if ((flags & 3u) != 1u) metal = 0.0;
-    // Skin receives diffuse panel light, never the flat metal mirror.
-    if ((v_info.x&512u)!=0u) metal=0.;
+    // Use the gap between decals (.0625) and dry paint (.25).
+    // Keep actual depth for the origin of the glossy ray.
+    if ((v_info.x&512u)!=0u && dot(v_normal,v_normal)>1e-6) {
+        o_col=vec4(.16*normalize(v_normal),v_depth);
+        return;
+    }
     // Keep the receiver plane on thin painted strips for direct shadows.
     // The short vector stays below the indirect and glossy cutoff.
     bool marking = (flags & (1024u | 2048u)) != 0u;

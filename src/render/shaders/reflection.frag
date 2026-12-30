@@ -230,6 +230,8 @@ void main() {
     // The receiver stores a pigment-based estimate. A neutral grey
     // texel alone is insufficient evidence for a mirror finish.
     bool liquid=finish>1.25;
+    bool skin=finish<.20;
+    if (skin) finish=.81;
     float coat = smoothstep(.268,.80,finish);
     float smoothFilm = smoothstep(.61,.97,finish);
     float range = s.w * length(eye) * u.inv_fade;
@@ -391,6 +393,9 @@ void main() {
             }
             float energy=liquid ? poolEnergy+.88*spec*fresnel :
                                   skirt+image*mix(.53,1.,alignment);
+            // A wet dielectric catches the emitter, not the broad
+            // footprint designed for rough decks.
+            if (skin) energy=spec*(.48+.98*pow(1.-nv,5.));
             float glossy = u.specular * energy * smoothstep(0.0,0.075,lobe) *
                            (extent/(extent+0.055*dist)) * smoothstep(0.0,extent*0.65,facing) * sqrt(emit);
             response=glossy*LAB_REFLECTION*(2.04+1.72*smoothstep(.04,.38,lobe));

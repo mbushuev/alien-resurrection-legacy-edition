@@ -77,6 +77,19 @@ float section_panel_priority(const LightRooms *s,const float p[3]) {
     return 0.04f+0.96f*best;
 }
 
+// Only taper the residual light as the gap seals. Primary visibility
+// still uses the actual sliding mesh. Overlapping room bounds and an
+// alternative open corridor must keep the unobstructed contribution.
+float section_panel_aperture(const LightRooms *s,const float p[3]) {
+    if (!s->reachable) return 1;
+    uint32_t mask=containing(s,p,8);
+    if (!mask) return 1;
+    float t=0;
+    for (unsigned i=0;mask;i++,mask>>=1)
+        if (mask&1) t=fmaxf(t,s->aperture[i]);
+    return t*t*(3-2*t);
+}
+
 void section_light_rooms(LightRooms *s,const uint8_t *ram,const float eye[3]) {
     *s=(LightRooms){0};
     unsigned map=addr(ram+0xa4758);
@@ -85,8 +98,9 @@ void section_light_rooms(LightRooms *s,const uint8_t *ram,const float eye[3]) {
     unsigned n=word(ram+map+50), portals=word(ram+map+48);
     if (!n || n>32 || !portals || portals>256 ||
         !valid(rooms,n,40) || !valid(base,portals,32)) return;
-    bool closed[256];
-    for (unsigned j=0;j<portals;j++) closed[j]=word(ram+base+32*j+14)!=0;
+    uint16_t opening[256];
+    enum { CLEAR=1024 }; // first quarter of Q12 travel
+    for (unsigned j=0;j<portals;j++) opening[j]=word(ram+base+32*j+14) ? 0 : CLEAR;
     // The guest flips the portal flag before the panels start travelling.
     // Use the physical opening on both directed edges (0x74570/0x745a4).
     for (unsigned i=0;i<96;i++) {
@@ -96,11 +110,13 @@ void section_light_rooms(LightRooms *s,const uint8_t *ram,const float eye[3]) {
         if (!valid(state,1,28)) continue;
         for (int j=0;j<2;j++) {
             unsigned off=addr(ram+state+20+4*j)-base;
-            if (off<32*portals && off%32==0)
-                closed[off/32]=o[369]!=2 && (int16_t)word(ram+state+6)<=0;
+            if (off<32*portals && off%32==0) {
+                int travel=(int16_t)word(ram+state+6);
+                opening[off/32]=o[369]==2 || travel>=CLEAR ? CLEAR : travel>0 ? travel : 0;
+            }
         }
     }
-    uint32_t link[32]={0};
+    uint16_t link[32][32]={{0}};
     for (unsigned i=0;i<n;i++) {
         const uint8_t *r=ram+rooms+i*40;
         unsigned first=word(r+20), count=word(r+22);
@@ -109,19 +125,29 @@ void section_light_rooms(LightRooms *s,const uint8_t *ram,const float eye[3]) {
         for (int j=0;j<3;j++) if (s->box[i][j]>s->box[i][j+3]) return;
         for (unsigned j=first;j<first+count;j++) {
             unsigned to=word(ram+base+j*32+6);
-            if (to==65535 || closed[j]) continue;
+            if (to==65535 || !opening[j]) continue;
             if (to>=n) return;
-            link[i]|=1u<<to;
-            link[to]|=1u<<i;
+            if (opening[j]>link[i][to]) link[i][to]=link[to][i]=opening[j];
         }
     }
     s->count=n;
+    // Widest path through the portal graph. Propagate improvements only,
+    // including a later, wider route around a partly closed door.
     uint32_t frontier=containing(s,eye,0);
+    for (unsigned i=0;i<n;i++) if (frontier&(1u<<i)) s->aperture[i]=1;
     while (frontier) {
         s->reachable|=frontier;
         uint32_t next=0;
-        for (unsigned i=0;i<n;i++) if (frontier&(1u<<i)) next|=link[i];
-        frontier=next&~s->reachable;
+        for (unsigned i=0;i<n;i++) if (frontier&(1u<<i)) {
+            for (unsigned j=0;j<n;j++) if (link[i][j]) {
+                float t=fminf(s->aperture[i],link[i][j]*(1.f/CLEAR));
+                if (t>s->aperture[j]) {
+                    s->aperture[j]=t;
+                    next|=1u<<j;
+                }
+            }
+        }
+        frontier=next;
     }
 }
 

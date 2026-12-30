@@ -9,11 +9,12 @@ unsigned section_coating(unsigned page,unsigned palette,unsigned rect);
 typedef struct {
     int16_t box[32][6];
     uint32_t count, reachable;
-    float priority[32];
+    float priority[32], aperture[32];
 } LightRooms;
 
 void section_light_rooms(LightRooms *s,const uint8_t *ram,const float eye[3]);
 void section_rank_rooms(LightRooms *s,const float eye[3],const float forward[3]);
+float section_panel_aperture(const LightRooms *s,const float p[3]);
 float section_panel_priority(const LightRooms *s,const float p[3]);
 bool section_light_reachable(const LightRooms *s,const float p[3]);
 

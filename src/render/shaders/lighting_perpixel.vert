@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "skin.glsl"
 // Stage 6 — Modern Per-Pixel Lighting, Reverse-Z Flashlight Shadows & OpenXR Stereo Vertex Shader
 layout(location = 0) in vec2 in_pos;
 layout(location = 1) in vec4 in_col;
@@ -37,13 +39,7 @@ void main() {
     v_uv = in_uv;
     v_info = in_info;
     v_view_pos = in_view_pos;
-    v_normal = in_normal;
-    if ((in_info.x & 512u)!=0u) {
-        vec2 p=(vec2((in_info.y>>16)&255u,in_info.y>>24)-128.)/127.;
-        vec3 n=vec3(p,1.-abs(p.x)-abs(p.y));
-        n.xy-=clamp(-n.z,0.,1.)*mix(vec2(-1),vec2(1),greaterThanEqual(p,vec2(0)));
-        v_normal=normalize(n);
-    }
+    v_normal = coating_normal(in_info,in_normal);
     // Probe just inside the visible side of boundary walls. The offset
     // only affects leaf selection, never rasterized position or depth.
     vec3 pos = in_view_pos.xyz;
