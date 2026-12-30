@@ -12,7 +12,7 @@ import subprocess
 import sys
 import time
 
-# Keep tools/dis.py behind Python's standard-library dis module.
+# Prefer standard library modules over local tools.
 if sys.path[0] == str(Path(__file__).resolve().parent):
     sys.path.append(sys.path.pop(0))
 

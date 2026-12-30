@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Quick disassembly: dis.py <exe> <start_hex> <count>"""
+"""Quick disassembly: disasm_psx.py <exe> <start_hex> <count>.
+
+Keep this module distinct from Python's dis, imported by argparse on 3.14.
+"""
 import sys, os
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from psx.exe import PsxExe
