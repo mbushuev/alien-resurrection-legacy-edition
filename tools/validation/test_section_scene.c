@@ -146,6 +146,65 @@ static void pointer32(uint8_t *p,unsigned v) {
     write16(p+2,0x8000|(v>>16));
 }
 
+// Small rigid triangle with interleaved signed positions and normals.
+// Exercise matching independently of a disc image or a live renderer.
+static void test_skin(void) {
+    uint8_t *m=calloc(1,1<<21);
+    assert(m);
+    enum { MESH=0x10000, PART=0x10040, VERT=0x10100, FACE=VERT+36 };
+    uint8_t *actor=m+0x10d1d0,*tile=m+0xb94c8;
+    actor[384]=1;
+    write16(actor+322,21);
+    write16(m+0xa474c,1);
+    pointer32(m+0xb91c8,MESH);
+    pointer32(m+MESH+4,PART);
+    pointer32(m+MESH+8,VERT);
+    pointer32(m+MESH+12,FACE);
+    write16(m+MESH+18,1);
+    write16(m+MESH+20,2);
+    m[MESH+22]=1;
+    write16(m+PART+4,1);
+    write16(tile,0x1040);
+    write16(tile+2,89);
+    write16(tile+6,19);
+    write16(tile+10,0x1f4f);
+    uint16_t uv[]={0x1040,0x104f,0x1f40};
+    float edges[]={36,100,64},pos[3][3],n[3][3];
+    for (unsigned c=0;c<3;c++) {
+        write16(m+VERT+12*c+10,0xf000);
+        write16(m+FACE+c*2,c*12);
+        write16(m+FACE+8+4*c,uv[c]-0x1040);
+    }
+    write16(m+VERT+12,3);
+    write16(m+VERT+24+2,4);
+    section_coatings(m);
+    assert(section_skin_face(19,89,uv,edges,pos,n));
+    assert(pos[1][0]==3 && pos[2][1]==4 && n[2][2]==-1);
+    assert(!section_skin_face(18,89,uv,edges,pos,n));
+    assert(!section_skin_face(19,88,uv,edges,pos,n));
+    edges[0]=44;
+    assert(!section_skin_face(19,89,uv,edges,pos,n));
+    edges[0]=36;
+    // Duplicate atlas mapping with identical side ratios is ambiguous.
+    memcpy(m+FACE+20,m+FACE,20);
+    write16(m+PART+4,2);
+    section_coatings(m);
+    assert(!section_skin_face(19,89,uv,edges,pos,n));
+    write16(m+PART+4,1);
+    write16(m+VERT+10,0);
+    section_coatings(m);
+    assert(!section_skin_face(19,89,uv,edges,pos,n));
+    write16(m+VERT+10,0xf000);
+    write16(m+FACE,36);
+    section_coatings(m);
+    assert(!section_skin_face(19,89,uv,edges,pos,n));
+    write16(m+FACE,0);
+    actor[384]=0;
+    section_coatings(m);
+    assert(!section_skin_face(19,89,uv,edges,pos,n));
+    free(m);
+}
+
 // Three disjoint boxes. Two portal records for the first door, then
 // a separate shut opening to the third room. No disc data needed.
 static void test_openings(void) {
@@ -332,6 +391,7 @@ int main(int argc, char **argv) {
     PanelSeed seed=texcache_proxy(grille,64,64,0,0);
     for (unsigned i=0;i<64*64;i++)
         assert(((seed.cut[i/32]>>(i%32))&1u)==(i/64!=i%64));
+    test_skin();
     test_openings();
     test_cached_door();
     if (argc==1) return 0;

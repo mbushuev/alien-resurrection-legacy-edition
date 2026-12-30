@@ -2644,21 +2644,70 @@ static void prefill_world(SDL_GPURenderPass *rp) {
     }
 }
 
+// Recover the rotation of a rigid part from its posed triangle. The
+// projected Y scale is not a physical deformation. Undo it before
+// fitting the two frames and put the covector back in shader space.
+static bool skin_frame(float p[3][3],float frame[3][3]) {
+    for (int k=0;k<3;k++) {
+        frame[0][k]=p[1][k]-p[0][k];
+        frame[1][k]=p[2][k]-p[0][k];
+    }
+    if (panel_unit(frame[0])<1e-4f || panel_unit(frame[1])<1e-4f) return false;
+    panel_cross(frame[2],frame[0],frame[1]);
+    if (panel_unit(frame[2])<.07f) return false;
+    panel_cross(frame[1],frame[2],frame[0]);
+    return true;
+}
+
+static bool posed_skin(const HwVertex *v,float out[3][3]) {
+    float metric=stage6_get_frame()->metric_y;
+    float pose[3][3],local[3][3],normals[3][3],source[3][3],target[3][3],edges[3];
+    uint16_t uv[3];
+    for (int c=0;c<3;c++) {
+        if (v[c].view_pos[3]<.5f || !(v[c].info[0]&COAT_ORGANIC) ||
+            !(v[c].u>=0 && v[c].u<=255 && v[c].v>=0 && v[c].v<=255) ||
+            v[c].u!=floorf(v[c].u) || v[c].v!=floorf(v[c].v)) return false;
+        uv[c]=(uint16_t)((unsigned)v[c].u+256*(unsigned)v[c].v);
+        memcpy(pose[c],v[c].view_pos,sizeof pose[c]);
+        pose[c][1]*=metric;
+    }
+    for (int c=0;c<3;c++) {
+        float e[3];
+        for (int k=0;k<3;k++) e[k]=pose[(c+1)%3][k]-pose[c][k];
+        edges[c]=panel_dot(e,e);
+    }
+    if (!section_skin_face(v->info[0],v->info[1],uv,edges,local,normals) ||
+        !skin_frame(local,source) || !skin_frame(pose,target)) return false;
+    for (int c=0;c<3;c++) {
+        float x=panel_dot(normals[c],source[0]),y=panel_dot(normals[c],source[1]);
+        float z=panel_dot(normals[c],source[2]);
+        for (int k=0;k<3;k++) out[c][k]=x*target[0][k]+y*target[1][k]+z*target[2][k];
+        out[c][1]*=metric;
+        panel_unit(out[c]);
+    }
+    return true;
+}
+
 // Share the coating normal across coincident skin vertices. Hard folds,
 // silhouettes and the original face normals used by the shadow pass stay
 // independent. The high half of the CLUT word is unused by the PS1.
 static void skin_normals(void) {
     enum { SIZE=4096 };
-    typedef struct { int x,y,z; float base[3], sum[3]; } Joint;
+    typedef struct { int x,y,z; float base[3], sum[3], model[3]; } Joint;
     static Joint joints[SIZE];
     static uint16_t entries[SIZE];
     unsigned used=0,liquid=0,skin=0,flipped=0;
-    bool clear=true;
+    bool clear=true,matched=false;
+    float posed[3][3];
+    unsigned authored=0;
     for (uint32_t i=0;i<H.nverts;i++) {
+        if (i%3==0) matched=false;
         HwVertex *v=H.verts+i;
         if (v->info[0]&COAT_WATER) liquid++;
         if (!(v->info[0]&COAT_ORGANIC)) continue;
         ++skin;
+        if (i%3==0 && i+2<H.nverts) matched=posed_skin(v,posed);
+        if (matched) ++authored;
         if (clear) { memset(entries,0,sizeof entries); clear=false; }
         // The two triangles of a PSX strip have opposite winding.
         // Transport normals to a common hemisphere *before* joining,
@@ -2694,18 +2743,30 @@ static void skin_normals(void) {
                 p->x=x; p->y=y; p->z=z;
                 memcpy(p->base,n,sizeof p->base);
                 memset(p->sum,0,sizeof p->sum);
+                memset(p->model,0,sizeof p->model);
             }
             Joint *p=&joints[entries[h]-1];
             if (p->x!=x || p->y!=y || p->z!=z || panel_dot(p->base,n)<-0.12f) continue;
             for (int k=0;k<3;k++) p->sum[k]+=angle*n[k];
+            if (matched)
+                for (int k=0;k<3;k++) p->model[k]+=angle*posed[i%3][k];
             v->info[1]|=(uint32_t)entries[h]<<16;
             break;
         }
     }
     if (g_trace_lighting && (skin || liquid))
-        LOGI("coating","%u skin=%u groups=%u water=%u submerged=%u lights=%u flipped=%u",
-             (unsigned)g_gpu_flip_counter,skin,used,liquid,!!mem_r32(0x800a8758),stage6_get_frame()->light_count,flipped);
+        LOGI("coating","%u skin=%u groups=%u water=%u submerged=%u lights=%u flipped=%u authored=%u",
+             (unsigned)g_gpu_flip_counter,skin,used,liquid,!!mem_r32(0x800a8758),stage6_get_frame()->light_count,flipped,authored);
     if (!skin) return;
+    // Keep a little of the posed crease. A neighbouring clipped face
+    // sharing the corner inherits the same normal, avoiding a seam.
+    for (unsigned i=0;i<used;i++) {
+        Joint *p=&joints[i];
+        if (panel_unit(p->model)<1e-4f) continue;
+        panel_unit(p->sum);
+        float weight=.93f;
+        for (int k=0;k<3;k++) p->sum[k]+=weight*(p->model[k]-p->sum[k]);
+    }
     for (uint32_t i=0;i<H.nverts;i++) {
         HwVertex *v=H.verts+i;
         if (!(v->info[0]&COAT_ORGANIC)) continue;
@@ -2716,7 +2777,7 @@ static void skin_normals(void) {
         float a=n[0]/d,b=n[1]/d;
         float u=n[2]<0 ? copysignf(1-fabsf(b),a) : a;
         float w=n[2]<0 ? copysignf(1-fabsf(a),b) : b;
-        v->info[1]=(v->info[1]&0xffff) | ((unsigned)(128+127*u)<<16) | ((unsigned)(128+127*w)<<24);
+        v->info[1]=(v->info[1]&0xffff) | ((unsigned)(128.5f+127*u)<<16) | ((unsigned)(128.5f+127*w)<<24);
     }
 }
 

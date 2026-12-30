@@ -482,7 +482,12 @@ void main() {
         if (organic) {
             vec3 smoothN=v_normal*inversesqrt(max(dot(v_normal,v_normal),1e-6));
             if (dot(smoothN,smoothN)<.5) smoothN=Ng;
-            if (dot(smoothN,V)<0.) smoothN=-smoothN;
+            // An authored corner can turn away before the triangle is
+            // culled. Approach the tangent continuously instead of
+            // flipping the reflection to the opposite side of the limb.
+            float facing=dot(smoothN,V);
+            smoothN+=V*max(.012-facing,0.);
+            smoothN=normalize(smoothN+Ng*(1.-smoothstep(.001,.009,dot(smoothN,smoothN))));
             float ridge=smoothstep(.012,.18,luma);
             footprint=min(.16,length(fwidth(smoothN)));
             float spread=smoothstep(.015,.19,footprint);
@@ -497,16 +502,21 @@ void main() {
                    vec2(.24,.17)*sin(mat2(.47,.74,.62,-.25)*v_uv);
             vec3 run=meniscus(p*vec2(.030,.089)+.38)*resolved;
             vec3 bead=meniscus((p+sin(drift.yx))*vec2(.101,.131)+.75)*(1.-smoothstep(.17,.64,pixel));
-            vec2 flow=1.12*run.xy+.82*bead.xy;
+            // A second, broader flow crosses the thin capillaries.
+            // Keep the gradient in the local tangent frame, including
+            // on elongated strips along the arms and dorsal spines.
+            mat2 tilt=mat2(.86,.51,-.51,.86);
+            vec3 pool=meniscus(tilt*p*vec2(.046,.069)+vec2(.07,.56))*resolved;
+            vec2 flow=1.28*run.xy+.98*bead.xy+.95*(transpose(tilt)*pool.xy);
             // Small undulations distort the image of a lamp within
             // the film. The base colour never contains this pattern.
-            vec2 ripple=.026*sin(drift)+.011*sin(p.yx*.94)+
+            vec2 ripple=.043*sin(drift)+.017*sin(p.yx*.94)+
                         .007*sin(mat2(.52,1.19,-1.28,.74)*p);
-            vec2 slope=relief*(.28-.12*ridge)*(1.-edge)+flow*.216+resolved*ripple;
+            vec2 slope=relief*(.28-.12*ridge)*(1.-edge)+flow*.30+resolved*ripple;
             N=mapped_normal(smoothN,slope,dpdx,dpdy,duvdx,duvdy);
             filmN=mapped_normal(smoothN,slope+flow,dpdx,dpdy,duvdx,duvdy);
             beadEdge=smoothstep(.0005,.038,dot(flow,flow));
-            coatWet=min(1.,.75+.15*ridge+.35*run.z+.26*bead.z)*mix(1.,cavity,.45);
+            coatWet=min(1.,.75+.15*ridge+.35*run.z+.26*bead.z+.25*pool.z)*mix(1.,cavity,.45);
             roughness=.17-.078*coatWet+.026*edge+.097*spread+.056*distant+.023*(1.-resolved);
             F0=.023;
             // Dark cuticle absorbs diffuse light under a clear layer.
@@ -615,7 +625,7 @@ void main() {
             float grazing=1.-clamp(dot(material_n,eye_dir),0.,1.);
             float fresnel=.021+.979*pow(grazing,5.);
             vec3 irradiance=min(max(lit_diff,vec3(0.)),vec3(.66));
-            lit_spec+=irradiance*coatWet*coatWet*fresnel*(.009+.21*grazing*grazing);
+            lit_spec+=irradiance*coatWet*coatWet*fresnel*(.009+.122*grazing*grazing);
             float fa=clamp(1.-abs(dot(filmN,eye_dir)),0.,1.);
             lit_spec+=irradiance*beadEdge*(.002+.024*pow(fa,5.))*.25;
             lit_diff*=.96-.125*coatWet;

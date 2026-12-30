@@ -240,11 +240,22 @@ if ((LIGHT_FLAGS & F_ENABLE_SPECULAR) != 0u && atten > 0.0) {
         float innerRadius=max(0.,radius-filterWidth);
         float disk=1.-smoothstep(innerRadius,reach,dist);
         vec3 bend=ldir-reflect(-eye_dir,filmN);
-        float side=1.-smoothstep(innerRadius,reach+.114,length(bend));
+        // A convex meniscus spans a range of slopes within a pixel.
+        // Project the lamp onto that short arc of reflected directions.
+        // Limit its energy to the area intercepted by the finite source.
+        vec3 arc=bend-miss;
+        float span=dot(arc,arc);
+        float t=clamp(-dot(miss,arc)/max(span,1e-6),0.,1.);
+        float side=1.-smoothstep(innerRadius,reach+.055,length(miss+t*arc));
+        float image=side*(.24+.76*t)*inversesqrt(1.+.32*span/(reach*reach));
         float aureole=reach*reach/(reach*reach+dist*dist);
-        float bulb=19.*disk+1.62*aureole*aureole;
-        float scatter=beadEdge*side*(2.8+4.6*aureole);
-        response=coatWet*(.079*response+cover*cover*(beam ? .24 : 1.)*(bulb+scatter));
+        float bulb=20.*disk+1.67*aureole*aureole;
+        float scatter=beadEdge*(image*16.+3.5*(1.-smoothstep(innerRadius,reach+.083,length(bend))));
+        // The projected area of a wet ridge shrinks at grazing angles.
+        // Its dielectric reflectivity rises, but the shoulder stays dark.
+        float grazing=1.-clamp(dot(material_n,eye_dir),0.,1.);
+        float gain=1.+4.2*grazing*grazing*grazing*grazing;
+        response=coatWet*(.079*response+cover*cover*(beam ? .24 : 1.)*gain*(bulb+scatter));
     }
     if (contrast && !organic && !weapon) {
         // Matte paint retains a faint dielectric catchlight. Sparse

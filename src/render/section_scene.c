@@ -156,7 +156,9 @@ enum { MATERIALS=SECTION_MATERIALS };
 // Classify by the current guest material, including sub-rectangles produced
 // by triangle clipping. A palette alone does not identify a monster.
 static struct {
-    unsigned count;
+    unsigned count,models;
+    const uint8_t *ram;
+    struct { unsigned mesh,first; } model[34-18+1];
     uint16_t head[256];
     struct Tile { unsigned page, palette, lo, hi, next, kind; } tile[512];
 } coatings;
@@ -184,7 +186,117 @@ unsigned section_coating(unsigned page,unsigned palette,unsigned rect) {
     return 0;
 }
 
+// Build only when a coated triangle actually reaches the renderer.
+// Indices live for one guest frame, just like the atlas rectangles.
+// A pose, clipping or a reused strip can make UVs alone ambiguous.
+enum { SKIN_BUCKETS=1024, SKIN_FACES=2048 };
+static struct {
+    unsigned count;
+    bool ready;
+    uint16_t head[SKIN_BUCKETS];
+    struct SkinFace {
+        uint16_t page, palette, uv[3], next;
+        unsigned pos[3];
+    } face[SKIN_FACES];
+} skin_index;
+
+static unsigned skin_hash(unsigned palette,const uint16_t uv[3]) {
+    return ((palette+uv[0]*31u+uv[1]*113u+uv[2]*197u)*2654435761u)>>22;
+}
+
+static void index_skin(const uint8_t *ram,unsigned mesh,unsigned first) {
+    const uint8_t *h=ram+mesh;
+    unsigned list=addr(h+4),verts=addr(h+8),faces=addr(h+12);
+    unsigned parts=word(h+18),total=word(h+20),remaining=total;
+    if (!parts || parts>128 || !valid(list,parts,12) || !valid(verts,1,12) ||
+        faces<=verts || (faces-verts)%12 || !valid(faces,total,20) || total>SKIN_FACES) return;
+    for (unsigned j=0;j<parts;j++) {
+        const uint8_t *part=ram+list+12*j;
+        unsigned base=verts+12*word(part+2),begin=word(part+6),end=begin+word(part+4);
+        if (end>total || end-begin>remaining || end-begin>SKIN_FACES-skin_index.count) return;
+        remaining-=end-begin;
+        for (unsigned k=begin;k<end;k++) {
+            const uint8_t *t=ram+faces+20*k;
+            unsigned tex=word(t+6);
+            if ((tex&15) || tex/16>=h[22]) continue;
+            const uint8_t *rect=ram+0xb94c8+16*first+tex;
+            struct SkinFace *f=&skin_index.face[skin_index.count];
+            f->palette=word(rect+2)&0x7fff;
+            f->page=word(rect+6)&0x19f;
+            for (int c=0;c<3;c++) {
+                unsigned offset=word(t+2*c);
+                if (offset%12 || base+offset+12>faces) return;
+                f->pos[c]=base+offset;
+                f->uv[c]=(uint16_t)(word(rect)+word(t+8+4*c));
+            }
+            unsigned b=skin_hash(f->palette,f->uv);
+            f->next=skin_index.head[b];
+            skin_index.head[b]=(uint16_t)++skin_index.count;
+        }
+    }
+}
+
+// Compare the three squared edge lengths up to a common actor scale.
+// Rejected matches use the original angle-weighted renderer normals.
+bool section_skin_face(unsigned page,unsigned palette,const uint16_t uv[3],
+                       const float edges[3],float pos[3][3],float normals[3][3]) {
+    if (!skin_index.ready) {
+        memset(skin_index.head,0,sizeof skin_index.head);
+        skin_index.count=0;
+        for (unsigned i=0;i<coatings.models;i++)
+            index_skin(coatings.ram,coatings.model[i].mesh,coatings.model[i].first);
+        skin_index.ready=true;
+    }
+    palette&=0x7fff;
+    const struct SkinFace *hit=NULL;
+    float best=.045f,second=1.f;
+    for (unsigned i=skin_index.head[skin_hash(palette,uv)];i;) {
+        const struct SkinFace *f=&skin_index.face[i-1];
+        i=f->next;
+        if (f->page!=(page&0x19f) || f->palette!=palette || memcmp(uv,f->uv,sizeof f->uv)) continue;
+        float p[3][3];
+        for (int c=0;c<3;c++) {
+            const uint8_t *v=coatings.ram+f->pos[c];
+            p[c][0]=(int16_t)word(v);
+            p[c][1]=(int16_t)word(v+2);
+            p[c][2]=(int16_t)word(v+8);
+        }
+        float lo=1e30f,hi=0;
+        for (int c=0;c<3;c++) {
+            float size=0;
+            for (int k=0;k<3;k++) {
+                float delta=p[(c+1)%3][k]-p[c][k];
+                size+=delta*delta;
+            }
+            float scale=edges[c]/fmaxf(size,1.f);
+            lo=fminf(lo,scale);
+            hi=fmaxf(hi,scale);
+        }
+        if (lo<1e-8f) continue;
+        float error=hi/lo-1.f;
+        if (error>=best) { second=fminf(second,error); continue; }
+        second=hit ? best : second;
+        best=error;
+        hit=f;
+        memcpy(pos,p,sizeof p);
+    }
+    if (!hit || second<best+.006f) return false;
+    for (int c=0;c<3;c++) {
+        const uint8_t *v=coatings.ram+hit->pos[c];
+        normals[c][0]=(int16_t)word(v+4)/4096.f;
+        normals[c][1]=(int16_t)word(v+6)/4096.f;
+        normals[c][2]=(int16_t)word(v+10)/4096.f;
+        float d=0;
+        for (int k=0;k<3;k++) d+=normals[c][k]*normals[c][k];
+        if (d<.9f || d>1.1f) return false;
+    }
+    return true;
+}
+
 void section_coatings(const uint8_t *ram) {
+    skin_index.ready=false;
+    coatings.ram=ram;
+    coatings.models=0;
     memset(coatings.head,0,sizeof coatings.head);
     coatings.count=0;
     unsigned first_map=word(ram+0xa474c);
@@ -203,6 +315,8 @@ void section_coatings(const uint8_t *ram) {
         if (!valid(mesh,1,24)) continue;
         unsigned first=word(ram+0xb92c8+2*type), n=ram[mesh+22];
         if (first+n>first_map || !valid(addr(ram+mesh+12),word(ram+mesh+20),20)) continue;
+        coatings.model[coatings.models].mesh=mesh;
+        coatings.model[coatings.models++].first=first;
         for (unsigned k=0;k<n;k++) add_coating(ram+0xb94c8+16*(first+k),COAT_ORGANIC);
     }
     // A liquid sheet consists of multiple horizontal,

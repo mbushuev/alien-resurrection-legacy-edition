@@ -4,6 +4,8 @@
 
 enum { COAT_ORGANIC = 1u<<9, COAT_WATER = 1u<<10 };
 void section_coatings(const uint8_t *ram);
+bool section_skin_face(unsigned page,unsigned palette,const uint16_t uv[3],
+                       const float edges[3],float pos[3][3],float normals[3][3]);
 unsigned section_coating(unsigned page,unsigned palette,unsigned rect);
 
 typedef struct {
