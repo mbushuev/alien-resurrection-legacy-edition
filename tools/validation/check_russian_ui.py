@@ -42,6 +42,8 @@ def main():
         assert re.search("[А-Яа-яЁё]", value) or key in technical or key in {"PLAYSTATION", "Return", "PS1", "Alien Resurrection: Reborn", "REBORN", "Reborn", "VANILLA", "Vanilla"}, key
     pages = source[source.index("void draw_settings("):source.index("bool capture_event(")]
     required = set(strings(pages))
+    tuner = source[source.index("static void draw_tuning("):source.index("void draw_modes(")]
+    required.update(ast.literal_eval(k) for k in re.findall(r'\btr\((' + QUOTED + r')\)', tuner))
     # Configuration IDs, toolkit identifiers, technical names and units.
     keep = set("rows cell en ru de fr es it auto vulkan direct3d12 Xbox PlayStation Switch "
                "Vanilla Vulkan JINC2".split())

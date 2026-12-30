@@ -46,6 +46,7 @@
 #endif
 #include "save_slots.h"
 #include "auriga_report.h"
+#include "graphics_probe.h"
 #include "settings.h"
 
 int png_write_rgb(const char *path, const uint8_t *rgb, int w, int h);
@@ -1712,7 +1713,8 @@ void platform_vblank(void) {
             if(auriga_ticks>=auriga_duration()){
                 LOGI("Auriga","end %04x at %ld",section,g_frame);
                 if(auriga_single || auriga_chapter==(auriga_stress ? AURIGA_INCIDENT : AURIGA_DIVE)) {
-                    auriga_report_finish(g_win,&g_applied,FRAME_HZ,!opt.no_vsync,true);
+                    if (probe.width) probe_finish();
+                    else auriga_report_finish(g_win,&g_applied,FRAME_HZ,!opt.no_vsync,true);
                     exit(0);
                 }
                 auriga_chapter++;
@@ -1881,7 +1883,10 @@ void platform_vblank(void) {
             timed_present();
             return;
         }
-        if (g_gpu_ok)
+        if (probe.width && auriga_shot) {
+            render_probe(probe.width, probe.height);
+            probe_frame();
+        } else if (g_gpu_ok)
             render_present();
         if (opt.trace_perf) trace_perf(before);
         return;
@@ -2415,6 +2420,9 @@ static void parse_args(int argc, char **argv) {
             opt.trace_game = opt.trace_actors = true;
         } else if (!strcmp(a, "--window-test")) {
             opt.window_test = opt.no_launcher = true;
+        } else if (!strcmp(a, "--graphics-sample") && v) {
+            probe_parse(v);
+            ++i;
         } else if (!strcmp(a, "--pace-test")) {
             opt.pace_test = true;
         } else if (!strcmp(a, "--trace-perf")) {
@@ -2742,10 +2750,12 @@ int main(int argc, char **argv) {
      * runs are reproducible), then command-line overrides */
     SDL_SetAppMetadata(ARLE_TITLE, ARLE_BUILD, "org.alien-resurrection-reborn.AlienResurrectionReborn");
     settings_defaults(&g_cfg);
-    bool headless = false, window_test = false, tracing = false;
+    bool headless = false, window_test = false, tracing = false, probing = false;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--headless"))
             headless = true;
+        else if (!strcmp(argv[i], "--graphics-sample"))
+            probing = true;
         else if (!strcmp(argv[i], "--window-test"))
             window_test = true;
         else if (!strncmp(argv[i], "--trace-", 8))
@@ -2759,7 +2769,7 @@ int main(int argc, char **argv) {
     SDL_SetHint(SDL_HINT_WINDOWS_INTRESOURCE_ICON_SMALL, "1");
     {
         void win32_setup_console(const char *data_dir);
-        win32_setup_console(platform_data_dir());
+        if (!probing) win32_setup_console(platform_data_dir());
     }
 #endif
     /* Actor/performance traces can generate dozens of writes inside
@@ -2781,6 +2791,13 @@ int main(int argc, char **argv) {
         if (!strncmp(argv[i],"--auriga",8)) { auriga_preset();break; }
     }
     parse_args(argc, argv);
+    if (probing) {
+        if (!probe.width || !opt.headless || !opt.renderer_set || opt.software || !opt.save_dir ||
+            !auriga_stress || auriga_stress_v1 || auriga_report_dir || opt.pace_test ||
+            opt.hdr_proof || opt.nshots || opt.nstates || opt.npokes || opt.record.count)
+            fatal("Use --graphics-sample with --headless --renderer hw --auriga-stress --save-dir DIR");
+        graphics_apply(&g_cfg, probe.result.tier, graphics_tiers[probe.result.tier].msaa);
+    }
     if (opt.hdr_proof && !auriga_capture && (!opt.headless || opt.software || !opt.nshots))
         fatal("--hdr-proof requires --auriga-capture or --headless --renderer hw --shot");
     if (auriga_report_dir) {
@@ -2973,7 +2990,7 @@ int main(int argc, char **argv) {
              g_vsync_paced ? "vsync paced" : "timer paced, vsync presentation");
     }
     if (want_gpu) {
-        RenderConfig rc = {.color=g_cfg.color, .hdr_proof=opt.hdr_proof, .calibration=opt.calibration,
+        RenderConfig rc = {.color=g_cfg.color, .hdr_proof=opt.hdr_proof, .calibration=opt.calibration, .probe_wide=probe.wide,
                            .video = g_cfg.video, .scale = opt.render_scale, .software = opt.software,
                            .headless = opt.headless, .smooth = opt.smooth,
                            .vsync = !opt.no_vsync, .vsync_paced = g_vsync_paced, .trace_perf = opt.trace_perf || (auriga_report_dir && !auriga_capture)};
@@ -2982,6 +2999,17 @@ int main(int argc, char **argv) {
         g_render_driver = driver;
         g_rt_software = g_cfg.rt_software;
         g_gpu_ok = render_init(g_win, &rc);
+        if (probe.width) {
+            if (!g_gpu_ok) fatal("Cannot initialize graphics sample");
+            probe.result.hardware = g_rt_hardware;
+            probe.result.msaa = render_msaa();
+#if SDL_VERSION_ATLEAST(3,4,0)
+            const char *name = SDL_GetStringProperty(SDL_GetGPUDeviceProperties(render_gpu_device()),
+                                                      SDL_PROP_GPU_DEVICE_NAME_STRING, "");
+            printf("DEVICE %.160s\n", name);
+            fflush(stdout);
+#endif
+        }
         if (g_gpu_ok) render_sync_frame_queue(g_divided_frame_ns != 0);
         if (!g_gpu_ok && !opt.headless) {
             fprintf(stderr, "GPU initialisation failed\n");

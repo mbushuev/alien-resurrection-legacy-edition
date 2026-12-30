@@ -392,7 +392,7 @@ static struct {
 } H;
 
 static bool wide_frame(void) {
-    return H.output==COLOR_SCRGB || H.output==COLOR_PQ || H.cfg.hdr_proof;
+    return H.output==COLOR_SCRGB || H.output==COLOR_PQ || H.cfg.hdr_proof || H.cfg.probe_wide;
 }
 
 const char *render_output_name(void) {
@@ -5181,6 +5181,7 @@ static void display_pass(SDL_GPUTexture *target, SDL_GPUGraphicsPipeline *pipe,
 
 static void color_frame(SDL_GPUTexture *dst,int w,int h,const SceneLight *ready,bool preview) {
     if (!color_targets(w,h)) {
+        if (H.cfg.probe_wide) fatal("Cannot allocate graphics sample targets");
         // Do not feed SDR codes to a wide swapchain on allocation failure.
         LOGW("display","No room for HDR targets, falling back to SDR");
         H.cfg.color.mode=COLOR_SDR;
@@ -5250,11 +5251,17 @@ static void ensure_offscreen(int w, int h) {
 
 /* Include the full display shader in a paced test without reading back
  * pixels, acquiring a real window or interfering with the player's input. */
-void render_benchmark(void) {
+void render_benchmark(void) { render_probe(1920, 1080); }
+
+int render_msaa(void) { return H.samples == SDL_GPU_SAMPLECOUNT_1 ? 0 : 1 << H.samples; }
+
+void render_probe(int w, int h) {
     if (!H.dev) fatal("Benchmark needs hardware rendering");
     present_prepare();
-    ensure_offscreen(1920, 1080);
-    display_pass(H.offscreen, H.disp_off_pipe, 1920, 1080, NULL);
+    ensure_offscreen(w, h);
+    if (!H.offscreen) fatal("Cannot allocate graphics sample target");
+    if (H.cfg.probe_wide) color_frame(H.offscreen, w, h, NULL, true);
+    else display_pass(H.offscreen, H.disp_off_pipe, w, h, NULL);
     submit_frame();
 }
 

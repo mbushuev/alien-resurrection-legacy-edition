@@ -3,6 +3,7 @@
 #undef NDEBUG  /* The Zig release driver defines this even at -O1. */
 #endif
 #include "settings.h"
+#include "graphics_tune.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -14,7 +15,59 @@ const char *platform_data_dir(void) { return "."; }
 int region_language_code(const char *id) { (void)id; return -1; }
 double fov_original_deg(double k) { (void)k; return 53.0; }
 
+static void test_tuning(void) {
+    assert(graphics_limit(800) == 7 && graphics_limit(1080) == 8);
+    assert(graphics_limit(2160) == GRAPHICS_COUNT - 1);
+    for (int top=5; top<GRAPHICS_COUNT; ++top) {
+        for (int pass=-1; pass<=top; ++pass) {
+            GraphicsSearch s = {-1,top+1,{0}};
+            int trials = 0;
+            while (graphics_next(&s) >= 0) {
+                assert(++trials <= 4);
+                int i = graphics_next(&s);
+                GraphicsResult r = {i,graphics_tiers[i].msaa,1,1136,15000,16200,16667};
+                if (i > pass) ++r.worst_us;
+                assert(graphics_record(&s,r));
+            }
+            assert(s.low == pass && s.choice.tier == (pass<0 ? 0 : pass));
+            assert(graphics_fits(s.choice) == (pass>=0));
+        }
+    }
+    GraphicsSearch s = {-1,12,{0}};
+    GraphicsResult bad = {5,4,1,1136,12000,14000,14500};
+    assert(!graphics_record(&s,bad)); /* MSAA higher than requested */
+    bad.msaa = 0;
+    bad.frames = 0;
+    assert(!graphics_record(&s,bad) && s.low == -1 && s.high == 12);
+    bad.frames = 1136;
+    assert(graphics_record(&s,bad) && s.choice.msaa == 0);
+
+    Settings a;
+    settings_defaults(&a);
+    settings_preset(&a,PRESET_LEGACY);
+    a.rt_software = a.fullscreen = true;
+    a.color.mode = COLOR_PQ;
+    a.video.fmv_scaler = SCALE_CUBIC;
+    a.video.scaler = SCALE_LANCZOS;
+    a.video.downsample = DOWN_BOX;
+    a.audio_mode = 2;
+    a.lens_flares = false;
+    a.aspect_h = 10;
+    a.mouse_sens = 17;
+    for (int i=0; i<GRAPHICS_COUNT; ++i) {
+        graphics_apply(&a,i,graphics_tiers[i].msaa);
+        assert(a.modern_lighting && a.reflections && a.dynamic_shadows);
+        assert(!a.path_shadows || a.path_tracing);
+        assert(!a.path_tracing || a.ray_tracing);
+        assert(a.fullscreen && a.rt_software && !a.lens_flares);
+        assert(a.mouse_sens == 17 && a.aspect_h == 10 && a.audio_mode == 2);
+        assert(a.video.fmv_scaler == SCALE_CUBIC && a.color.mode == COLOR_PQ);
+        assert(a.video.scaler == SCALE_LANCZOS && a.video.downsample == DOWN_BOX);
+    }
+}
+
 int main(int argc, char **argv) {
+    test_tuning();
     assert(argc == 2);
     bool keys[SDL_SCANCODE_COUNT] = {0};
     for (int pad = 0; pad <= 1; ++pad) {

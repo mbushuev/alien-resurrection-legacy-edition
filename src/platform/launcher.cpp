@@ -27,6 +27,8 @@
 #include "../../third_party/imgui/backends/imgui_impl_sdlgpu3.h"
 #include "../render/render.h"
 #include "discinfo.h"
+#include "graphics_runner.h"
+#include "../runtime/region.h"
 #include "launcher_ru.h"
 #include "../runtime/loc_engine.h"
 
@@ -45,7 +47,7 @@ const ImU32 C_ACCENT = IM_COL32(104, 230, 120, 255);
 const ImU32 C_WARN = IM_COL32(232, 176, 70, 255);
 const ImU32 C_PANEL = IM_COL32(4, 7, 6, 222);
 
-enum Page { PAGE_MAIN, PAGE_MODES, PAGE_SLOTS, PAGE_SETTINGS, PAGE_CONTROLS, PAGE_QUIT };
+enum Page { PAGE_MAIN, PAGE_MODES, PAGE_SLOTS, PAGE_SETTINGS, PAGE_CONTROLS, PAGE_TUNE, PAGE_QUIT };
 
 /* Keyboard/controller navigation of the Settings and Controls pages: the
  * items registered last frame form rows (and columns in the bindings
@@ -75,7 +77,7 @@ struct Launcher {
 
     Page page = PAGE_MAIN;
     int menu_sel = 0, mode_sel = 0;
-    bool first_run = false;
+    bool first_run = false, offer_after_disc = false;
     int slot = 0, preview_slot = -1;
     bool loading = false, previous = false, confirm = false, refresh_preview = false;
     std::vector<SlotInfo> slots;
@@ -601,6 +603,107 @@ static bool hot_rect(ImDrawList *dl, ImRect r, bool selected, const char *text, 
     return hover && ImGui::IsMouseClicked(ImGuiMouseButton_Left);
 }
 
+static constexpr const char *tune_target = "AURIGA   /   60 FPS";
+static GraphicsRun tuning;
+static Page return_page;
+static bool back_selected;
+
+static bool tune_available() {
+    return L.disc == DISC_OK && g_region == REGION_USA && L.cfg->legacy_60 && L.cfg->pgxp;
+}
+
+static void offer_tuning(Page from) {
+    tuning = GraphicsRun{};
+    back_selected = false;
+    return_page = from;
+    open_page(PAGE_TUNE);
+}
+
+static void draw_tuning(ImDrawList *dl) {
+    const float u = L.U, x = (L.S.x - 916*u)/2, y = (L.S.y - 480*u)/2;
+    const bool busy = tuning.phase == GraphicsRun::Busy;
+    const bool done = tuning.phase == GraphicsRun::Done;
+    const bool failed = tuning.phase == GraphicsRun::Error;
+    const GraphicsResult &r = tuning.search.choice;
+    const bool passed = done && graphics_fits(r);
+    const ImU32 accent = failed || (done && !passed) ? C_WARN : C_ACCENT;
+    auto line = [&](float offset,float fs,ImU32 colour,const char *text) {
+        label(dl,x+32*u,y+offset*u,fs,colour,text,850*u);
+    };
+    dl->AddRectFilled({x,y},{x+916*u,y+480*u},IM_COL32(6,15,12,250),6*u);
+    dl->AddRect({x,y},{x+916*u,y+480*u},C_FAINT,6*u);
+    dl->AddLine({x+32*u,y+80*u},{x+884*u,y+80*u},C_FAINT);
+    line(26,30,C_HOT,tr("Auto-tune graphics"));
+    label(dl,x+700*u,y+35*u,18,accent,tune_target);
+    if (busy || done) {
+        int index = busy ? graphics_next(&tuning.search) : r.tier;
+        const GraphicsTier &t = graphics_tiers[index];
+        char title[192], screen[256], quality[224], lights[192], timing[160];
+        if (busy) {
+            const char *stage = tuning.scene < 0 ? tr("Loading") :
+                                tuning.scene == 0 ? tr("Pursuit") : tr("Explosion");
+            snprintf(title,sizeof title,tr("Test %d   /   %s"),tuning.trials,stage);
+        } else {
+            SDL_strlcpy(title,passed ? tr("Recommended settings") : tr("60 FPS target missed"),sizeof title);
+        }
+        line(103,25,accent,title);
+        snprintf(screen,sizeof screen,"%d x %d   /   %s%s%s",tuning.width,tuning.height,
+                 tuning.wide ? "HDR" : "SDR",tuning.device.empty() ? "" : "   /   ",tuning.device.c_str());
+        const int msaa = busy ? t.msaa : r.msaa;
+        snprintf(quality,sizeof quality,"%s %dx     MSAA %s     %s     AF %dx",tr("Internal resolution"),t.scale,
+                 msaa == 4 ? "4x" : msaa == 2 ? "2x" : tr("Off"),
+                 t.filter == TEX_MMPX4 ? "MMPX 4x" : t.filter == TEX_MMPX2 ? "MMPX 2x" : tr("Bilinear"),t.af);
+        snprintf(lights,sizeof lights,"%s%s   /   %s",t.pt ? "Path Tracing" : t.rt ? "Ray Tracing" : tr("Dynamic lighting"),
+            done && t.pt ? (r.hardware ? " (Ray Query)" : " (Software)") : "",
+            tr(t.traced_shadows ? "Traced shadows" : "Shadow Maps"));
+        float screen_width = text_size(L.f_body,20*u,screen).x;
+        line(154,screen_width > 846*u ? 20*846*u/screen_width : 20,C_TEXT,screen);
+        float quality_width = text_size(L.f_body,23*u,quality).x;
+        line(190,quality_width > 846*u ? 23*846*u/quality_width : 23,C_HOT,quality);
+        line(226,21,C_TEXT,lights);
+        if (busy) {
+            float end = tuning.fraction;
+            dl->AddRectFilled({x+32*u,y+285*u},{x+884*u,y+291*u},C_FAINT);
+            if (end>0) dl->AddRectFilled({x+32*u,y+285*u},{x+(32+852*end)*u,y+291*u},C_ACCENT);
+            line(321,19,C_TEXT,tr("Testing the current settings. Leave other games closed until the test finishes."));
+        } else {
+            snprintf(timing,sizeof timing,tr("Slower scene   /   %.1f ms per frame   /   p95 %.1f ms"),
+                     r.mean_us/1000.0,r.p95_us/1000.0);
+            line(282,20,C_HOT,timing);
+            line(324,19,C_TEXT,passed ? tr("Apply to save a custom profile. You can adjust graphics later in F2.") :
+                 tr("Even the lowest preset missed the target. You can try it or keep your settings."));
+        }
+    } else if (failed) {
+        line(121,24,C_WARN,tr("The test could not finish. Your settings are unchanged."));
+        line(192,21,C_TEXT,tr("Check the disc and graphics driver, then retry."));
+    } else {
+        line(117,25,C_ACCENT,tr("Find the best quality for 60 FPS"));
+        line(180,22,C_HOT,tr("AURIGA runs the pursuit and explosion in the background at your display resolution. Allow a few minutes."));
+        line(272,20,C_TEXT,tr("Compare resolution, MSAA, textures, lighting, reflections and shadows. The result is saved only if you apply it."));
+    }
+
+    if (!busy && (nav_up() || nav_down() || key_left() || key_right())) back_selected = !back_selected;
+    bool cancel = hot_rect(dl,{{x+32*u,y+401*u},{x+333*u,y+450*u}},
+                           !busy && back_selected,busy ? tr("Stop test") : tr("BACK"));
+    bool action = !busy && hot_rect(dl,{{x+490*u,y+401*u},{x+884*u,y+450*u}},
+                         !back_selected,done ? tr("Apply settings") : tr("Start test"));
+    if (cancel || nav_back() || (!busy && nav_accept() && back_selected)) {
+        tuning.stop();
+        open_page(return_page);
+    } else if (action || (!busy && nav_accept())) {
+        if (done) {
+            graphics_apply(L.cfg,r.tier,r.msaa);
+            graphics_apply(L.saved,r.tier,r.msaa);
+            L.dirty = true;
+            open_page(return_page);
+        } else {
+            tuning = GraphicsRun{};
+            back_selected = false;
+            tuning.begin(L.win,*L.cfg,L.path);
+        }
+    }
+}
+
 void draw_modes(ImDrawList *dl) {
     const float u = L.U, x = (L.S.x - 960*u)/2, y = (L.S.y - 530*u)/2;
     const int current = settings_profile(L.cfg);
@@ -644,9 +747,12 @@ void draw_modes(ImDrawList *dl) {
         settings_preset(L.cfg, mode);
         settings_preset(L.saved, mode);
         L.dirty = true;
+        bool offer = L.first_run && mode == PRESET_LEGACY;
         L.first_run = false;
         L.menu_sel = L.disc == DISC_OK ? 0 : 1;
-        open_page(PAGE_MAIN);
+        L.offer_after_disc = offer && L.disc != DISC_OK;
+        if (offer && tune_available()) offer_tuning(PAGE_MAIN);
+        else open_page(PAGE_MAIN);
     }
 }
 
@@ -1250,6 +1356,7 @@ void draw_settings(ImDrawList *dl) {
     L.desc = nullptr;
     const bool ig = L.ingame;
     const bool hw_only = ig && L.info.software;
+    bool request_tune = false;
 
     if (!ig) {
         section("PLAY PROFILE");
@@ -1262,6 +1369,13 @@ void draw_settings(ImDrawList *dl) {
             settings_preset(L.saved, mode);
             L.dirty = true;
         }
+        bool can_test = tune_available();
+        Row test = row("Auto-tune graphics",can_test ?
+                       "Test graphics on this computer and review a recommendation for 60 FPS." :
+                       "Select the USA disc and enable Reborn with PGXP and 60 FPS first.");
+        request_tune = test.pressed && can_test;
+        label(ImGui::GetWindowDrawList(),test.r.Min.x+test.r.GetWidth()*0.62f,test.r.Min.y+6*L.U,
+              20,can_test ? C_ACCENT : C_DIM,can_test ? tune_target : tr("Unavailable"));
     }
     section("REBORN FEATURES");
     ImGui::BeginDisabled(hw_only);
@@ -1700,6 +1814,7 @@ void draw_settings(ImDrawList *dl) {
     }
     if (footer_button("BACK", 1, L.S.x * 0.5f + 150 * L.U, by) || nav_back())
         open_page(PAGE_MAIN);
+    else if (request_tune) offer_tuning(PAGE_SETTINGS);
 }
 
 /* ---- controls page ---- */
@@ -2167,6 +2282,7 @@ void frame() {
     case PAGE_MODES: draw_modes(dl); break;
     case PAGE_SLOTS: draw_slots(dl); break;
     case PAGE_SETTINGS: draw_settings(dl); break;
+    case PAGE_TUNE: draw_tuning(dl); break;
     case PAGE_CONTROLS: draw_controls(dl); break;
     case PAGE_QUIT: draw_quit(dl); break;
     }
@@ -2335,6 +2451,16 @@ extern "C" bool launcher_run(SDL_Window *win, Settings *cfg, Settings *saved, co
         if (L.cap.action >= 0 && SDL_GetTicks() - L.cap.started > 8000)
             L.cap.action = -1; /* stale capture (e.g. no controller) */
         poll_picked();
+        if (L.offer_after_disc && L.disc == DISC_OK && L.page == PAGE_MAIN) {
+            L.offer_after_disc = false;
+            if (tune_available()) offer_tuning(PAGE_MAIN);
+        }
+        if (L.result >= 0) break;
+        if (tuning.child) {
+            tuning.poll(*L.cfg);
+            // Leave GPU time to the game and keep cancellation responsive.
+            SDL_Delay(65);
+        }
         if (SDL_GetWindowFlags(win) & SDL_WINDOW_MINIMIZED) {
             SDL_Delay(16);
             continue;
@@ -2345,8 +2471,12 @@ extern "C" bool launcher_run(SDL_Window *win, Settings *cfg, Settings *saved, co
         frame();
         ImGui::Render();
         ImDrawData *dd = ImGui::GetDrawData();
-        run_script();
-        bool script_done = L.script_pos >= L.script.size();
+        // Let scripted releases and cancellation through while Apply waits
+        // for an actual measurement. Physical input is never gated here.
+        if (!tuning.child || L.script_tick % 4 == 1 ||
+            (L.script_pos < L.script.size() && L.script[L.script_pos] == SDL_SCANCODE_ESCAPE))
+            run_script();
+        bool script_done = !tuning.child && L.script_pos >= L.script.size();
         if ((L.shot_path || L.auto_start) && script_done && ++L.shot_frames == 6) {
             if (L.shot_path)
                 write_shot(dd, SDL_GetGPUSwapchainTextureFormat(L.dev, win));
@@ -2368,6 +2498,7 @@ extern "C" bool launcher_run(SDL_Window *win, Settings *cfg, Settings *saved, co
         }
         SDL_SubmitGPUCommandBuffer(cmd);
     }
+    tuning.stop();
     save_if_dirty();
 
     SDL_WaitForGPUIdle(L.dev);

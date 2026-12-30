@@ -34,7 +34,7 @@ void *render_compile_hlsl(const char *src, const char *profile, size_t *size);
 typedef struct RenderConfig {
     VideoOptions video;
     DisplayColor color;
-    bool hdr_proof, calibration;
+    bool hdr_proof, calibration, probe_wide;
     int scale;          /* internal resolution multiplier (1 = native) */
     bool software;      /* use the software rasterizer, GPU only presents */
     bool headless;      /* no window: render offscreen (screenshots) */
@@ -52,6 +52,8 @@ bool render_reconfigure(int scale, const VideoOptions *video);
 /* Draw the current display area to the window (or offscreen target). */
 void render_present(void);
 void render_benchmark(void);
+int render_msaa(void);
+void render_probe(int width, int height);
 typedef struct RenderPerf {
     unsigned width, height; /* acquired output, zero on a skipped present */
     unsigned passes, draws, uploads, evictions, cache_kb, deferred;
