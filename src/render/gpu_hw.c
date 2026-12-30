@@ -2659,7 +2659,7 @@ static bool skin_frame(float p[3][3],float frame[3][3]) {
     return true;
 }
 
-static bool posed_skin(const HwVertex *v,float out[3][3]) {
+static bool posed_skin(HwVertex *v,float out[3][3]) {
     float metric=stage6_get_frame()->metric_y;
     float pose[3][3],local[3][3],normals[3][3],source[3][3],target[3][3],edges[3];
     uint16_t uv[3];
@@ -2676,9 +2676,13 @@ static bool posed_skin(const HwVertex *v,float out[3][3]) {
         for (int k=0;k<3;k++) e[k]=pose[(c+1)%3][k]-pose[c][k];
         edges[c]=panel_dot(e,e);
     }
-    if (!section_skin_face(v->info[0],v->info[1],uv,edges,local,normals) ||
+    unsigned zone;
+    if (!section_skin_face(v->info[0],v->info[1],uv,edges,local,normals,&zone) ||
         !skin_frame(local,source) || !skin_frame(pose,target)) return false;
     for (int c=0;c<3;c++) {
+        // w was a validity flag. These positive values still mean valid.
+        // Assign only after clipping, and uniformly across the triangle.
+        v[c].view_pos[3]=(float)zone;
         float x=panel_dot(normals[c],source[0]),y=panel_dot(normals[c],source[1]);
         float z=panel_dot(normals[c],source[2]);
         for (int k=0;k<3;k++) out[c][k]=x*target[0][k]+y*target[1][k]+z*target[2][k];
@@ -2699,7 +2703,7 @@ static void skin_normals(void) {
     unsigned used=0,liquid=0,skin=0,flipped=0;
     bool clear=true,matched=false;
     float posed[3][3];
-    unsigned authored=0,profiles[8]={0};
+    unsigned authored=0,profiles[8]={0},zones[8]={0};
     for (uint32_t i=0;i<H.nverts;i++) {
         if (i%3==0) matched=false;
         HwVertex *v=H.verts+i;
@@ -2711,7 +2715,10 @@ static void skin_normals(void) {
             profiles[(bits>>10)|((bits>>9)&1u)]++;
         }
         if (i%3==0 && i+2<H.nverts) matched=posed_skin(v,posed);
-        if (matched) ++authored;
+        if (matched) {
+            ++authored;
+            if (g_trace_lighting) ++zones[(unsigned)v->view_pos[3]&7];
+        }
         if (clear) { memset(entries,0,sizeof entries); clear=false; }
         // The two triangles of a PSX strip have opposite winding.
         // Transport normals to a common hemisphere *before* joining,
@@ -2762,6 +2769,9 @@ static void skin_normals(void) {
         LOGI("coating","%u skin=%u groups=%u water=%u submerged=%u lights=%u flipped=%u authored=%u adult=%u egg=%u hugger=%u burster=%u queen=%u newborn=%u clone=%u",
              (unsigned)g_gpu_flip_counter,skin,used,liquid,!!mem_r32(0x800a8758),stage6_get_frame()->light_count,flipped,authored,
              profiles[1],profiles[2],profiles[3],profiles[4],profiles[5],profiles[6],profiles[7]);
+    if (g_trace_lighting && authored)
+        LOGI("shell","%u base=%u ribs=%u talon=%u tail=%u dome=%u face=%u",
+             (unsigned)g_gpu_flip_counter,zones[1],zones[2],zones[3],zones[4],zones[5],zones[6]+zones[7]);
     if (!skin) return;
     // Keep a little of the posed crease. A neighbouring clipped face
     // sharing the corner inherits the same normal, avoiding a seam.
@@ -2812,6 +2822,124 @@ static float camera_matte(const DrawCmd *d) {
     return corners==255 ? top/d->sh : 0;
 }
 
+// A narrow bevel on actual convex creases only. Pair the deindexed
+// edges before the upload, while both geometric normals are intact.
+// Each corner supplies distance to its opposite edge in bevel widths.
+// The GPU interpolates three independent distances without extra vertices.
+static uint32_t edge_key(const float p[3]) {
+    uint32_t bits[3];
+    memcpy(bits,p,sizeof bits);
+    uint32_t u=bits[0]*73856093u+bits[1]*19349663u+bits[2]*83492791u;
+    return u^(u>>16);
+}
+
+static float crease_width(const float *a,const float *b,const float *tip,const float *other) {
+    float axis[3],side[3],height[3];
+    for (int k=0;k<3;k++) {
+        axis[k]=b[k]-a[k];
+        side[k]=tip[k]-a[k];
+    }
+    if (panel_dot(side,other)>=0) return 0;
+    panel_cross(height,axis,side);
+    float h2=panel_dot(height,height)/fmaxf(1e-6f,panel_dot(axis,axis));
+    return h2>1.f ? fmaxf(4.f,sqrtf(h2)/3.2f) : 0;
+}
+
+static void weapon_creases(void) {
+    enum { BUCKETS=1024, MAX_EDGES=3072 };
+    typedef struct { HwVertex *corner; const float *a,*b; uint16_t next; } Edge;
+    static Edge edges[MAX_EDGES];
+    uint16_t buckets[BUCKETS]={0};
+    unsigned count=0,joins=0;
+    for (unsigned i=0;i<H.ndraws;i++) {
+        const DrawCmd *d=H.draws+i;
+        if (d->layer!=LAYER_VIEWMODEL_3D || d->image || d->blend!=-1 || d->pass) continue;
+        for (unsigned j=d->first;j+2<d->first+d->count;j+=3) {
+            HwVertex *v=H.verts+j;
+            if ((v->info[0]&COAT_ORGANIC) || ((v->info[0]>>16)&4103u)!=4097u ||
+                v->view_pos[3]<.5f || v[1].view_pos[3]<.5f || v[2].view_pos[3]<.5f) continue;
+            for (int k=0;k<3 && count<MAX_EDGES;k++) {
+                HwVertex *tip=&v[k];
+                const float *a=v[(k+1)%3].view_pos,*b=v[(k+2)%3].view_pos;
+                unsigned hash=(edge_key(a)+edge_key(b))&(BUCKETS-1);
+                for (unsigned at=buckets[hash];at;) {
+                    const Edge *e=&edges[at-1];
+                    at=e->next;
+                    if (memcmp(a,e->b,12) || memcmp(b,e->a,12)) continue;
+                    HwVertex *other=e->corner;
+                    float alignment=panel_dot(tip->normal,other->normal);
+                    if (alignment<-.18f || alignment>.93f) break;
+                    float n[3],m[3];
+                    float side=panel_dot(tip->normal,a)>0 ? -1.f : 1.f;
+                    for (int l=0;l<3;l++) {
+                        n[l]=tip->normal[l]*side;
+                        m[l]=other->normal[l]*side;
+                    }
+                    float x=crease_width(a,b,tip->view_pos,m);
+                    float y=crease_width(a,b,other->view_pos,n);
+                    if (x && y) {
+                        tip->view_pos[3]=1+x;
+                        other->view_pos[3]=1+y;
+                        ++joins;
+                    }
+                    break;
+                }
+                edges[count]=(Edge){tip,a,b,buckets[hash]};
+                buckets[hash]=(uint16_t)++count;
+            }
+        }
+    }
+    if (g_trace_lighting && count)
+        LOGI("bevel","%u %u %u",(unsigned)g_gpu_flip_counter,count,joins);
+}
+
+// A small, view-local set of finite light sources for the first-person
+// model. Share emitter detection, colour, animation and door fades with
+// world reflections. A viewmodel is not in the BVH and must never sample
+// the screen behind its own silhouette.
+enum { GUN_LIGHTS=5 };
+typedef struct {
+    Stage6FragUniform base;
+    PanelLight lights[GUN_LIGHTS];
+} ForwardLights;
+_Static_assert(sizeof(ForwardLights)==144+64*GUN_LIGHTS,"forward light layout");
+
+static int gun_lights(int page,const Stage6FrameState *s,PanelLight *out) {
+    if ((unsigned)page>=2 || !H.receivers[page].valid ||
+        H.receivers[page].frame!=g_gpu_flip_counter || H.panel_frame!=g_gpu_flip_counter)
+        return 0;
+    const PanelUniform *u=&H.receivers[page].panels;
+    float score[GUN_LIGHTS+1]={0};
+    int count=0;
+    for (int i=0;i<(int)u->count;i++) {
+        PanelLight l=u->lights[i];
+        l.center[1]*=s->metric_y;
+        l.center[2]-=s->eye_z;
+        float normal[3];
+        panel_cross(normal,l.tangent,l.bitangent);
+        float d2=1+panel_dot(l.center,l.center);
+        float front=-panel_dot(normal,l.center)/sqrtf(d2);
+        float area=l.half_width*l.half_height;
+        float brightness=fmaxf(l.rgb[0],fmaxf(l.rgb[1],l.rgb[2]));
+        float rank=brightness*l.weight*fmaxf(front,0)*area/(area+d2);
+        if (!(rank>1e-6f)) continue;
+        int j=GUN_LIGHTS;
+        if (rank<=score[j]) continue;
+        while (j && rank>score[j-1]) {
+            score[j]=score[j-1];
+            if (j<GUN_LIGHTS) out[j]=out[j-1];
+            --j;
+        }
+        score[j]=rank;
+        if (j<GUN_LIGHTS) out[j]=l;
+        if (count<GUN_LIGHTS) ++count;
+    }
+    // Fade through the selection threshold when two fixtures trade rank.
+    for (int i=0;i<count;i++)
+        out[i].weight*=fminf(1,4*(score[i]-score[GUN_LIGHTS])/score[i]);
+    return count;
+}
+
 static void flush_draws(void) {
     if (!H.ndraws) {
         H.nverts = 0;
@@ -2857,8 +2985,8 @@ static void flush_draws(void) {
     // Only the blended pass owns these vertex ranges. The solid part
     // of a mixed PS1 sprite shares them. Tint once, after saving the
     // unmodified scene for repeats, before writing the transfer buffer.
+    if (g_contrast_lighting && (has_skin || (has_water && g_trace_lighting))) skin_normals();
     if (has_world_3d && g_contrast_lighting) {
-        if (has_skin || (has_water && g_trace_lighting)) skin_normals();
         for (unsigned i=0;i<H.ndraws;i++) {
             const DrawCmd *d=H.draws+i;
             if (d->layer!=LAYER_TRANSPARENT_3D || d->pass!=2 || d->blend!=1) continue;
@@ -2880,6 +3008,7 @@ static void flush_draws(void) {
             }
         }
     }
+    if (has_weapon && g_contrast_lighting) weapon_creases();
     // Finish tagging the CPU copy after remember_scene. The upload
     // buffer may be write-combined, so never read it back to OR in flags.
     if (has_world_3d && g_contrast_lighting && g_path_tracing)
@@ -2998,6 +3127,8 @@ static void flush_draws(void) {
     bool bound_visible = false;
     int cur_blend = -2;
     int cur_s6 = -1;
+    int lamp_page=-1, lamp_count=0;
+    ForwardLights forward={0};
     bool bound_traced_world = false;
     SDL_GPUTexture *current = NULL, *material = NULL;
     bool cur_depth = false;
@@ -3153,7 +3284,14 @@ static void flush_draws(void) {
                 sfu.lamp_tan_half = tanf(STAGE6_LAMP_FOV * 0.5f);
                 sfu.shadow_texel_size = 1.0f / 2048.0f;
                 sfu.light_count = s6->light_count;
-                sfu.cell_count = want_s6 != 2 ? s6->cell_count : 0;
+                sfu.cell_count = want_s6!=2 || g_contrast_lighting ? s6->cell_count : 0;
+                if (want_s6==2 && g_contrast_lighting) {
+                    sfu.fluid[2]=s6->eye_z;
+                    // Probe the player's pivot once per fragment. The muzzle
+                    // can extend through walls when very close to a door.
+                    for (int j=0;j<3;j++) sfu.cube_axis[j][3]=
+                        s6->view_to_world[j][3]+s6->eye_z*s6->view_to_world[j][2];
+                }
                 sfu.flags = STAGE6_F_ENABLE_LIGHTING;
                 if (packed && want_s6==1)
                     sfu.flags|=512u;
@@ -3175,7 +3313,26 @@ static void flush_draws(void) {
                     sfu.fluid[2]=1.f/fmaxf(1,s6->world_to_gte_scale);
                 }
                 sfu.pass = d->pass;
-                SDL_PushGPUFragmentUniformData(H.cmd, 0, &sfu, sizeof sfu);
+                if (traced_world || want_s6==3) {
+                    SDL_PushGPUFragmentUniformData(H.cmd,0,&sfu,sizeof sfu);
+                } else {
+                    if (want_s6==2 && g_contrast_lighting && (sfu.flags&STAGE6_F_REFLECTIONS)) {
+                        int page=d->sx/384;
+                        if (lamp_page!=page) {
+                            lamp_page=page;
+                            lamp_count=gun_lights(page,s6,forward.lights);
+                            if (g_trace_lighting) {
+                                const HwVertex *gun=H.verts+d->first;
+                                LOGI("weapon_light","%u %d %d %u %u flags=%x xyz=%.1f,%.1f,%.1f valid=%.1f",
+                                    (unsigned)g_gpu_flip_counter,page,lamp_count,s6->light_count,s6->cell_count,
+                                    gun->info[0],gun->view_pos[0],gun->view_pos[1],gun->view_pos[2],gun->view_pos[3]);
+                            }
+                        }
+                        sfu.fluid[3]=(float)lamp_count;
+                    }
+                    forward.base=sfu;
+                    SDL_PushGPUFragmentUniformData(H.cmd,0,&forward,sizeof forward);
+                }
             } else {
                 uint32_t funi[4];
                 float sc = (float)H.S;

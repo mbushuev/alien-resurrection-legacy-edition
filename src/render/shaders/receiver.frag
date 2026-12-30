@@ -5,6 +5,7 @@ layout(set = 2, binding = 1) uniform sampler2D material_map;
 layout(location = 2) in vec3 v_normal;
 layout(location = 3) in float v_depth;
 layout(location = 4) noperspective in vec3 v_color;
+layout(location = 5) flat in float v_zone;
 layout(location = 0) out vec4 o_col;
 layout(location = 1) out vec4 o_scene;
 #include "shadow_surface.glsl"
@@ -69,6 +70,7 @@ void main() {
     uint tissue=v_info.x&TISSUE_MASK;
     if (tissue!=0u && dot(v_normal,v_normal)>1e-6) {
         float gloss=skin_gloss(tissue,smoothstep(.065,.39,pigment));
+        if (tissue==ADULT) gloss*=shell_gloss(v_zone);
         o_col=vec4(skin_finish(gloss)*normalize(v_normal),v_depth);
         return;
     }

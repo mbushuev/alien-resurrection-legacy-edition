@@ -52,6 +52,12 @@ void main() {
         vec4 point=vec4(pos,1);
         v_world_pos=vec3(dot(u.view_to_world[0],point),dot(u.view_to_world[1],point),dot(u.view_to_world[2],point));
     }
+    // First-person lighting probes the player's BSP leaf, freeing
+    // this varying for edge distance. Every draw is a triangle list.
+    if ((in_info.x&0x10000000u)!=0u && (in_info.x&TISSUE_MASK)==0u) {
+        v_world_pos=vec3(0.);
+        v_world_pos[gl_VertexIndex%3]=max(0.,in_view_pos.w-1.);
+    }
     v_lamp_eye = u.light_view_proj[3];
     v_shadow_coord = u.light_view_proj * vec4(pos, 1.0);
 }

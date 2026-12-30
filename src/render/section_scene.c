@@ -158,7 +158,7 @@ enum { MATERIALS=SECTION_MATERIALS };
 static struct {
     unsigned count,models;
     const uint8_t *ram;
-    struct { unsigned mesh,first; } model[34-18+1];
+    struct { unsigned mesh,first,adult; } model[34-18+1];
     uint16_t head[256];
     struct Tile { unsigned page, palette, lo, hi, next, kind; } tile[512];
 } coatings;
@@ -206,7 +206,7 @@ static struct {
     uint16_t head[SKIN_BUCKETS];
     struct SkinFace {
         uint16_t page, palette, uv[3], next;
-        unsigned pos[3];
+        unsigned pos[3], zone;
     } face[SKIN_FACES];
 } skin_index;
 
@@ -214,7 +214,21 @@ static unsigned skin_hash(unsigned palette,const uint16_t uv[3]) {
     return ((palette+uv[0]*31u+uv[1]*113u+uv[2]*197u)*2654435761u)>>22;
 }
 
-static void index_skin(const uint8_t *ram,unsigned mesh,unsigned first) {
+// The head, neck and tail of a US adult reuse identical TPAGE, CLUT
+// and even tile bounds. Only a matched rigid part can identify them.
+// Values are shared with shell_gloss() in skin.glsl.
+static unsigned shell_zone(unsigned adult,unsigned part,unsigned tex,const uint8_t *rect) {
+    if (!adult) return 1;
+    if (part>=18) return 4;
+    if (part==4 || part==8 || part==13 || part==17) return 3;
+    if (part==0 || part==10) return 2;
+    if (part!=1) return 1;
+    if (tex==8*16 && !(word(rect)&0x3f3f) && word(rect+10)==word(rect)+0x3f3f)
+        return adult==21 ? 6 : 7;
+    return 5;
+}
+
+static void index_skin(const uint8_t *ram,unsigned mesh,unsigned first,unsigned adult) {
     const uint8_t *h=ram+mesh;
     unsigned list=addr(h+4),verts=addr(h+8),faces=addr(h+12);
     unsigned parts=word(h+18),total=word(h+20),remaining=total;
@@ -233,6 +247,7 @@ static void index_skin(const uint8_t *ram,unsigned mesh,unsigned first) {
             struct SkinFace *f=&skin_index.face[skin_index.count];
             f->palette=word(rect+2)&0x7fff;
             f->page=word(rect+6)&0x19f;
+            f->zone=shell_zone(adult,j,tex,rect);
             for (int c=0;c<3;c++) {
                 unsigned offset=word(t+2*c);
                 if (offset%12 || base+offset+12>faces) return;
@@ -249,12 +264,13 @@ static void index_skin(const uint8_t *ram,unsigned mesh,unsigned first) {
 // Compare the three squared edge lengths up to a common actor scale.
 // Rejected matches use the original angle-weighted renderer normals.
 bool section_skin_face(unsigned page,unsigned palette,const uint16_t uv[3],
-                       const float edges[3],float pos[3][3],float normals[3][3]) {
+                       const float edges[3],float pos[3][3],float normals[3][3],unsigned *zone) {
+    *zone=1;
     if (!skin_index.ready) {
         memset(skin_index.head,0,sizeof skin_index.head);
         skin_index.count=0;
         for (unsigned i=0;i<coatings.models;i++)
-            index_skin(coatings.ram,coatings.model[i].mesh,coatings.model[i].first);
+            index_skin(coatings.ram,coatings.model[i].mesh,coatings.model[i].first,coatings.model[i].adult);
         skin_index.ready=true;
     }
     palette&=0x7fff;
@@ -300,6 +316,7 @@ bool section_skin_face(unsigned page,unsigned palette,const uint16_t uv[3],
         for (int k=0;k<3;k++) d+=normals[c][k]*normals[c][k];
         if (d<.9f || d>1.1f) return false;
     }
+    *zone=hit->zone;
     return true;
 }
 
@@ -330,6 +347,9 @@ static void coat_model(const uint8_t *ram,unsigned type,unsigned first_map,unsig
         !valid(addr(ram+mesh+12),word(ram+mesh+20),20)) return;
     if (coatings.models>=sizeof coatings.model/sizeof coatings.model[0]) return;
     coatings.model[coatings.models].mesh=mesh;
+    bool adult=(type==21 || type==22) && n==11 && word(ram+mesh+16)==25 &&
+               word(ram+mesh+18)==25 && word(ram+mesh+20)==(type==21 ? 318 : 382);
+    coatings.model[coatings.models].adult=adult ? type : 0;
     coatings.model[coatings.models++].first=first;
     for (unsigned k=0;k<n;k++) add_coating(ram+0xb94c8+16*(first+k),coat);
 }

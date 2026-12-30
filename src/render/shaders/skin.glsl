@@ -18,6 +18,13 @@ float skin_gloss(uint tissue,float ridge) {
     return 1.;
 }
 
+// Surface groups from shell_zone. Smooth domes and polished
+// talons return a sharper image than ribs and articulated tail plates.
+float shell_gloss(float zone) {
+    int k=int(zone+.5);
+    return k>=5 ? 1.085 : k==3 ? 1.12 : k==4 ? .90 : k==2 ? .97 : 1.;
+}
+
 // Store gloss in the existing organic interval (.10,.20) of the
 // FP16 receiver. A small dead band keeps the old .16 adult response
 // exact after packing and normalisation.

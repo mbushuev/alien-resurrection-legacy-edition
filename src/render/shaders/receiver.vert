@@ -14,6 +14,7 @@ layout(location = 1) flat out uvec4 v_info;
 layout(location = 2) out vec3 v_normal;
 layout(location = 3) out float v_depth;
 layout(location = 4) noperspective out vec3 v_color;
+layout(location = 5) flat out float v_zone;
 layout(set = 1, binding = 0) uniform Page { vec4 rect; } u;
 
 void main() {
@@ -24,6 +25,7 @@ void main() {
     float w = in_w;
     gl_Position = vec4(ndc.x * w, -ndc.y * w, weapon ? 0.0 : 0.5 / 64.0, w);
     if (!weapon && in_view_pos.w < 0.5) gl_Position = vec4(2.0,2.0,2.0,1.0);
+    v_zone = in_view_pos.w;
     v_depth = weapon ? w : max(in_view_pos.z, 1.0);
     v_normal = coating_normal(in_info,in_normal);
     v_color = in_col.rgb;

@@ -63,6 +63,9 @@ layout(std140, set = 3, binding = 0) uniform Stage6FragUni {
     float lamp_tan_half;
     vec4 cube_axis[3];
     vec4 fluid;
+#ifndef TRACED_WORLD
+    vec4 lamps[20]; // five PanelLight rectangles, count in fluid.w
+#endif
 } u;
 
 #include "common.glsl"
@@ -366,6 +369,80 @@ vec3 meniscus(vec2 uv) {
     return vec3(-vec2(y*.25+t*lens*1.75,z)*h,h*m);
 }
 
+// The centres stay embedded in the skin. Draw each drop out along the
+// local downhill direction, leaving a narrow neck uphill. Never rotate
+// the UV lattice as the limb turns. Fade before the smallest beads alias.
+vec3 drops(vec2 p, vec2 downhill, float pixel) {
+    vec2 cell=floor(p);
+    vec3 r=fract(cell.xyx*vec3(.1031,.11369,.13787));
+    r+=dot(r,r.yzx+19.19);
+    r=fract((r.xxy+r.yzz)*r.zyx);
+    float radius=.064+.132*r.z*r.z;
+    vec2 q=fract(p)-.5+.27*(r.xy-.5);
+    float along=dot(q,downhill);
+    float stem=smoothstep(-.16,.095,along);
+    q-=downhill*(.54*min(along,0.)+.066);
+    vec2 slope=q/(radius*(.51+.49*stem));
+    float z=max(0.,1.-dot(slope,slope));
+    float coverage=z*z*(1.-smoothstep(.36,1.32,pixel/radius));
+    return vec3(-slope*coverage,coverage*z);
+}
+
+// The original head is rigid. A pair of thin, bowed bridges lives
+// inside the painted tooth gap. Vary tension with the pose of the
+// enamel relative to gravity. No screen mask or detached geometry.
+float saliva(vec2 jaw, float pitch, float gape, float pixel) {
+    float t=clamp((jaw.y-54.)/(2.5+2.*gape),0.,1.);
+    float bow=t*(1.-t);
+    float gap=smoothstep(0.,.075,bow);
+    float width=.108-.048*gape+.39*(.25-bow);
+    vec2 d=abs(jaw.x-vec2(4.4,10.7)-t*vec2(.68,-.47)-bow*vec2(2.2,-1.6)*pitch);
+    float aa=max(.03,.57*pixel);
+    vec2 strand=1.-smoothstep(vec2(width-aa),vec2(width+aa),d);
+    return smoothstep(.14,.72,gape)*gap*max(strand.x,.73*strand.y)*min(1.,width/aa)*(1.-smoothstep(.42,1.12,pixel));
+}
+
+#ifndef TRACED_WORLD
+// Finite rectangle against a rough reflection cone. Select the point
+// nearest the mirror ray and integrate the footprint with a GGX tail.
+// In particular, distant strips contribute less than nearby broad lamps.
+vec3 gun_return(vec3 pos, vec3 n, vec3 eye, float roughness, float f0, inout vec3 diffuse) {
+    vec3 ray=reflect(-eye,n);
+    float fresnel=f0+(1.-f0)*pow(1.-clamp(dot(n,eye),0.,1.),5.);
+    float spread=roughness*roughness;
+    vec3 sum=vec3(0);
+    for (int i=0;i<int(u.fluid.w);i++) {
+        vec3 delta=u.lamps[4*i].xyz-pos;
+        vec4 color=u.lamps[4*i+1], a=u.lamps[4*i+2], b=u.lamps[4*i+3];
+        float range=max(1.,dot(delta,delta));
+        float emit=-dot(cross(a.xyz,b.xyz),delta)*inversesqrt(range);
+        float cosine=dot(n,delta)*inversesqrt(range);
+        if (emit<=0. || cosine<=0.) continue;
+        // Projected solid angle of a Lambertian rectangle. The game
+        // paints the emitter in display RGB. Keep this fill in the
+        // diffuse lighting term so dark paint still absorbs the light.
+        float area=a.w*b.w*emit;
+        float solid=area/(range+.98*area);
+        diffuse+=color.rgb*(color.w*solid*cosine*2.35);
+        vec3 offset=ray*max(0.,dot(ray,delta))-delta;
+        vec3 h=delta+a.xyz*clamp(dot(offset,a.xyz),-a.w,a.w)
+                    +b.xyz*clamp(dot(offset,b.xyz),-b.w,b.w);
+        float t=dot(ray,h);
+        if (t<=0. || dot(n,h)<=0.) continue;
+        vec3 miss=h-t*ray;
+        float w2=max(1.,spread*spread*range);
+        // A thin strip may be shorter than the specular footprint in
+        // only one dimension. Filter each half-extent independently.
+        float blur=sqrt(w2);
+        float coverage=min(1.,area/(max(a.w,blur)*max(b.w,blur)));
+        float lobe=w2/(w2+dot(miss,miss));
+        float facing=smoothstep(0.,.145,cosine);
+        sum+=color.rgb*(color.w*coverage*lobe*lobe*facing);
+    }
+    return sum*(fresnel*LAB_REFLECTION*2.85);
+}
+#endif
+
 void main() {
     uint pflags = v_info.x >> 16;
     bool textured = (pflags & 1u) != 0u;
@@ -383,6 +460,25 @@ void main() {
     if ((pflags & 16u) != 0u && texelFetch(vram, ivec2(gl_FragCoord.xy), 0).a > 0.5)
         discard;
 
+    // The guest has no jaw bone. Separate the two painted rows by
+    // at most one texel as the posed muzzle lifts. The warp goes to
+    // zero inside the face patch, never sampling an adjacent UV island.
+    vec2 sampleUV=v_uv, jaw=vec2(0.);
+    float gape=0.;
+    int zone=contrast && (v_info.x&TISSUE_MASK)==ADULT ? int(v_view_pos.w+.5) : 1;
+    if (zone==6 || zone==7) {
+        vec2 local=mod(v_uv,64.);
+        jaw=zone==6 ? vec2(local.y-36.,local.x) : vec2(local.x,local.y-1.);
+        vec3 fn=cross(dpdx,dpdy);
+        if (dot(fn,v_view_pos.xyz)>0.) fn=-fn;
+        vec3 scale=vec3(1.,1./max(.5,u.metric_y),1.);
+        fn*=scale;
+        float lift=dot(fn,u.cube_axis[1].xyz*scale)*inversesqrt(max(1e-14,dot(fn,fn)));
+        gape=smoothstep(-.88,.27,lift);
+        float inside=smoothstep(.0,2.,min(jaw.x,15.-jaw.x));
+        float shift=inside*smoothstep(54.,56.8,jaw.y)*(1.-smoothstep(58.,61.9,jaw.y))*(1.-2.*gape);
+        sampleUV+=zone==6 ? vec2(shift,0.) : vec2(0.,shift);
+    }
     vec3 albedo = vec3(1.0);
     float mask = setmask ? 1.0 : 0.0;
     if (textured) {
@@ -391,7 +487,7 @@ void main() {
         if ((pflags & 128u) != 0u) {
             vec4 bounds = vec4((v_info.wwww >> uvec4(0u, 8u, 16u, 24u)) & 255u);
             vec2 extent = bounds.zw - bounds.xy + 1.0;
-            vec2 uv = (v_uv - bounds.xy) / extent;
+            vec2 uv = (sampleUV - bounds.xy) / extent;
             ivec2 size = textureSize(decoded, 0);
             ivec2 center = clamp(ivec2(floor(uv * vec2(size))), ivec2(0), size - 1);
             // Constant nearest class only. Keep the filtered alpha for RGB.
@@ -407,7 +503,7 @@ void main() {
             stp = code > 0.75;
             t = clamp(colour.rgb / max(colour.a, 0.001), 0.0, 1.0);
         } else {
-            uint texel = world_texel(vram, v_uv, v_info, u.scale);
+            uint texel = world_texel(vram, sampleUV, v_info, u.scale);
             if (texel == 0u)
                 discard;
             stp = (texel & 0x8000u) != 0u;
@@ -475,11 +571,39 @@ void main() {
         }
         roughness = min(0.90, roughness + 0.10 * edge + 0.075 * distant);
 
+        // The original atlas has no metal IDs. Estimate exposed steel
+        // from neutral midtones and the material cache. Keep dark grips,
+        // skin and coloured paint rough, including at texture boundaries.
+        bool gun=contrast && weapon && textured && !semi && !organic;
+        if (gun) {
+            float steel=neutral*smoothstep(.068,.32,luma)*(1.-smoothstep(.69,.96,luma));
+            finish=steel*(.76+.24*finish);
+            roughness=mix(.73,.29,finish)+.083*edge;
+            F0=mix(.029,.088,finish);
+#ifndef TRACED_WORLD
+            // Only the shell of a physical crease can catch this light.
+            // Zero channels are flat triangles or unpaired silhouettes.
+            // Use distance derivatives to roll the normal on both faces.
+            vec3 dx=dFdx(v_world_pos),dy=dFdy(v_world_pos);
+            vec3 aa=min(vec3(1.4),.5*(abs(dx)+abs(dy)));
+            vec3 k=step(vec3(.00001),v_world_pos)*
+                (1.-smoothstep(-aa,vec3(1.)+aa,v_world_pos))/(1.+aa);
+            if (dot(k,k)>0.) {
+                vec3 tangent=cross(dpdy,Ng)*dot(dx,k)+cross(Ng,dpdx)*dot(dy,k);
+                float roll=.66*min(1.,length(k));
+                tangent*=sign(dot(face,Ng))*inversesqrt(max(dot(tangent,tangent),1e-9));
+                N=normalize(N-roll*tangent);
+                roughness=max(.27,roughness-.15*roll);
+            }
+#endif
+        }
         // Dielectric fluid over the moving skin. Keep the plane normal
         // for shadow rejection, soften the coating across mesh seams.
         float coatWet=0.;
         float fluidGloss=1.;
-        vec3 filmN=Ng;
+        vec3 metric=vec3(1.,max(.5,u.metric_y),1.);
+        vec3 filmN=Ng, cuticle=Ng;
+        float strand=0.;
         float beadEdge=0.;
         float footprint=0.;
         if (organic) {
@@ -493,7 +617,7 @@ void main() {
             smoothN=normalize(smoothN+Ng*(1.-smoothstep(.001,.009,dot(smoothN,smoothN))));
             float ridge=smoothstep(.012,.18,luma);
             float crest=smoothstep(.065,.39,luma);
-            fluidGloss=skin_gloss(tissue,crest);
+            fluidGloss=skin_gloss(tissue,crest)*shell_gloss(float(zone));
             bool softTissue=tissue==NEWBORN || tissue==CLONE || tissue==BURSTER;
             // Compact folds on the larva, wide channels across the crown.
             // Scale the derivatives too so distant droplets stay filtered.
@@ -506,29 +630,51 @@ void main() {
             vec2 relief=mapped ? (material.rg*255.-128.)/128. : vec2(0.);
             // Smooth out subpixel streaks before the specular evaluation.
             float resolved=1.-smoothstep(.39,1.45,pixel);
+            // Project world down onto the two posed texture axes.
+            // Account for mirror UVs and vertical projection stretch.
+            vec3 down=-u.cube_axis[1].xyz/metric;
+            down*=inversesqrt(max(dot(down,down),1e-7));
+            vec3 tu=(dpdx*duvdy.y-dpdy*duvdx.y)*metric;
+            vec3 tv=(dpdy*duvdx.x-dpdx*duvdy.x)*metric;
+            vec2 gravity=vec2(dot(tu,down),dot(tv,down)) *
+                inversesqrt(max(vec2(dot(tu,tu),dot(tv,tv)),vec2(1e-14))) *
+                sign(duvdx.x*duvdy.y-duvdy.x*duvdx.y);
+            gravity*=inversesqrt(max(1.,dot(gravity,gravity)));
+            if (zone==6 || zone==7) {
+                strand=saliva(jaw,zone==6 ? gravity.y : gravity.x,gape,pixel);
+            }
             // Shear the stream along the atlas. No frame, eye, or screen
             // coordinates enter the height field, even on mirrored parts.
             vec2 drift=mat2(.22,.19,-.32,.17)*atlas;
             vec2 p=atlas+vec2(.87,.72)*sin(drift)+
                    vec2(.24,.17)*sin(mat2(.47,.74,.62,-.25)*atlas);
             vec3 run=meniscus(p*vec2(.030,.089)+.38)*resolved;
-            vec3 bead=meniscus((p+sin(drift.yx))*vec2(.101,.131)+.75)*(1.-smoothstep(.17,.64,pixel));
+            vec3 bead=drops(p*.147+.75,gravity,.147*pixel);
             // A second, broader flow crosses the thin capillaries.
             // Keep the gradient in the local tangent frame, including
             // on elongated strips along the arms and dorsal spines.
             mat2 tilt=mat2(.86,.51,-.51,.86);
             vec3 pool=meniscus(tilt*p*vec2(.046,.069)+vec2(.07,.56))*resolved;
-            vec2 flow=1.28*run.xy+.98*bead.xy+.95*(transpose(tilt)*pool.xy);
+            // Draw liquid into dark folds between ribs and into joints.
+            float fold=max(1.-cavity,(1.-ridge)*smoothstep(.004,.035,luma));
+            float well=fold*(zone>=6 ? 1. : zone==2 ? .91 : zone==5 ? .18 : .54);
+            vec2 flow=1.19*run.xy+1.37*bead.xy+.91*(transpose(tilt)*pool.xy);
+            flow+=gravity*(.53*run.z+.45*pool.z+well*.18*resolved);
             // Small undulations distort the image of a lamp within
             // the film. The base colour never contains this pattern.
             vec2 ripple=.043*sin(drift)+.017*sin(p.yx*.94)+
                         .007*sin(mat2(.52,1.19,-1.28,.74)*p);
             flow*=tissue==BURSTER ? 1.12 : softTissue ? .60 : tissue==HUGGER ? .84 : 1.;
-            vec2 slope=relief*(.28-.12*ridge)*(1.-edge)+flow*.30+resolved*ripple*fluidGloss;
+            vec2 baseSlope=relief*(.28-.12*ridge)*(1.-edge);
+            cuticle=mapped_normal(smoothN,baseSlope,dpdx,dpdy,duvdx,duvdy)/metric;
+            cuticle*=inversesqrt(max(dot(cuticle,cuticle),1e-7));
+            float polish=zone==5 || zone>=6 ? .67 : 1.;
+            vec2 slope=polish*(baseSlope*(1.-.61*well)+resolved*ripple*fluidGloss)+flow*.30;
             N=mapped_normal(smoothN,slope,dpdx,dpdy,duvdx,duvdy);
             filmN=mapped_normal(smoothN,slope+flow,dpdx,dpdy,duvdx,duvdy);
             beadEdge=smoothstep(.0005,.038,dot(flow,flow));
-            coatWet=min(1.,.75+.15*ridge+.35*run.z+.26*bead.z+.25*pool.z)*mix(1.,cavity,.45);
+            coatWet=min(1.,.74+.15*ridge+.35*run.z+.36*bead.z+.25*pool.z+.25*well+strand)
+                    *mix(1.,cavity,.45-.28*well);
             roughness=.17-.078*coatWet+.026*edge+.097*spread+.056*distant+.023*(1.-resolved);
             roughness+=.165*(1.-fluidGloss);
             F0=.023;
@@ -555,7 +701,6 @@ void main() {
             roughness = 0.83;
             cavity = 1.0;
         }
-        vec3 metric = vec3(1.0, max(0.5,u.metric_y), 1.0);
         vec3 eye_delta = (vec3(0,0,u.eye_z)-pos)*metric;
         float eye_range = max(length(eye_delta),1e-5);
         vec3 eye_dir = eye_delta / eye_range;
@@ -640,6 +785,13 @@ void main() {
         // limits the lift on almost black textures. A smooth cap on the
         // aggregate response protects seams lit by several overlapping lamps.
         lit_diff -= min(blocked_room, contrast ? 0.85 * room_base : 0.45 * baked);
+#ifndef TRACED_WORLD
+        if (gun && (LIGHT_FLAGS & F_REFLECTIONS)!=0u && u.fluid.w>0.) {
+            vec3 fill=vec3(0.);
+            lit_spec+=gun_return(pos,material_n,eye_dir,roughness,F0,fill);
+            lit_diff+=cavity*min(fill,.21*baked);
+        }
+#endif
         if (contrast) lit_spec *= cavity * cavity;
         if (organic && (LIGHT_FLAGS&F_ENABLE_SPECULAR)!=0u) {
             // Retain the tissue below the clear coat. Illumination
@@ -664,6 +816,9 @@ void main() {
                              tissue==EGG || tissue==QUEEN ? .51 : .26;
                 lit_spec+=irradiance*(amount*lip*edgeF*coatWet);
             }
+            // Translucent thread only catches incident light. It cannot
+            // glow in the dark or extend outside the original silhouette.
+            lit_spec+=strand*(.38*irradiance+.67*min(lit_spec,vec3(.5)));
             lit_spec*=fluidGloss;
             lit_diff*=.96-.125*coatWet*min(fluidGloss,1.);
         }
@@ -694,7 +849,7 @@ void main() {
         float radiant=contrast && !weapon ? smoothstep(0.66,1.0,natural) : 0.0;
         vec3 diffuse = albedo * lit_diff+painted*(radiant*radiant*0.25*LAB_EMISSIVE);
         vec3 floor_rgb = diffuse + 0.075;
-        float limit = contrast && !weapon && !marking ? (organic ? 2.55 : .105) : .060;
+        float limit = gun ? .157 : contrast && !weapon && !marking ? (organic ? 2.55 : .105) : .060;
         vec3 reflected = limit * lit_spec / (limit + lit_spec);
         vec3 combined = sqrt(floor_rgb * floor_rgb + reflected) - 0.075;
         combined += air / (1.0 + 5.0 * air);

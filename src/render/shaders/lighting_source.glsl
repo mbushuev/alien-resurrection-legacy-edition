@@ -9,6 +9,11 @@ if ((L.flags & LIGHT_ACTIVE) == 0u)
 bool effect = (L.flags & LIGHT_EFFECT) != 0u;
 if (effect && (weapon || (!traced && L.shadow_slot == 0u))) continue;
 vec3 to_light = L.pos - pos;
+#ifndef TRACED_WORLD
+// The viewmodel projection starts at the pivot rather than the
+// guest projection origin. Lamps and panels need the same offset.
+if (gun) to_light.z-=u.fluid.z;
+#endif
 #if defined(TRACED_WORLD) && defined(VULKAN_VISIBILITY_FAST)
 if (!beam && (L.flags & LIGHT_SEGMENT) != 0u) {
 #else
@@ -44,7 +49,8 @@ float face_cos = clamp(dot(organic ? material_n : (projected ? Ng : surface_n), 
 if (face_cos <= 0.0) continue;
 if (!beam && L.mask != 0u && u.cell_count != 0u) {
     if (!have_cell) {
-        cell_lights = (v_info.x & (1u<<31)) != 0u ? v_info.z : room_light_set(v_world_pos);
+        if (weapon) cell_lights=room_light_set(vec3(u.cube_axis[0].w,u.cube_axis[1].w,u.cube_axis[2].w));
+        else cell_lights = (v_info.x & (1u<<31)) != 0u ? v_info.z : room_light_set(v_world_pos);
         have_cell = true;
     }
     if ((cell_lights & L.mask) == 0u) continue;
@@ -124,7 +130,7 @@ if (beam) {
         if (!effect) atten *= smoothstep(0.006, 0.135, support);
         reflectance *= 1.15;
     } else {
-        atten *= smoothstep(0.008, 0.18, support);
+        atten *= gun ? smoothstep(.003,.091,support) : smoothstep(0.008, 0.18, support);
     }
     if (!weapon && (traced || L.shadow_slot != 0u)) {
         float vis;
@@ -168,7 +174,8 @@ if (beam) {
         if (effect) lit_diff += direct * (ndotl * cavity * (1.0 - self_lit));
         else lit_diff += min(direct * (1.17 * ndotl), baked * 1.90);
     } else {
-        lit_diff += min(direct * (0.16 * ndotl), baked * 0.18);
+        if (gun) lit_diff+=min(direct*(.32*ndotl*cavity*(1.-F0)),baked*.41);
+        else lit_diff += min(direct * (0.16 * ndotl), baked * 0.18);
     }
     if ((L.flags & LIGHT_SEGMENT) != 0u) reflectance *= 0.78;
 }
@@ -256,7 +263,15 @@ if ((LIGHT_FLAGS & F_ENABLE_SPECULAR) != 0u && atten > 0.0) {
         float grazing=1.-clamp(dot(material_n,eye_dir),0.,1.);
         float gain=1.+4.2*grazing*grazing*grazing*grazing;
         response=coatWet*(.079*response+cover*cover*(beam ? .24 : 1.)*gain*(bulb+scatter));
+        if (tissue==ADULT || tissue==QUEEN || tissue==HUGGER || tissue==EGG) {
+            // A broader, weaker return from the cuticle below the
+            // liquid. Transmission falls on both passes at grazing.
+            float pass=1.-pow(grazing,5.);
+            response+=.124*pass*pass*eval_ggx_specular(cuticle,eye_dir,ldir,
+                        .238+.58*roughness,.028);
+        }
     }
+    if (gun) response*=mix(.32,.84,finish);
     if (contrast && !organic && !weapon) {
         // Matte paint retains a faint dielectric catchlight. Sparse
         // glints on smoother parts survive without coating dark walls.
