@@ -178,6 +178,7 @@ static void test_skin(void) {
     write16(m+VERT+12,3);
     write16(m+VERT+24+2,4);
     section_coatings(m);
+    assert(section_coating(19,89,0x1f4f1040)==COAT_ADULT);
     assert(section_skin_face(19,89,uv,edges,pos,n));
     assert(pos[1][0]==3 && pos[2][1]==4 && n[2][2]==-1);
     assert(!section_skin_face(18,89,uv,edges,pos,n));
@@ -199,8 +200,41 @@ static void test_skin(void) {
     section_coatings(m);
     assert(!section_skin_face(19,89,uv,edges,pos,n));
     write16(m+FACE,0);
-    actor[384]=0;
+    const unsigned types[]={
+        COAT_EGG,COAT_HUGGER,COAT_BURSTER,COAT_ADULT,COAT_ADULT,COAT_NEWBORN,
+        COAT_QUEEN,COAT_QUEEN,COAT_CLONE,COAT_CLONE,COAT_CLONE,COAT_CLONE,
+        COAT_CLONE,COAT_CLONE,COAT_CLONE,0,COAT_EGG
+    };
+    for (unsigned i=0;i<sizeof(types)/sizeof(*types);i++) {
+        write16(actor+322,18+i);
+        section_coatings(m);
+        assert(section_coating(19,89,0x1f4f1040)==types[i]);
+        assert(section_coating(19,89,0x1e4e1141)==types[i]);
+        assert(section_coating(19,88,0x1f4f1040)==0);
+        assert(!(types[i]&(COAT_WATER|0xe1ffu)));
+    }
+    // The per-section bank follows the map, unlike shared actors.
+    write16(actor+322,25);
+    write16(m+0xb92c8+2*25,272);
+    memcpy(tile+16*272,tile,16);
     section_coatings(m);
+    assert(section_coating(19,89,0x1f4f1040)==COAT_QUEEN);
+    write16(m+0xb92c8+2*25,SECTION_MATERIALS);
+    section_coatings(m);
+    assert(section_coating(19,89,0x1f4f1040)==0);
+    write16(m+0xb92c8+2*25,0);
+    actor[384]=0;
+    pointer32(m+0xa49e8,0x10d4d8);
+    section_coatings(m);
+    assert(!section_grab_coating(19,89,0x1f4f1040));
+    m[0x10d4d8+0x171]=9;
+    section_coatings(m);
+    assert(!section_coating(19,89,0x1f4f1040));
+    assert(section_grab_coating(19,89,0x1f4f1040)==COAT_HUGGER);
+    assert(!section_grab_coating(19,88,0x1f4f1040));
+    m[0x10d4d8+0x171]=0;
+    section_coatings(m);
+    assert(!section_grab_coating(19,89,0x1f4f1040));
     assert(!section_skin_face(19,89,uv,edges,pos,n));
     free(m);
 }

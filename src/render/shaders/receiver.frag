@@ -8,6 +8,7 @@ layout(location = 4) noperspective in vec3 v_color;
 layout(location = 0) out vec4 o_col;
 layout(location = 1) out vec4 o_scene;
 #include "shadow_surface.glsl"
+#include "skin.glsl"
 
 void main() {
     // Also retain the guest's vertex-lit surface behind the gun. This
@@ -65,8 +66,10 @@ void main() {
     if ((flags & 3u) != 1u) metal = 0.0;
     // Use the gap between decals (.0625) and dry paint (.25).
     // Keep actual depth for the origin of the glossy ray.
-    if ((v_info.x&512u)!=0u && dot(v_normal,v_normal)>1e-6) {
-        o_col=vec4(.16*normalize(v_normal),v_depth);
+    uint tissue=v_info.x&TISSUE_MASK;
+    if (tissue!=0u && dot(v_normal,v_normal)>1e-6) {
+        float gloss=skin_gloss(tissue,smoothstep(.065,.39,pigment));
+        o_col=vec4(skin_finish(gloss)*normalize(v_normal),v_depth);
         return;
     }
     // Keep the receiver plane on thin painted strips for direct shadows.

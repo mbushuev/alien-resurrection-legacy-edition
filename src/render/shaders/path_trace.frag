@@ -12,6 +12,7 @@ layout(location=0) in vec2 v_uv;
 layout(location=0) out vec4 o_col;
 
 #include "path_layers.glsl"
+#include "skin.glsl"
 
 // Cosine importance sampling. Lambert's cosine and the sampling PDF
 // cancel, so the throughput below only needs the diffuse reflectance.
@@ -213,14 +214,15 @@ void main() {
     }
     // Fresnel of a clear fluid on dark tissue. Share the existing
     // glossy path, including occluders outside the view.
-    if (skin) weight=.105+.39*pow(1.-nv,5.);
+    float gloss=skin ? receiver_gloss(finish) : 1.;
+    if (skin) weight=gloss*(.105*gloss+.39*pow(1.-nv,5.));
     if (u.options.z>0 && weight>0.004 && nv>0.012) {
         // Truncated GGX microfacet sampling. Limit the long tail at one
         // sample per pixel, and preserve grazing energy on polished steel.
         // Map coat directly to roughness. The extra polish curve
         // below controls highlight energy independently of spread.
         float rough=mix(0.33,0.075,smoothstep(0.12,0.95,coat));
-        if (skin) rough=.075;
+        if (skin) rough=.075+.14*(1.-gloss);
         if (pool) rough=.046;
         float phi=6.2831853*xi.y;
         vec3 tangent=normalize(cross(N,abs(N.z)<0.95 ? vec3(0,0,1) : vec3(0,1,0)));

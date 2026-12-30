@@ -3,6 +3,7 @@
 // positions come from the texture footprint on the original triangles.
 #extension GL_GOOGLE_include_directive : require
 #include "oled.glsl"
+#include "skin.glsl"
 layout(location = 0) in vec2 v_uv;
 layout(location = 0) out vec4 o_col;
 layout(set = 2, binding = 0) uniform sampler2D surface;
@@ -231,6 +232,7 @@ void main() {
     // texel alone is insufficient evidence for a mirror finish.
     bool liquid=finish>1.25;
     bool skin=finish<.20;
+    float gloss=skin ? receiver_gloss(finish) : 1.;
     if (skin) finish=1.;
     float coat = smoothstep(.268,.80,finish);
     float smoothFilm = smoothstep(.61,.97,finish);
@@ -352,7 +354,7 @@ void main() {
                 // broad fixtures without widening a tube into a wall of light.
                 // The cuticle resolves the luminous rectangle itself.
                 // Give its border a small footprint for moving receivers.
-                if (skin) width=max(.016*dist,width*.32);
+                if (skin) width=max(.016*dist,width*.32)/gloss;
                 float blur=dist*(1.-smoothFilm)*mix(display ? .074 : .040,.010,linear);
                 float spread=width+blur;
                 float integral=(half_size.x+width)*(half_size.y+width)/
@@ -398,7 +400,7 @@ void main() {
                                   skirt+image*mix(.53,1.,alignment);
             // A wet dielectric catches the emitter, not the broad
             // footprint designed for rough decks.
-            if (skin) energy=spec*(.76+1.26*pow(1.-nv,5.));
+            if (skin) energy=spec*gloss*(.76*gloss+1.26*pow(1.-nv,5.));
             float glossy = u.specular * energy * smoothstep(0.0,0.075,lobe) *
                            (extent/(extent+0.055*dist)) * smoothstep(0.0,extent*0.65,facing) * sqrt(emit);
             response=glossy*LAB_REFLECTION*(2.04+1.72*smoothstep(.04,.38,lobe));

@@ -2,11 +2,20 @@
 #include "ray_scene.h"
 #include "texcache.h"
 
-enum { COAT_ORGANIC = 1u<<9, COAT_WATER = 1u<<10 };
+// Free bits between TPAGE and cached alpha. The water bit must stay
+// independent. Match the material codes in shaders/skin.glsl.
+enum {
+    COAT_ADULT   = 0x0200u, COAT_WATER   = 0x0400u,
+    COAT_EGG     = 0x0800u, COAT_HUGGER  = 0x0a00u,
+    COAT_BURSTER = 0x1000u, COAT_QUEEN   = 0x1200u,
+    COAT_NEWBORN = 0x1800u, COAT_CLONE   = 0x1a00u,
+    COAT_ORGANIC = 0x1a00u
+};
 void section_coatings(const uint8_t *ram);
 bool section_skin_face(unsigned page,unsigned palette,const uint16_t uv[3],
                        const float edges[3],float pos[3][3],float normals[3][3]);
 unsigned section_coating(unsigned page,unsigned palette,unsigned rect);
+unsigned section_grab_coating(unsigned page,unsigned palette,unsigned rect);
 
 typedef struct {
     int16_t box[32][6];

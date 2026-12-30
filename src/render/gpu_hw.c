@@ -2699,13 +2699,17 @@ static void skin_normals(void) {
     unsigned used=0,liquid=0,skin=0,flipped=0;
     bool clear=true,matched=false;
     float posed[3][3];
-    unsigned authored=0;
+    unsigned authored=0,profiles[8]={0};
     for (uint32_t i=0;i<H.nverts;i++) {
         if (i%3==0) matched=false;
         HwVertex *v=H.verts+i;
         if (v->info[0]&COAT_WATER) liquid++;
         if (!(v->info[0]&COAT_ORGANIC)) continue;
         ++skin;
+        if (g_trace_lighting) {
+            unsigned bits=v->info[0]&COAT_ORGANIC;
+            profiles[(bits>>10)|((bits>>9)&1u)]++;
+        }
         if (i%3==0 && i+2<H.nverts) matched=posed_skin(v,posed);
         if (matched) ++authored;
         if (clear) { memset(entries,0,sizeof entries); clear=false; }
@@ -2755,8 +2759,9 @@ static void skin_normals(void) {
         }
     }
     if (g_trace_lighting && (skin || liquid))
-        LOGI("coating","%u skin=%u groups=%u water=%u submerged=%u lights=%u flipped=%u authored=%u",
-             (unsigned)g_gpu_flip_counter,skin,used,liquid,!!mem_r32(0x800a8758),stage6_get_frame()->light_count,flipped,authored);
+        LOGI("coating","%u skin=%u groups=%u water=%u submerged=%u lights=%u flipped=%u authored=%u adult=%u egg=%u hugger=%u burster=%u queen=%u newborn=%u clone=%u",
+             (unsigned)g_gpu_flip_counter,skin,used,liquid,!!mem_r32(0x800a8758),stage6_get_frame()->light_count,flipped,authored,
+             profiles[1],profiles[2],profiles[3],profiles[4],profiles[5],profiles[6],profiles[7]);
     if (!skin) return;
     // Keep a little of the posed crease. A neighbouring clipped face
     // sharing the corner inherits the same normal, avoiding a seam.
@@ -3390,13 +3395,16 @@ static void emit(const HwVertex *v, int n, uint32_t flags, uint16_t tpage,
     unsigned coating=0;
     if (g_contrast_lighting && g_modern_lighting && g_region==REGION_USA &&
         (flags&PRIM_TEXTURED) && !(flags&PRIM_WS_SPRITE) &&
-        (layer==LAYER_WORLD_3D || layer==LAYER_TRANSPARENT_3D) && v->view_pos[3]>.5f) {
+        (layer==LAYER_WORLD_3D || layer==LAYER_TRANSPARENT_3D ||
+         layer==LAYER_VIEWMODEL_3D) && v->view_pos[3]>.5f) {
         static uint64_t frame=UINT64_MAX;
         if (frame!=g_gpu_flip_counter) {
             section_coatings(g_ram);
             frame=g_gpu_flip_counter;
         }
-        coating=section_coating(tpage,v->info[1],v->info[3]);
+        coating=layer==LAYER_VIEWMODEL_3D
+            ? section_grab_coating(tpage,v->info[1],v->info[3])
+            : section_coating(tpage,v->info[1],v->info[3]);
         if (coating==COAT_WATER && (!(flags&PRIM_SEMI) || (tpage&96)!=32)) coating=0;
         if (coating) for(int k=0;k<n;k++) H.verts[first+k].info[0]|=coating;
     }

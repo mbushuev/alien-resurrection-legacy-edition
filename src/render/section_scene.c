@@ -173,17 +173,27 @@ static void add_coating(const uint8_t *uv,unsigned kind) {
     coatings.head[bucket]=(uint16_t)i;
 }
 
-unsigned section_coating(unsigned page,unsigned palette,unsigned rect) {
+// Internal tag, never copied into guest TPAGE or renderer flags.
+enum { VIEW_TILE=0x10000u };
+static unsigned coating_at(unsigned page,unsigned palette,unsigned rect,unsigned layer) {
     palette &= 0x7fff;
     for (unsigned i=coatings.head[palette&255];i;) {
         const struct Tile *p=&coatings.tile[i-1];
-        if (p->page==(page&0x19f) && p->palette==palette &&
+        if (p->page==(page&0x19f) && p->palette==palette && (p->kind&VIEW_TILE)==layer &&
             (rect&255)>=(p->lo&255) && ((rect>>8)&255)>=(p->lo>>8) &&
             ((rect>>16)&255)<=(p->hi&255) && (rect>>24)<=(p->hi>>8))
-            return p->kind;
+            return p->kind&~VIEW_TILE;
         i=p->next;
     }
     return 0;
+}
+
+unsigned section_coating(unsigned page,unsigned palette,unsigned rect) {
+    return coating_at(page,palette,rect,0);
+}
+
+unsigned section_grab_coating(unsigned page,unsigned palette,unsigned rect) {
+    return coating_at(page,palette,rect,VIEW_TILE);
 }
 
 // Build only when a coated triangle actually reaches the renderer.
@@ -293,6 +303,37 @@ bool section_skin_face(unsigned page,unsigned palette,const uint16_t uv[3],
     return true;
 }
 
+// USA object table at 0x8009905c. Keys follow the active model index,
+// not the level number or the tint of the current palette.
+static unsigned creature_coat(unsigned type) {
+    switch (type) {
+    case 18: case 34: return COAT_EGG;
+    case 19: return COAT_HUGGER;
+    case 20: return COAT_BURSTER;
+    case 21: case 22: return COAT_ADULT;
+    case 23: return COAT_NEWBORN;
+    case 24: case 25: return COAT_QUEEN;
+    default: return type>=26 && type<=32 ? COAT_CLONE : 0;
+    }
+}
+
+static void coat_model(const uint8_t *ram,unsigned type,unsigned first_map,unsigned coat) {
+    unsigned model=ram[0x990fc+24*type+15];
+    if (model>=64) return;
+    unsigned mesh=addr(ram+0xb91c8+model*4);
+    if (!valid(mesh,1,24)) return;
+    unsigned first=word(ram+0xb92c8+2*type), n=ram[mesh+22];
+    // first_map separates common actors from MAP textures. A
+    // section can load its own actors (queen, variants, clones)
+    // after the MAP. Bound those by the resident atlas instead.
+    if (!n || first+n>MATERIALS || (first<first_map && first+n>first_map) ||
+        !valid(addr(ram+mesh+12),word(ram+mesh+20),20)) return;
+    if (coatings.models>=sizeof coatings.model/sizeof coatings.model[0]) return;
+    coatings.model[coatings.models].mesh=mesh;
+    coatings.model[coatings.models++].first=first;
+    for (unsigned k=0;k<n;k++) add_coating(ram+0xb94c8+16*(first+k),coat);
+}
+
 void section_coatings(const uint8_t *ram) {
     skin_index.ready=false;
     coatings.ram=ram;
@@ -305,19 +346,19 @@ void section_coatings(const uint8_t *ram) {
     for (unsigned i=0;i<96;i++) {
         const uint8_t *o=ram+0x10d1d0+388*i;
         unsigned type=word(o+322);
-        if (!o[384] || type<18 || type>34 || type==33) continue;
+        if (!o[384]) continue;
+        unsigned coat=creature_coat(type);
+        if (!coat) continue;
         unsigned bit=1u<<(type-18);
         if (seen&bit) continue;
         seen|=bit;
-        unsigned model=ram[0x990fc+24*type+15];
-        if (model>=64) continue;
-        unsigned mesh=addr(ram+0xb91c8+model*4);
-        if (!valid(mesh,1,24)) continue;
-        unsigned first=word(ram+0xb92c8+2*type), n=ram[mesh+22];
-        if (first+n>first_map || !valid(addr(ram+mesh+12),word(ram+mesh+20),20)) continue;
-        coatings.model[coatings.models].mesh=mesh;
-        coatings.model[coatings.models++].first=first;
-        for (unsigned k=0;k<n;k++) add_coating(ram+0xb94c8+16*(first+k),COAT_ORGANIC);
+        coat_model(ram,type,first_map,coat);
+    }
+    // The grab retires object 19 and renders a separate mesh in the
+    // weapon layer. Only accept that mesh while the victim is held.
+    unsigned player=addr(ram+0xa49e8);
+    if (valid(player,1,388) && ram[player+0x171]==9) {
+        coat_model(ram,228,first_map,COAT_HUGGER|VIEW_TILE);
     }
     // A liquid sheet consists of multiple horizontal,
     // two-sided blended MAP quads with a scrolling texture. Re-read
@@ -838,7 +879,9 @@ static unsigned door_faces(RayFace *out,const uint8_t *obj,Transform root) {
 bool section_next_texture(const uint8_t *ram, ModelCursor *cursor, TextureKey *key, bool variants) {
     // Keep room for both shared actor meshes and their weapons. Pause
     // before speculative variants, without advancing past an unseen face.
-    static const unsigned shared[]={15,48,49,50,51,52,53,54,55,12,
+    // A boss can already occupy the screen in the opening cutscene.
+    // Use the existing per-frame budget and skip non-resident models.
+    static const unsigned shared[]={23,24,25,15,48,49,50,51,52,53,54,55,12,
 #if defined(_WIN32) || defined(__linux__)
         // Main predators and burst effects can first appear on busy frames.
         21,22,36,228,219,232
@@ -850,7 +893,7 @@ bool section_next_texture(const uint8_t *ram, ModelCursor *cursor, TextureKey *k
 #if !defined(_WIN32) && !defined(__linux__)
         36,228,21,
 #endif
-        13,14,18,19,20};
+        13,14,18,19,20,26,27,28,29,30,31,32,34};
     const unsigned common=sizeof shared/sizeof shared[0];
     const unsigned limit=common+(variants ? sizeof extra/sizeof extra[0] : 0);
     while (cursor->group<limit) {

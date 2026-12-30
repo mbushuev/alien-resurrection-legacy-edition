@@ -341,6 +341,7 @@ float room_visibility(vec3 ray, vec3 N, float radius, uint slot) {
 
 #include "surface_brdf.glsl"
 #include "water.glsl"
+#include "skin.glsl"
 
 // A thin film drawn into runs by the relief of the shell. Work in
 // guest texels so a moving joint carries its own pattern. Each cell
@@ -426,7 +427,8 @@ void main() {
         return;
     }
 #endif
-    bool organic=contrast && (v_info.x&512u)!=0u;
+    uint tissue=v_info.x&TISSUE_MASK;
+    bool organic=contrast && tissue!=0u;
 
     if (!raw && v_view_pos.w > 0.5 && (LIGHT_FLAGS & F_ENABLE_LIGHTING) != 0u) {
         vec3 pos = v_view_pos.xyz;
@@ -476,6 +478,7 @@ void main() {
         // Dielectric fluid over the moving skin. Keep the plane normal
         // for shadow rejection, soften the coating across mesh seams.
         float coatWet=0.;
+        float fluidGloss=1.;
         vec3 filmN=Ng;
         float beadEdge=0.;
         float footprint=0.;
@@ -489,17 +492,25 @@ void main() {
             smoothN+=V*max(.012-facing,0.);
             smoothN=normalize(smoothN+Ng*(1.-smoothstep(.001,.009,dot(smoothN,smoothN))));
             float ridge=smoothstep(.012,.18,luma);
+            float crest=smoothstep(.065,.39,luma);
+            fluidGloss=skin_gloss(tissue,crest);
+            bool softTissue=tissue==NEWBORN || tissue==CLONE || tissue==BURSTER;
+            // Compact folds on the larva, wide channels across the crown.
+            // Scale the derivatives too so distant droplets stay filtered.
+            float detail=tissue==HUGGER ? .72 : tissue==BURSTER ? .80 :
+                         tissue==EGG ? 1.24 : tissue==QUEEN ? .82 : 1.;
+            vec2 atlas=v_uv*detail;
             footprint=min(.16,length(fwidth(smoothN)));
             float spread=smoothstep(.015,.19,footprint);
-            float pixel=max(length(duvdx),length(duvdy));
+            float pixel=detail*max(length(duvdx),length(duvdy));
             vec2 relief=mapped ? (material.rg*255.-128.)/128. : vec2(0.);
             // Smooth out subpixel streaks before the specular evaluation.
             float resolved=1.-smoothstep(.39,1.45,pixel);
             // Shear the stream along the atlas. No frame, eye, or screen
             // coordinates enter the height field, even on mirrored parts.
-            vec2 drift=mat2(.22,.19,-.32,.17)*v_uv;
-            vec2 p=v_uv+vec2(.87,.72)*sin(drift)+
-                   vec2(.24,.17)*sin(mat2(.47,.74,.62,-.25)*v_uv);
+            vec2 drift=mat2(.22,.19,-.32,.17)*atlas;
+            vec2 p=atlas+vec2(.87,.72)*sin(drift)+
+                   vec2(.24,.17)*sin(mat2(.47,.74,.62,-.25)*atlas);
             vec3 run=meniscus(p*vec2(.030,.089)+.38)*resolved;
             vec3 bead=meniscus((p+sin(drift.yx))*vec2(.101,.131)+.75)*(1.-smoothstep(.17,.64,pixel));
             // A second, broader flow crosses the thin capillaries.
@@ -512,17 +523,31 @@ void main() {
             // the film. The base colour never contains this pattern.
             vec2 ripple=.043*sin(drift)+.017*sin(p.yx*.94)+
                         .007*sin(mat2(.52,1.19,-1.28,.74)*p);
-            vec2 slope=relief*(.28-.12*ridge)*(1.-edge)+flow*.30+resolved*ripple;
+            flow*=tissue==BURSTER ? 1.12 : softTissue ? .60 : tissue==HUGGER ? .84 : 1.;
+            vec2 slope=relief*(.28-.12*ridge)*(1.-edge)+flow*.30+resolved*ripple*fluidGloss;
             N=mapped_normal(smoothN,slope,dpdx,dpdy,duvdx,duvdy);
             filmN=mapped_normal(smoothN,slope+flow,dpdx,dpdy,duvdx,duvdy);
             beadEdge=smoothstep(.0005,.038,dot(flow,flow));
             coatWet=min(1.,.75+.15*ridge+.35*run.z+.26*bead.z+.25*pool.z)*mix(1.,cavity,.45);
             roughness=.17-.078*coatWet+.026*edge+.097*spread+.056*distant+.023*(1.-resolved);
+            roughness+=.165*(1.-fluidGloss);
             F0=.023;
             // Dark cuticle absorbs diffuse light under a clear layer.
             // Keep the pale teeth and flesh, and the colour of incident light.
             float shell=1.-smoothstep(.18,.53,luma);
-            albedo=mix(albedo,mix(albedo,vec3(luma),.61)*vec3(.71,.79,.86),shell);
+            if (tissue==ADULT || tissue==QUEEN) {
+                albedo=mix(albedo,mix(albedo,vec3(luma),.61)*vec3(.71,.79,.86),shell);
+                if (tissue==QUEEN) albedo*=mix(vec3(.92,.86,.82),vec3(1.),crest);
+            } else {
+                // Keep the authored warm bones and membrane colours.
+                // Absorption in thick folds, less in translucent ridges.
+                float dense=tissue==EGG ? .69 : tissue==HUGGER ? .78 : .86;
+                albedo*=mix(dense,1.,crest);
+                if (softTissue) {
+                    float thin=crest*(1.-smoothstep(.50,.90,luma));
+                    albedo*=mix(vec3(1),vec3(1.07,.972,.945),thin);
+                }
+            }
             finish=0.;
         }
         if (trim) {
@@ -628,7 +653,19 @@ void main() {
             lit_spec+=irradiance*coatWet*coatWet*fresnel*(.009+.122*grazing*grazing);
             float fa=clamp(1.-abs(dot(filmN,eye_dir)),0.,1.);
             lit_spec+=irradiance*beadEdge*(.002+.024*pow(fa,5.))*.25;
-            lit_diff*=.96-.125*coatWet;
+            // Small folds reflect the room along the rolled edge even
+            // outside a point light's radius. The fluid and underlying
+            // tissue must differ in slope to catch this grazing return.
+            // Use the filtered meniscus, not the whole mesh silhouette.
+            if (tissue!=ADULT) {
+                float lip=smoothstep(.035,.24,fa-grazing)*beadEdge;
+                float edgeF=pow(fa,5.);
+                float amount=tissue==HUGGER || tissue==BURSTER ? .82 :
+                             tissue==EGG || tissue==QUEEN ? .51 : .26;
+                lit_spec+=irradiance*(amount*lip*edgeF*coatWet);
+            }
+            lit_spec*=fluidGloss;
+            lit_diff*=.96-.125*coatWet*min(fluidGloss,1.);
         }
         if (u.fluid.y>0. && !weapon && !semi) {
             // Transport through the water column in game-world units.
