@@ -657,7 +657,7 @@ bool section_next_texture(const uint8_t *ram, ModelCursor *cursor, TextureKey *k
     // Keep room for both shared actor meshes and their weapons. Pause
     // before speculative variants, without advancing past an unseen face.
     static const unsigned shared[]={15,48,49,50,51,52,53,54,55,12,
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__linux__)
         // Main predators and burst effects can first appear on busy frames.
         21,22,36,228,219,232
 #endif
@@ -665,7 +665,7 @@ bool section_next_texture(const uint8_t *ram, ModelCursor *cursor, TextureKey *k
     // Also cover the dense meshes 36 and 228. The latter can spawn
     // after the first encounter, so scanning only live actors misses it.
     static const unsigned extra[]={
-#ifndef _WIN32
+#if !defined(_WIN32) && !defined(__linux__)
         36,228,21,
 #endif
         13,14,18,19,20};

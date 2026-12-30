@@ -92,6 +92,18 @@ def main():
                     'static const ShaderBlob %s = {%s_spirv, sizeof %s_spirv, %s_hlsl, %s_msl};'
                     % (ident, ident, ident, ident, ident),
                     '']
+        # Vulkan traced world with specular and reflections both enabled.
+        # The dynamic version above handles all other switch combinations.
+        spv = os.path.join(tmp, 'lighting_reflect.spv')
+        run('glslangValidator', '-V', '--target-env', 'vulkan1.0', '-I' + SRC,
+            '-DTRACED_WORLD=1', '-DVULKAN_VISIBILITY_FAST=1', '-DTRACED_REFLECTIONS=1',
+            '-o', spv, os.path.join(SRC, 'lighting_perpixel.frag'))
+        run('spirv-val', '--target-env', 'vulkan1.0', spv)
+        ident = 'k_lighting_reflect_frag'
+        out += ['static const unsigned char %s_spirv[] = {' % ident,
+                c_bytes(open(spv, 'rb').read()), '};',
+                'static const ShaderBlob %s = {%s_spirv, sizeof %s_spirv, NULL, NULL};'
+                % (ident, ident, ident), '']
         # Ray Query is an optional Vulkan-only variant. Keep the software
         # binaries for all graphics APIs regardless of SDK at runtime.
         for name in ('path_trace.frag', 'direct_rt.frag'):

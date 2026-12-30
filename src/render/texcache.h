@@ -2,7 +2,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__linux__)
 enum { TEXCACHE_SLOTS = 4096 };
 #else
 enum { TEXCACHE_SLOTS = 2048 };

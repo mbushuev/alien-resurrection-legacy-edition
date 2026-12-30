@@ -251,6 +251,7 @@ typedef struct {
  * back on D3D12 should not compile all the lighting shaders a second time. */
 typedef struct {
     SDL_GPUGraphicsPipeline *draw_pipe[2][5], *s6_pipe[2][5], *water[2], *traced_world, *opaque_depth, *traced_visible;
+    SDL_GPUGraphicsPipeline *reflect_world, *reflect_visible;
     SDL_GPUGraphicsPipeline *image_pipe, *blit_pipe;
 } PipelineSet;
 
@@ -835,6 +836,12 @@ static void init_lighting_pipelines(void) {
             H.variants[H.samples].opaque_depth = make_stage6_pipeline(s6vs, depth, z, true, true);
             H.variants[H.samples].traced_visible = make_stage6_pipeline(s6vs, fs, blend_state(-1), true, false);
             SDL_ReleaseGPUShader(H.dev, depth);
+            SDL_GPUShader *lit = make_shader_ex(&k_lighting_reflect_frag, SDL_GPU_SHADERSTAGE_FRAGMENT, 5, 1, 1);
+            if (lit) {
+                H.variants[H.samples].reflect_visible = make_stage6_pipeline(s6vs, lit, blend_state(-1), true, false);
+                H.variants[H.samples].reflect_world = make_stage6_pipeline(s6vs, lit, blend_state(-1), true, true);
+                SDL_ReleaseGPUShader(H.dev, lit);
+            }
         }
         SDL_ReleaseGPUShader(H.dev, fs);
     }
@@ -2805,6 +2812,9 @@ static void flush_draws(void) {
     /* Keep vertex ranges contiguous for depth submission. The front-to-back
      * colour sort changes draw descriptors only, never the vertex stream. */
     if (has_world_3d && H.direct_page>=0 && g_path_tracing && H.section && H.ndraws>40) front_opaque();
+    PipelineSet *set = &H.variants[H.samples];
+    bool reflected = !g_disable_light_specular && !g_disable_reflections &&
+                     set->reflect_visible && set->reflect_world;
     bool bound_visible = false;
     int cur_blend = -2;
     int cur_s6 = -1;
@@ -2917,8 +2927,10 @@ static void flush_draws(void) {
                 ? H.variants[H.samples].s6_pipe[cur_depth][d->blend + 1]
                 : H.variants[H.samples].draw_pipe[cur_depth][d->blend + 1];
             if (want_s6==3) pipe=H.variants[H.samples].water[cur_depth];
-            if (bound_traced_world) pipe = bound_visible ? H.variants[H.samples].traced_visible
-                                                       : H.variants[H.samples].traced_world;
+            if (bound_traced_world) {
+                if (reflected) pipe = bound_visible ? set->reflect_visible : set->reflect_world;
+                else pipe = bound_visible ? set->traced_visible : set->traced_world;
+            }
             SDL_BindGPUGraphicsPipeline(rp, pipe);
             if (d->blend == 0) {
                 SDL_FColor k = {0.5f, 0.5f, 0.5f, 0.5f};
@@ -4239,11 +4251,18 @@ static void hw_end_frame(void) {
     // Optional materials compete with the CPU for MMPX and the GPU for
     // mip generation. Reserve that work for quiet frames. Keep the primary
     // actor scan independent of this gate and of trace counter resets.
-    bool quiet=H.warm_draws+H.ndraws<512;
+    unsigned workload=H.warm_draws+H.ndraws;
+    bool quiet=workload<512;
     H.warm_draws=0;
     if (paced && H.section && g_path_tracing && g_contrast_lighting && g_region==REGION_USA) {
         TextureKey key;
-        for (int j=0;j<32 && texcache_spare();j++) {
+        unsigned scans=32;
+#ifdef __linux__
+        // Defer speculative model uploads when visible surfaces already
+        // saturate a Deck core. Keep the cursor on the first unseen face.
+        if (workload>=1024) scans=0;
+#endif
+        for (unsigned j=0;j<scans && texcache_spare();j++) {
             bool variants=quiet && texcache_variant_space();
             if (!section_next_texture(g_ram,&H.warm,&key,variants)) {
                 if (!variants || H.warm.surface>=H.section_stats.materials) break;
@@ -5198,7 +5217,9 @@ static void init_texture_cache(void) {
             // on demand, never reserved up front.
             texcache_expand(ram_mb>=24576 ? 256 : ram_mb>=16384 ? 192 : 128);
 #else
-            texcache_expand(96);
+            // SteamOS reports shared RAM after the graphics reservation.
+            // Retain the preceding rooms while the new section prefetches.
+            texcache_expand(ram_mb>=12288 ? 192 : 96);
 #endif
         }
         LOGI("render", "Texture cache filter=%d MMPX=%dx mip=%d anisotropy=%d",
@@ -5610,6 +5631,8 @@ void render_shutdown(void) {
         PipelineSet *set = &H.variants[i];
         if (set->opaque_depth) SDL_ReleaseGPUGraphicsPipeline(H.dev,set->opaque_depth);
         for (int z=0;z<2;z++) if (set->water[z]) SDL_ReleaseGPUGraphicsPipeline(H.dev,set->water[z]);
+        if (set->reflect_world) SDL_ReleaseGPUGraphicsPipeline(H.dev,set->reflect_world);
+        if (set->reflect_visible) SDL_ReleaseGPUGraphicsPipeline(H.dev,set->reflect_visible);
         if (set->traced_visible) SDL_ReleaseGPUGraphicsPipeline(H.dev,set->traced_visible);
         if (set->traced_world) SDL_ReleaseGPUGraphicsPipeline(H.dev,set->traced_world);
         for (int z=0; z<2; ++z)

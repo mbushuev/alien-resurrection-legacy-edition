@@ -115,6 +115,7 @@ static int g_pending_frames;
 static SDL_Gamepad *g_pad;
 static uint64_t g_next_frame_ns;
 static uint64_t g_frame_end_ns; /* when the last frame was presented and paced */
+static uint64_t g_three_two_ns; /* two enhanced gameplay frames per three 90 Hz refreshes */
 static uint64_t g_divided_frame_ns; /* 60 Hz gameplay on 120/180/240 Hz displays */
 static bool g_vsync_paced;  /* display refresh ~= PS1 refresh: let vsync pace */
 static uint64_t g_frame_ns = (uint64_t)FRAME_NS; /* host time per emulated frame */
@@ -965,6 +966,10 @@ static void set_display_rate(float hz) {
     unsigned divisor = hz > 0.0f ? (unsigned)(hz / 60.0f + 0.5f) : 0;
     g_divided_frame_ns = divisor >= 2 && fabsf(hz / divisor - 60.0f) < 0.10f
         ? (uint64_t)(1e9*divisor/hz) : 0;
+    // On the OLED Deck the NTSC timer drifts through the 3:2 cadence.
+    // Keep the two-frame queue and normal Linux sleep. Do not request
+    // the extra frame or precise waits used for integer divisors.
+    g_three_two_ns = fabsf(hz - 90.0f) < 0.15f ? (uint64_t)(1.5e9 / hz) : 0;
     g_vsync_paced = hz > 58.5f && hz < 61.5f;
     g_frame_ns = g_vsync_paced ? (uint64_t)(1e9 / hz) : (uint64_t)FRAME_NS;
     g_next_frame_ns = 0;
@@ -1634,6 +1639,8 @@ static void timed_present(void) {
         g_next_frame_ns = now;
     bool divided = g_divided_frame_ns && g_legacy_60 && g_legacy_active;
     uint64_t period = divided ? g_divided_frame_ns : g_frame_ns;
+    if (g_three_two_ns && g_legacy_60 && g_legacy_active)
+        period = g_three_two_ns;
     g_next_frame_ns += period;
     if (g_turbo) {
         g_next_frame_ns = now;

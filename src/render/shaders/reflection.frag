@@ -69,12 +69,14 @@ float footprint(vec2 origin, vec2 st, vec2 tap, float depth, vec2 slope, vec2 at
     // rounding. Bound the depth mismatch by a fraction of a tile
     // texel and a small world-space tolerance, even on a grazing deck.
     float eps = depth*(0.0025 + min(0.018,0.16*depth)) + 0.16*length(slope);
-    vec4 test = smoothstep(vec4(-eps),vec4(eps),plane + eps - z);
+    // 1 - smoothstep(-eps, eps, plane + eps - z). Evaluate coverage
+    // directly in blocker space. All four samples share one scale.
+    vec4 occlusion = smoothstep(vec4(0), vec4(2.0*eps), z-plane);
     vec2 f = fract(p);
     vec4 w=vec4((1.0-f.x)*f.y,f.x*f.y,f.x*(1.0-f.y),(1.0-f.x)*(1.0-f.y));
     // Estimate the blocker distance from the same gather used for PCF.
     // The return value and the radius share slope bias and tap weights.
-    vec4 blocked=w*(1.0-test);
+    vec4 blocked=w*occlusion;
     float coverage=dot(blocked,vec4(1.0));
     separation=dot(blocked,max(z-plane-eps,vec4(0)))/max(coverage,0.35);
     return 1.0-coverage;
@@ -150,9 +152,10 @@ float scattering(Panel light, int id, vec3 view, float path, vec3 eye) {
     if (slope < -0.0001) hi = min(hi,origin_h/slope);
     if (lo >= hi) return 0.0;
     float width = sqrt(d2+a);
-    float low = atan((lo-t)/width);
-    float high = atan((hi-t)/width);
-    float integral = (high-low) * extent/width;
+    // Signed angle between (width,lo-t) and (width,hi-t). Computing
+    // atan2(cross,dot) once also avoids subtracting two close angles.
+    float arc=atan((hi-lo)*width,width*width+(lo-t)*(hi-t));
+    float integral=arc*extent/width;
     // In angle space the inverse-square integral is uniform.
     // Bisect normalised endpoint vectors to get the quarter angles
     // without evaluating two additional tangent functions.
@@ -324,11 +327,13 @@ void main() {
             if (projected > 0.0) {
                 vec2 along = vec2(dot(ray,T),dot(ray,B));
                 vec2 offset = clamp(local.xy+along*max(0.0,projected),-half_size,half_size);
+                vec2 inv = 1.0/max(vec2(0.001),1.0-along*along);
+                vec2 rhs = projected + along*local.xy;
                 // Constrained least squares in the plane normal to the ray.
                 for (int pass_i=0; pass_i<2; ++pass_i) {
-                    float t = (projected + along.y*offset.y + along.x*local.x) / max(0.001,1.0-along.x*along.x);
+                    float t = (rhs.x + along.y*offset.y)*inv.x;
                     offset.x = clamp(local.x+along.x*max(0.0,t),-half_size.x,half_size.x);
-                    t = (projected + along.x*offset.x + along.y*local.y) / max(0.001,1.0-along.y*along.y);
+                    t = (rhs.y + along.x*offset.x)*inv.y;
                     offset.y = clamp(local.y+along.y*max(0.0,t),-half_size.y,half_size.y);
                 }
                 float plane = local.z/max(0.001,-dot(ray,D));

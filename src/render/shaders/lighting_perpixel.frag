@@ -84,7 +84,12 @@ const uint F_DITHER_PS1      = 16u;
 
 // Only traced world batches have the direct visibility textures bound.
 // Constant flags keep the atlas filters out of the hot fragment loop.
-#ifdef TRACED_WORLD
+#if defined(TRACED_WORLD) && defined(TRACED_REFLECTIONS)
+// Vulkan binds this variant only with both reflection switches enabled.
+// Fold the two uniform branches inside the light loop, including the
+// extended glossy radius. All material, fog and liquid tests stay live.
+#define LIGHT_FLAGS (F_ENABLE_LIGHTING | F_ENABLE_FOG | F_CONTRAST | 256u | F_ENABLE_SPECULAR | F_REFLECTIONS)
+#elif defined(TRACED_WORLD)
 #define LIGHT_FLAGS (F_ENABLE_LIGHTING | F_ENABLE_FOG | F_CONTRAST | 256u | (u.flags & (F_ENABLE_SPECULAR | F_REFLECTIONS)))
 #else
 #define LIGHT_FLAGS u.flags
