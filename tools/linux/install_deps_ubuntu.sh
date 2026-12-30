@@ -6,10 +6,16 @@ set -e
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
 apt-get install -y --no-install-recommends \
-    build-essential cmake ninja-build glslc pkg-config curl ca-certificates tar zip file \
+    build-essential cmake ninja-build libvulkan-dev pkg-config curl ca-certificates tar zip file \
     libasound2-dev libpulse-dev libpipewire-0.3-dev libjack-dev libsndio-dev \
     libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev \
     libxss-dev libxtst-dev libxkbcommon-dev libdrm-dev libgbm-dev \
     libgl1-mesa-dev libgles2-mesa-dev libegl1-mesa-dev \
     libwayland-dev libdecor-0-dev wayland-protocols \
     libdbus-1-dev libibus-1.0-dev libudev-dev liburing-dev
+
+# The game shaders are precompiled. Only the optional MERIDIAN lab needs
+# glslc, which Ubuntu 22.04 does not ship in its archive.
+if apt-cache show glslc 2>/dev/null | grep -q '^Package: glslc$'; then
+    apt-get install -y --no-install-recommends glslc
+fi
