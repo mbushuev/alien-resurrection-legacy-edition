@@ -338,6 +338,8 @@ static void test_water(void) {
     section_water_tick(m,1,76,&events);
     assert(events.v[0][0]==1 && events.v[1][0]==121 && events.v[1][3]==0);
     assert(events.direction[0][0]==1 && events.direction[0][1]==0);
+    assert(events.bow[2]==0); // no player bow on the NPC's trail
+    pointer32(m+0xa49e8,0x10d1d0);
     section_water_tick(m,2,77,&events);
     assert(!events.v[0][0]);
     write_coord(o+48,360);
@@ -368,6 +370,25 @@ static void test_water(void) {
     assert(events.v[0][0]==WATER_SLOTS && events.v[WATER_SLOTS][3]==-2);
     section_water_tick(m,2,1,&events); // clock discontinuity on reload
     assert(!events.v[0][0]);
+    section_water_reset();
+    write_coord(o+52,70);
+    section_water_tick(m,2,2,&events);
+    write_coord(o+48,136);
+    section_water_tick(m,2,3,&events);
+    assert(events.v[0][0]==0 && events.bow[2]>0);
+    assert(events.bow[0]==-1.f && events.bow[1]==0.f);
+    assert(events.v[0][1]==136 && events.v[0][2]==8 && events.v[0][3]==70);
+    WaterEvents repeat;
+    section_water_tick(m,2,3,&repeat);
+    assert(memcmp(&repeat,&events,sizeof events)==0);
+    for(int i=4;i<24;i++) section_water_tick(m,2,i,&events);
+    assert(!events.bow[2]); // stopping fades the crest
+    write_coord(o+48,142);
+    section_water_tick(m,2,24,&events);
+    assert(events.bow[0]==1.f && events.bow[2]>0);
+    write_coord(o+52,0);
+    section_water_tick(m,2,25,&events);
+    assert(!events.bow[2]);
     section_water_reset();
     // Tight diagonal shore. The dry corner is inside the tile AABB.
     write16(m+VERT+12*28,158);

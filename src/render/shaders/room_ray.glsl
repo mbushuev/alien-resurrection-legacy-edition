@@ -20,7 +20,7 @@ layout(set=3,binding=0,std140) uniform TraceView {
     Emitter source[64];
     uvec4 tlas;
     vec4 liquid;
-    vec4 wake[19];
+    vec4 wake[20];
 #endif
 } u;
 

@@ -12,8 +12,30 @@ vec3 swell(vec2 p,float seconds) {
 #ifndef TRACED_WORLD
 // Wake fronts travel in MAP space. The packed signed time is shared by
 // the material, lens displacement and both reflection paths.
-vec3 disturbance(vec3 pos) {
+vec3 disturbance(vec3 pos,vec3 surface) {
     vec3 result=vec3(0.);
+    // A low curved bow wave outside the near clip. Bend both reflected
+    // and transmitted light using the same slopes as the forward pass.
+    vec4 bow=WAKE_LIST[19];
+    if(bow.z>0. && abs(pos.y-WAKE_LIST[0].w)<9.) {
+        vec2 offset=pos.xz-WAKE_LIST[0].yz;
+        vec2 side=vec2(-bow.y,bow.x);
+        float along=dot(offset,bow.xy), across=dot(offset,side);
+        float sideSlope=dot(surface.xy,side);
+        float bend=surface.z*6.+sideSlope*7.;
+        float r=along+.014*across*across-42.-bow.w-bend;
+        if(abs(r)<34. && abs(across)<63.) {
+            float e=bow.z*(1.-smoothstep(22.,63.,abs(across)));
+            e*=1.-smoothstep(6.,34.,abs(r));
+            // Fine creases follow the underlying chop. Avoid a uniform
+            // bright arc when nearly parallel to the sheet.
+            float curl=sin(dot(pos.xz,vec2(.39,-.23))+bend);
+            float phase=r*.27+.66*curl;
+            float cap=clamp(.66+3.*sideSlope+.62*surface.z+.35*curl,.08,1.22);
+            result.xy+=(bow.xy+.028*across*side)*((.13*sin(phase)+.0038*r)*e);
+            result.z+=e*cap*(.34+.92*max(0.,cos(phase)));
+        }
+    }
     for(int i=1;i<=int(WAKE_LIST[0].x);++i) {
         vec4 pulse=WAKE_LIST[i];
         if(abs(pos.y-pulse.z)>9.) continue;
@@ -101,7 +123,7 @@ vec4 pool_surface(vec3 baked) {
     vec3 V=normalize(-v_view_pos.xyz*metric);
     mat3 basis=mat3(u.cube_axis[0].xyz,u.cube_axis[1].xyz,u.cube_axis[2].xyz);
     vec3 ripple=interface_waves(v_world_pos.xz,u.fluid.x);
-    vec3 response=disturbance(v_world_pos);
+    vec3 response=disturbance(v_world_pos,ripple);
     ripple.xy+=response.xy;
     vec3 N=normalize((basis*vec3(ripple.x,1,ripple.y))/metric);
     if(dot(N,V)<0.) N=-N;
@@ -152,7 +174,7 @@ vec4 pool_surface(vec3 baked) {
     // lens with one wave sample. Keep its distant edge, fade the near cap.
     float edge=smoothstep(1.,28.,length(v_view_pos.xyz*metric)*u.fluid.z);
     // A narrow aerated rim that fades along with the refracted front.
-    float rim=min(response.z,1.)*mix(.18,1.,separation);
+    float rim=min(response.z,1.)*mix(.18,1.,max(separation,edge));
     film+=rim*vec3(.54,.80,.86)*(.055+.32*sqrt(fill));
     opacity+=rim*.15;
     return edge*vec4(film+source/(1.+1.6*source)*mix(.40,1.,separation),opacity);

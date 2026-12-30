@@ -224,6 +224,9 @@ static struct {
     unsigned section,count;
     uint64_t tick;
     WakeTrack tracks[96];
+    unsigned swimmer;
+    float vx,vz,crest;
+    float origin[3];
     WakePulse pulse[WATER_SLOTS];
 } wakes;
 
@@ -286,6 +289,8 @@ void section_water_tick(const uint8_t *ram,unsigned section,uint64_t tick,WaterE
     }
     if (section!=wakes.section || tick-wakes.tick>6) section_water_reset();
     if (wakes.section!=section || wakes.tick!=tick) {
+        unsigned player=addr(ram+0xa49e8);
+        bool skimming=false;
         wakes.section=section;
         wakes.tick=tick;
         for (unsigned i=0;i<96;i++) {
@@ -293,7 +298,7 @@ void section_water_tick(const uint8_t *ram,unsigned section,uint64_t tick,WaterE
             unsigned type=word(o+322);
             WakeTrack *last=wakes.tracks+i;
             if (!o[384] || !type || type>34 || type==18 || type==33 ||
-                ((unsigned)(o-ram)!=addr(ram+0xa49e8) && !valid(addr(o+96),1,4))) {
+                ((unsigned)(o-ram)!=player && !valid(addr(o+96),1,4))) {
                 last->type=0;
                 continue;
             }
@@ -309,6 +314,23 @@ void section_water_tick(const uint8_t *ram,unsigned section,uint64_t tick,WaterE
                     pulse(p[0],h,p[2],tick,true,0,0);
                 if (wet) {
                     float step=sqrtf(d2);
+                    // The lateral trail is behind a first-person swimmer.
+                    // Drive the leading crest by filtered body velocity in
+                    // MAP space, independent of aim and camera rotation.
+                    if ((unsigned)(o-ram)==player && last->wet) {
+                        skimming=true;
+                        if (wakes.swimmer!=player) {
+                            wakes.swimmer=player;
+                            wakes.vx=wakes.vz=wakes.crest=0.f;
+                        }
+                        float f=.22f/fmaxf(1.f,step/7.f);
+                        wakes.vx=.78f*wakes.vx+f*dx;
+                        wakes.vz=.78f*wakes.vz+f*dz;
+                        wakes.crest=fmodf(wakes.crest+step*.053f,6.2831853f);
+                        wakes.origin[0]=p[0];
+                        wakes.origin[1]=p[2];
+                        wakes.origin[2]=h;
+                    }
                     travel=last->travel+(step>.05f ? step : 0.f);
                     if (travel>=15.f && step>.05f) {
                         pulse(p[0],h,p[2],tick,false,dx/step,dz/step);
@@ -317,6 +339,19 @@ void section_water_tick(const uint8_t *ram,unsigned section,uint64_t tick,WaterE
                 }
             }
             *last=(WakeTrack){p[0],p[1],p[2],travel,type,wet};
+        }
+        if (!skimming) wakes.swimmer=0;
+    }
+    if (wakes.swimmer) {
+        float speed=sqrtf(wakes.vx*wakes.vx+wakes.vz*wakes.vz);
+        if (speed>.08f) {
+            float depth=fabsf(coordinate(ram+wakes.swimmer+52)-wakes.origin[2]);
+            float contact=fmaxf(0.f,1.f-fmaxf(0.f,depth-24.f)/30.f);
+            memcpy(&out->v[0][1],wakes.origin,sizeof wakes.origin);
+            out->bow[0]=wakes.vx/speed;
+            out->bow[1]=wakes.vz/speed;
+            out->bow[2]=contact*fminf(1.f,(speed-.08f)*.4f);
+            out->bow[3]=3.f*sinf(wakes.crest);
         }
     }
     unsigned n=0;

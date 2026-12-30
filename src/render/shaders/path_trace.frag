@@ -183,7 +183,8 @@ void main() {
     bool skin=finish<.20;
     vec3 start=pos+0.85*N;
     if (pool) {
-        vec2 ripple=interface_waves(pos.xz,u.liquid.x).xy+disturbance(pos).xy;
+        vec3 surface=interface_waves(pos.xz,u.liquid.x);
+        vec2 ripple=surface.xy+disturbance(pos,surface).xy;
         N=normalize(N+sign(N.y)*vec3(ripple.x,0,ripple.y));
     }
     float nv=clamp(-dot(N,dir),0.0,1.0);

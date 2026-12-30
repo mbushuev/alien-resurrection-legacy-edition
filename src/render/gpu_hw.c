@@ -2952,7 +2952,7 @@ static int gun_lights(int page,const Stage6FrameState *s,PanelLight *out) {
 }
 
 static WaterEvents water_events;
-_Static_assert(sizeof(WaterEvents)==19*16,"match wake[19] in water shaders");
+_Static_assert(sizeof(WaterEvents)==20*16,"match wake[20] in water shaders");
 static uint64_t coating_frame=UINT64_MAX;
 
 // The same continuous wave at every shared vertex, independent of tile,
@@ -2966,6 +2966,20 @@ static float swell_height(float x,float z,float seconds) {
 #define SWELL(kx,kz,a,w,phase) + (float)(a)*sinf((float)(kx)*x+(float)(kz)*z+(float)(w)*seconds+(float)(phase))
     return 0.f WATER_MODES(SWELL);
 #undef SWELL
+}
+
+// Lift the broad front on the existing water grid. The small ripples
+// live in the shader. There is no extra mesh and no offset on the eye.
+static float bow_height(float x,float y,float z) {
+    const float *b=water_events.bow, *o=water_events.v[0];
+    if (!(b[2]>0.f) || fabsf(y-o[3])>9.f) return 0.f;
+    x-=o[1]; z-=o[2];
+    float across=b[0]*z-b[1]*x, along=b[0]*x+b[1]*z;
+    float r=along+.014f*across*across-42.f-b[3];
+    float edge=1.f-across*across/(63.f*63.f);
+    float crest=1.f-r*r/(34.f*34.f);
+    if (edge<=0.f || crest<=0.f) return 0.f;
+    return 1.65f*b[2]*crest*crest*edge;
 }
 
 static HwVertex water_point(const HwVertex *v,int i,int j,int n,
@@ -2988,7 +3002,11 @@ static HwVertex water_point(const HwVertex *v,int i,int j,int n,
     float zw=m[2][0]*q[0]+m[2][1]*q[1]+m[2][2]*z+m[2][3];
     // Keep already clipped vertices on the clip plane.
     float f=fminf(1.f,fmaxf(0.f,(z/s->world_to_gte_scale-2.f)*.08333333f));
-    float dy=swell_height(xw,zw,water_seconds())*f*f*(3.f-2.f*f);
+    float dy=swell_height(xw,zw,water_seconds());
+    if (water_events.bow[2]>0.f && fabsf(xw-water_events.v[0][1])<80.f &&
+        fabsf(zw-water_events.v[0][2])<80.f)
+        dy+=bow_height(xw,panel_dot(m[1],q)+m[1][3],zw);
+    dy*=f*f*(3.f-2.f*f);
     float dx=g_camera.view[0][1]*dy, up=g_camera.view[1][1]*dy, dz=g_camera.view[2][1]*dy;
     q[0]+=dx; q[1]+=up; q[2]+=dz;
     p.x+=(g_camera.h*g_ws_k*dx-(p.x-cx)*dz)/q[2];
@@ -3060,7 +3078,7 @@ static SprayBatch water_spray(const Stage6FrameState *s) {
         if (age<0 || age>26 || s->view_to_world[1][3]<p[2]-5.f) continue;
         // A stable seed per hit, even for a burst aimed at the same spot.
         float seed=p[0]*.197f+p[1]*.315f+.83f*((g_gpu_flip_counter-(unsigned)age)%127u);
-        float height=p[2]+swell_height(p[0],p[1],water_seconds());
+        float height=p[2]+swell_height(p[0],p[1],water_seconds())+bow_height(p[0],p[2],p[1]);
         for (int j=0;j<19 && H.nverts+6<=MAX_VERTS;j++) {
             float phi=seed+2.399963f*j;
             float t=age+.75f-(j%3)*.45f;
