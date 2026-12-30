@@ -117,29 +117,31 @@ void main() {
         bool beam=l.axis.w>0.0;
         if ((!beam && u.reuse.z<=0.0) || (beam && u.reuse.w<=0.0)) continue;
         vec3 delta=l.pos.xyz-start;
-        if(l.axis.w<0.0) {
+        if(l.axis.w<0.0 && l.rgb.w>=0.) {
             float t=-dot(delta,l.axis.xyz)/max(dot(l.axis.xyz,l.axis.xyz),0.001);
             delta+=l.axis.xyz*clamp(t,0.0,1.0);
         }
         float d2=dot(delta,delta);
-        // Five fixed points on a small emitting disk, in the housing
-        // plane. A single bit here would project two hard pinhole patterns
-        // across the room. Reuse high mask bits, with no extra attachment.
+        // A recessed emitter uses -axis.w for its physical radius, -rgb.w
+        // for its coverage channel. Integrate in the lamp plane. The seven
+        // sites have zero centroid, no camera phase, and avoid an axis-aligned
+        // lattice that can alias with the pitch of a perforated guard.
         if (l.rgb.w<0.0 && !beam) {
             if (d2<1. || d2>=.8*l.pos.w*l.pos.w || dot(delta,N)<=0. ||
-                dot(-delta,l.axis.xyz)<.64*sqrt(d2)) continue;
+                dot(-delta,l.axis.xyz)<.34*sqrt(d2)) continue;
             vec3 axis=normalize(l.axis.xyz);
             vec3 a=normalize(cross(axis,abs(axis.y)<.94 ? vec3(0,1,0) : vec3(0,0,1)));
             vec3 b=cross(axis,a);
-            float r=clamp(l.pos.w*.009,1.25,3.2);
-            a*=r;
-            b*=r;
+            const vec2 sites[7]=vec2[7](vec2(0),vec2(.89,.13),vec2(-.89,-.13),
+                vec2(-.33,.77),vec2(.33,-.77),vec2(.39,.48),vec2(-.39,-.48));
             uint open=0u;
-            for (int j=0;j<5;j++) {
-                vec3 v=delta;
-                if (j<4) v+=((j&1)==0 ? a : -a)+((j&2)==0 ? b : -b);
+            for (int j=0;j<7;j++) {
+                // Concentrate the samples on the hot core. The outer two
+                // rays give the dimmer edges of a diffuser a softer tail.
+                float extent=j==1 || j==2 ? .61 : .27;
+                vec3 v=delta-extent*l.axis.w*(a*sites[j].x+b*sites[j].y);
                 float len=length(v);
-                if (blocker(start,v/len,len-.55)<=0.) open++;
+                if (dot(v,N)>0. && blocker(start,v/len,len-.55)<=0.) open++;
             }
             mask.z|=open<<(10u+3u*(uint(-l.rgb.w)-1u));
             continue;

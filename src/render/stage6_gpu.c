@@ -739,12 +739,13 @@ static void collect_recessed_lamps(void) {
         if (l.pos[2]<-l.radius) continue;
         l.flags=STAGE6_LIGHT_ACTIVE|STAGE6_LIGHT_RECESS;
         // Negative inner cosine marks an area sample group on point
-        // emitters. The outer cone field is unused on point lights.
+        // emitters. Pass a world-space aperture in the spare cone field.
+        l.cos_outer=-f->aperture;
         l.cos_inner=-(float)(i+1);
         l.intensity=f->power;
         S6.lights[S6.light_count++]=l;
-        if (g_trace_lighting) LOGI("recess","%u %.1f %.1f %.1f %.3f %.3f %.3f %.3f",
-            (unsigned)g_gpu_flip_counter,f->pos[0],f->pos[1],f->pos[2],l.color[0],l.color[1],l.color[2],l.intensity);
+        if (g_trace_lighting) LOGI("recess","%u %.1f %.1f %.1f %.3f %.3f %.3f %.3f %.2f",
+            (unsigned)g_gpu_flip_counter,f->pos[0],f->pos[1],f->pos[2],l.color[0],l.color[1],l.color[2],l.intensity,f->aperture);
     }
 }
 

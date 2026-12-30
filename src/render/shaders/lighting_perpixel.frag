@@ -767,7 +767,6 @@ void main() {
         vec3 lit_spec = vec3(0.0);
         vec3 emitters = vec3(0);
         vec3 air = vec3(0);
-        vec3 blocked_room = vec3(0.0);
         // Vertex lighting carries diffuse fill. It cannot identify a
         // direction to a source, so do not give it a specular lobe.
         if (contrast && !weapon && textured && !semi && !marking) {
@@ -822,7 +821,6 @@ void main() {
         // applying a second gamma curve to the game's diffuse image. A toe
         // limits the lift on almost black textures. A smooth cap on the
         // aggregate response protects seams lit by several overlapping lamps.
-        lit_diff -= min(blocked_room, contrast ? 0.85 * room_base : 0.45 * baked);
 #ifndef TRACED_WORLD
         if (gun && (LIGHT_FLAGS & F_REFLECTIONS)!=0u && u.fluid.w>0.) {
             vec3 fill=vec3(0.);

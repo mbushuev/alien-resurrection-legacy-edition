@@ -829,6 +829,9 @@ static void find_lamps(const uint8_t *ram,const Material *materials) {
             }
             l->material=id;
             l->lamp.radius=fminf(420.f,180.f+4.f*width);
+            // Equal-area disk of the luminous texels in world units.
+            // The attenuation range above is independent of this size.
+            l->lamp.aperture=width*.56418958f;
             memcpy(l->vertex,at,sizeof at);
             l->weight[0]=1-a-b; l->weight[1]=a; l->weight[2]=b;
             ++mount_count;
@@ -891,6 +894,10 @@ static unsigned rank_lamps(const uint8_t *ram,const LightRooms *rooms,const floa
         unsigned i=end++;
         while (end<mount_count && mounts[end].group==mounts[i].group) ++end;
         SectionLamp l=mounts[i].lamp;
+        float area=0;
+        for (unsigned n=i;n<end;n++)
+            area+=mounts[n].lamp.aperture*mounts[n].lamp.aperture;
+        l.aperture=sqrtf(area);
         float d[3],peak=0;
         for (int j=0;j<3;j++) {
             float v=0,p=0;

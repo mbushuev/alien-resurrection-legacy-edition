@@ -197,6 +197,12 @@ static void test_recess(void) {
         assert(section_lamps(m,&rooms,eye,pair,2)==want);
         if (!want) continue;
         assert(fabsf(lamp.pos[0]-64)<.01f && fabsf(lamp.pos[1]-64)<.01f);
+        // A luminous 16 by 16 block on a 128-unit plane with a 63
+        // texel UV span. The shadow sampler needs the emitting area,
+        // independent of the visibility radius and cutout orientation.
+        float side=16.f*128.f/63.f;
+        assert(fabsf(lamp.aperture*lamp.aperture*3.14159265f-side*side)<.1f);
+        assert(fabsf(pair[0].aperture-lamp.aperture)<.001f);
         assert(lamp.normal[2]>.99f && lamp.pos[2]>0 && lamp.pos[2]<3);
         assert(!section_lamps(m,&rooms,eye,&lamp,0));
         for (int j=0;j<4;j++) memset(m+V+12*j+8,0,3);
@@ -225,6 +231,7 @@ static void test_recess(void) {
         section_raster_lamps(m,vram);
         assert(section_lamps(m,&rooms,eye,pair,2)==1);
         assert(fabsf(pair[0].pos[0]-64)<.01f);
+        assert(fabsf(pair[0].aperture-lamp.aperture)<.001f);
         tree=section_build(m,vram,&st,NULL,true);
         assert(tree);
         free(tree);

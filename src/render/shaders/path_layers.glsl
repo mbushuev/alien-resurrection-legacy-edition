@@ -2,8 +2,7 @@
 // are relative to the end of the solid nodes and faces. These surfaces
 // never claim a primary depth or an opaque shadow. Evaluate a billboard
 // in the reflected frame, including when its centre is behind the eye.
-vec3 layers(vec3 origin,vec3 dir,float reach,vec3 rgb,out vec3 emission,inout bool moving) {
-    emission=vec3(0);
+vec3 layers(vec3 origin,vec3 dir,float reach,vec3 rgb,inout vec3 emission,inout bool moving) {
     vec3 inv=1.0/mix(vec3(1e-7),dir,greaterThan(abs(dir),vec3(1e-7)));
     vec3 right=normalize(cross(abs(dir.y)<0.999 ? vec3(0,1,0) : vec3(0,0,1),dir));
     vec3 down=cross(dir,right);

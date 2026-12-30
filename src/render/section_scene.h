@@ -58,7 +58,7 @@ typedef struct {
 
 typedef void (*SectionEmitter)(const RayFace *face, const PanelSeed *light, int reverse);
 void section_lights(const uint8_t *ram, SectionEmitter emit);
-typedef struct { float pos[3],color[3],normal[3],radius,power,score; } SectionLamp;
+typedef struct { float pos[3],color[3],normal[3],radius,aperture,power,score; } SectionLamp;
 void section_raster_lamps(const uint8_t *ram,const uint16_t *vram);
 unsigned section_lamps(const uint8_t *ram,const LightRooms *rooms,const float eye[3],
                        SectionLamp *out,unsigned limit);

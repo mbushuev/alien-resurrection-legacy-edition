@@ -1335,7 +1335,8 @@ static void build_room(RoomBatch *batch) {
             }
             if (beam) panel_unit(dst->axis);
             dst->pos[3]=l->radius/s->world_to_gte_scale;
-            dst->axis[3]=beam ? l->cos_outer : (l->flags&STAGE6_LIGHT_SEGMENT) ? -1 : 0;
+            dst->axis[3]=(beam || (l->flags&STAGE6_LIGHT_RECESS)) ? l->cos_outer :
+                         (l->flags&STAGE6_LIGHT_SEGMENT) ? -1 : 0;
             dst->rgb[3]=l->cos_inner;
         }
     }
