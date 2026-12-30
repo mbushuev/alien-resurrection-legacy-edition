@@ -119,7 +119,16 @@ void ws_new_frame(void) {
         g_idle = 0;
     else if (g_idle < WS_HOLD_FRAMES)
         g_idle++;
-    g_ws_wide_display = g_ws_enabled && g_idle < WS_HOLD_FRAMES;
+    /* A scripted camera may reuse the last frame under a fade for
+     * hundreds of refreshes. The campaign scanout still contains a
+     * widescreen projection during this interval. Let the page format,
+     * not the most recent primitive, end that projection. Leave 512px
+     * loading art, 24-bit STR movies and front-end images independent. */
+    DisplayInfo d;
+    gpu_display_info(&d);
+    unsigned level = mem_r8(rg(0x800A4612u));
+    bool world = level >= 1 && level <= 12 && !d.rgb24 && d.w == 368 && d.h == 240;
+    g_ws_wide_display = g_ws_enabled && (world || g_idle < WS_HOLD_FRAMES);
     g_ws_3d_count = 0;
     g_cur ^= 1;
     if (g_count[g_cur]) {

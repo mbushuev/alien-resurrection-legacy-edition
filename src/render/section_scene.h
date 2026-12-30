@@ -31,7 +31,7 @@ typedef struct {
 typedef void (*SectionEmitter)(const RayFace *face, const PanelSeed *light, int reverse);
 void section_lights(const uint8_t *ram, SectionEmitter emit);
 SectionTree *section_build(const uint8_t *ram, const uint16_t *vram,
-                           SectionStats *stats, SectionEmitter emit);
+                           SectionStats *stats, SectionEmitter emit, bool hardware);
 
 // Cursor over model UVs resident in this section, before actor creation.
 typedef struct { unsigned group, face, surface; } ModelCursor;

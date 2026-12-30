@@ -447,6 +447,7 @@ void main() {
 
         // Dielectric fluid over the moving skin. Keep the plane normal
         // for shadow rejection, soften the coating across mesh seams.
+        float coatWet=0.;
         if (organic) {
             vec3 smoothN=v_normal*inversesqrt(max(dot(v_normal,v_normal),1e-6));
             if (dot(smoothN,Ng)<0.) smoothN=-smoothN;
@@ -454,12 +455,16 @@ void main() {
             // texture. Keep larger folds, but broaden a subpixel glint
             // instead of letting it switch on and off at a joint.
             vec3 relief=N-Ng;
-            float surface=smoothstep(.025,.28,luma)*cavity;
-            N=normalize(smoothN+relief*(.29-.13*surface)*(1.-.65*edge));
+            // Wet the convex folds even on black chitin. Filter the
+            // pigment mask in texture space to keep it attached to the mesh.
+            float ridge=smoothstep(.010,.185,luma);
+            coatWet=cavity*cavity*mix(.61,1.,ridge);
+            float ripple=(.35-.20*coatWet)*(1.-.77*edge);
+            N=normalize(smoothN+relief*ripple);
             float bend=length(fwidth(smoothN));
             float spread=smoothstep(.012,.14,bend);
-            roughness=.315-.092*surface+.11*(1.-cavity)+.073*edge+.10*spread+.08*distant;
-            F0=.025;
+            roughness=.337-.146*coatWet+.078*edge+.135*spread+.083*distant;
+            F0=.023;
             finish=0.;
         }
         if (trim) {
@@ -519,7 +524,7 @@ void main() {
             // A modest contact lift in occlusion, with no global exposure change.
             // Traced visibility measures the open hemisphere. Keep emission
             // and the subsequent direct lights separate from this term.
-            lit_diff*=soft.y*mix(0.72,1.0,soft.y);
+            lit_diff*=soft.y*mix(0.65,1.0,soft.y);
         }
         VisibilityGroup group;
         uint group_index=3u;
@@ -556,23 +561,27 @@ void main() {
             // A wide grazing reflection of the guest's ambient light.
             // No arbitrary rim colour and no glow in unlit rooms.
             float grazing=1.-clamp(dot(material_n,eye_dir),0.,1.);
-            float wet=mix(.46,1.,smoothstep(.018,.21,luma))*cavity*cavity;
+            float grazing2=grazing*grazing;
             // Integrate a broad upper hemisphere from the local irradiance
             // on curved surfaces. Reflecting the horizon through N keeps
             // the soft highlight moving over the shell with the viewer.
             vec3 up=u.cube_axis[1].xyz/metric;
             float vertical=dot(reflect(-eye_dir,material_n),up);
             float sky=smoothstep(.15,.95,vertical);
-            float sheen=.040*grazing*grazing*grazing+sky*sky*(.030+.090*grazing);
+            float sheen=.142*grazing2*grazing+sky*sky*(.047+.158*grazing);
             // Mucus reflects light over dark chitin as well as pale
             // ribs. Estimate the incoming colour before pigment and
             // retain a rolloff on backlit contours, even at grazing.
-            vec3 incident=min(max(lit_diff,room_base*soft.y),vec3(.78));
+            vec3 incident=clamp(lit_diff,vec3(0.),vec3(.78));
             vec3 env=incident*inversesqrt(vec3(.06)+incident);
-            float ridge=1.-smoothstep(.0,.148+.16*edge,abs(vertical-.71));
-            float wetEdge=(.089+.142*grazing)*ridge*ridge;
-            lit_spec+=env*(sheen+wetEdge)*wet/(1.+2.2*max(lit_spec,vec3(0.)));
-            lit_diff*=.982-.084*wet;
+            // A wet curved shell gathers incident light over a wider
+            // angle in creases. Soften and conserve the highlight there.
+            float width=.10+.34*roughness;
+            float q=(vertical-.71)/width;
+            float band=1./(1.+q*q*2.5);
+            float wetEdge=(.040+.061*grazing)*band*band/width;
+            lit_spec+=env*(sheen+wetEdge)*coatWet/(1.+2.7*max(lit_spec,vec3(0.)));
+            lit_diff*=.971-.114*coatWet;
         }
         if (u.fluid.y>0. && !weapon && !semi) {
             // Transport through the water column in game-world units.
@@ -601,7 +610,7 @@ void main() {
         float radiant=contrast && !weapon ? smoothstep(0.66,1.0,natural) : 0.0;
         vec3 diffuse = albedo * lit_diff+painted*(radiant*radiant*0.25*LAB_EMISSIVE);
         vec3 floor_rgb = diffuse + 0.075;
-        float limit = contrast && !weapon && !marking ? (organic ? .32 : .105) : .060;
+        float limit = contrast && !weapon && !marking ? (organic ? .42 : .105) : .060;
         vec3 reflected = limit * lit_spec / (limit + lit_spec);
         vec3 combined = sqrt(floor_rgb * floor_rgb + reflected) - 0.075;
         combined += air / (1.0 + 5.0 * air);

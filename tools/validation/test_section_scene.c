@@ -331,7 +331,13 @@ int main(int argc, char **argv) {
         assert(!section_next_texture(m,&cursor,&key,true));
         lamps=0;
         SectionStats s;
-        SectionTree *tree=section_build(m,vram,&s,emitter);
+        SectionStats hw;
+        SectionTree *rq=section_build(m,vram,&hw,NULL,true);
+        assert(rq && hw.nodes==1 && hw.faces);
+        free(rq);
+        SectionTree *tree=section_build(m,vram,&s,emitter,false);
+        assert(s.faces==hw.faces && s.materials==hw.materials && s.bytes==hw.bytes);
+        assert(!memcmp(s.surface,hw.surface,s.materials*sizeof s.surface[0]));
         assert(tree && s.faces==s.triangles+2*s.quads);
         test_paint(m,tree,&s);
         assert(s.materials && s.materials<=SECTION_MATERIALS);
@@ -402,11 +408,11 @@ int main(int argc, char **argv) {
             memcpy(&map,m+0xa4758,4);
             memcpy(&tri,m+(map&0x1fffff)+4,4);
             memset(m+(tri&0x1fffff),255,2);
-            assert(section_build(m,vram,&s,NULL)==NULL);
+            assert(section_build(m,vram,&s,NULL,false)==NULL);
         }
         // Reject corrupt pointers in the private in-memory copy.
         memset(m+0xa4758,255,4);
-        assert(section_build(m,vram,&s,NULL)==NULL);
+        assert(section_build(m,vram,&s,NULL,true)==NULL);
     }
     return 0;
 }

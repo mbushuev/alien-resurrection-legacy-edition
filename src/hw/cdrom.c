@@ -331,12 +331,47 @@ void cdrom_load_exec(CPU *c, uint32_t lba, uint32_t size) {
 
 static uint32_t last_read_sector;
 
+/* The US guest changes phase from 2 (room) through 0 (exit) to 1
+ * (ELOAD). Arm only a normal door transfer, never initial boot, death,
+ * end-of-level movies or a jump in from a save. This host hint does not
+ * change the serialized CD controller or the emulated CPU clock. */
+static bool from_room, door_load, early_sector;
+void cdrom_section_tick(bool enabled) {
+    unsigned level = enabled ? mem_r8(0xa4612) : 0;
+    if (!level || level > 12 || mem_r32(0xa48c4)) {
+        from_room = door_load = false;
+        return;
+    }
+    unsigned state = mem_r16(0xa4610);
+    if (state == 2) {
+        from_room = true;
+        door_load = false;
+    } else if (state == 0) {
+        door_load = from_room && mem_r32(0xa4630) == 0;
+    } else {
+        from_room = false;
+        if (state != 1) door_load = false;
+    }
+}
+
 static void read_tick(int64_t now, int64_t late) {
     (void)late;
     if (!cd.reading && !cd.playing)
         return;
+    /* Do not let an early sector overwrite an outstanding INT1.
+     * The guest may have just stalled on a decompression or DMA. */
+    bool bulk = door_load && !cd.playing && cd.mode == 0xa0 && mem_r16(0xa4610) == 1;
     uint8_t raw[2352];
     disc_read_sector(cd.lba, raw);
+    if (early_sector) {
+        early_sector = false;
+        if (!bulk || cd.int_flag || cd.nqueue || raw[15] != 2 || raw[18] != 0x08) {
+            /* Fall back once to the original deadline, even if an IRQ
+             * stays pending. Do not advance the drive or touch its FIFO. */
+            sched_at(EV_CDROM_READ, now + SECTOR_CYCLES_1X/4);
+            return;
+        }
+    }
     last_read_sector = cd.lba;
     cd.stat &= (uint8_t)~STAT_SEEK;
 
@@ -413,10 +448,16 @@ static void read_tick(int64_t now, int64_t late) {
         uint8_t b = cd.stat;
         push_irq(1, &b, 1, 0, true);
     }
-    sched_at(EV_CDROM_READ, now + sector_period());
+    /* Consecutive Form 1 data only. Exclude XA, STR, end markers and
+     * CD-DA. Seek, command, pause and IRQ delays stay unchanged. */
+    int64_t period = sector_period();
+    early_sector = bulk && mode2 && submode == 0x08;
+    if (early_sector) period /= 2;
+    sched_at(EV_CDROM_READ, now + period);
 }
 
 static void start_read(bool play) {
+    early_sector = false;
     int64_t delay = position_delay(cd.setloc_pending ? cd.setloc_lba : cd.lba);
     /* A large SPU transfer can outlast Pause. If the next sequential
      * request misses its sector while the disc is still turning, wait
@@ -692,12 +733,16 @@ void cdrom_state(StateIO *s) {
     STATE(s, xa_phase);
     STATE(s, xa_prev);
     STATE(s, xa_cur);
-    if (s->loading) last_read_sector = 0;
+    if (s->loading) {
+        last_read_sector = 0;
+        from_room = door_load = early_sector = false;
+    }
 }
 
 uint32_t cdrom_last_sector(void) { return last_read_sector; }
 
 void cdrom_init(void) {
+    from_room = door_load = early_sector = false;
     last_read_sector = 0;
     memset(&cd, 0, sizeof cd);
     cd.stat = STAT_MOTOR;

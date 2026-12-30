@@ -315,6 +315,8 @@ static struct {
     SectionStats section_stats;
     ModelCursor warm;
     unsigned warm_draws;
+    unsigned loading_fields;
+    bool warm_lights;
     uint32_t section_epoch, map, section_id, atlas, section_generation, path_count, path_flags;
     uint64_t path_frame, retry_frame;
     unsigned steady_frames, reactive_frames;
@@ -1508,14 +1510,14 @@ static void prepare_section(const Stage6FrameState *s) {
     H.map=map;
     H.section_id=id;
     H.static_count=0;
-    H.paint_retry=false;
+    H.paint_retry=H.warm_lights=false;
     H.direct_count=H.path_count=H.probe_phase=0;
     ray_scene_reset();
     H.retry_frame=g_gpu_flip_counter+60;
     if (!want) return;
     uint64_t start=SDL_GetTicksNS();
     SectionStats *st=&H.section_stats;
-    SectionTree *tree=section_build(g_ram,g_vram,st,section_emitter);
+    SectionTree *tree=section_build(g_ram,g_vram,st,section_emitter,g_rt_hardware);
     if (!tree) {
         if (g_trace_lighting) LOGI("path","section %x unavailable, using local rays",id);
         return;
@@ -1583,9 +1585,16 @@ _Static_assert(sizeof(SectionPaint)==(5462+32768)*16, "MAP shader paint layout")
 static void update_section_paint(void) {
     SectionUpdate u;
     const SectionPaint *paint=section_update(g_ram,g_vram,&u);
-    if (!u.colors && !u.changes && !H.paint_retry) return;
+    bool upload=u.colors || u.changes || H.paint_retry;
+    if (!upload && !H.warm_lights) return;
+    // Light colours can finish initializing while the first view is
+    // still hidden. Sample the live palette again before selecting lamps.
     H.static_count=0;
     section_lights(g_ram,section_emitter);
+    if (H.warm_lights && g_trace_lighting)
+        LOGI("path","first view %04x lamps %u",H.section_id,H.static_count);
+    H.warm_lights=false;
+    if (!upload) return;
     if (!H.paint_transfer) {
         SDL_GPUTransferBufferCreateInfo info={.usage=SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD,.size=sizeof *paint};
         H.paint_transfer=SDL_CreateGPUTransferBuffer(H.dev,&info);
@@ -1633,7 +1642,7 @@ static void collect_panels(int page) {
     bool advance=H.panel_frame!=g_gpu_flip_counter;
     H.panel_frame=g_gpu_flip_counter;
     prepare_section(s);
-    if (H.section && advance) update_section_paint();
+    if (H.section && (advance || H.warm_lights)) update_section_paint();
     if (H.section) for (unsigned i=0;i<H.static_count;i++) {
         const PanelLight *p=H.static_lamps+i;
         float delta[3];
@@ -3866,6 +3875,7 @@ static void hw_vram_reload(void) {
     H.depth_clear = true;
     H.plane_count = 0;
     H.shadow_clear = true;
+    H.loading_fields=0;
     H.map=H.direct_count=H.path_count=H.probe_phase=0;
     H.receivers[0].valid=H.receivers[1].valid=false;
     upload_rect(0, 0, VRAM_W, VRAM_H, false);
@@ -4136,8 +4146,46 @@ static void demo_field(void) {
              g_demo_phase, moved, animated[0], animated[1], animated[2]);
 }
 
+// The guest publishes a finished MAP on leaving ELOAD, before
+// the first 3D view (sometimes before a long confirmation prompt).
+// Move the static upload into that gap. No speculative reads of a
+// partially populated level, and no work on state restores or FMV.
+static void warm_section(void) {
+    if (!g_legacy_60 || !g_modern_lighting || !g_path_tracing || !g_contrast_lighting ||
+        !g_rt_hardware || g_disable_room_relight || g_region!=REGION_USA ||
+        mem_r32(0xa48c4)) {
+        H.loading_fields=0;
+        return;
+    }
+    unsigned phase=mem_r16(0xa4610);
+    if (phase==1) {
+        if (H.loading_fields<4) ++H.loading_fields;
+        return;
+    }
+    if (!H.loading_fields) return;
+    DisplayInfo d;
+    gpu_display_info(&d);
+    // Allow texture/CLUT transfers under the 512px loading card to
+    // finish. The first world-sized page is still blank or a dialog.
+    if (phase==2 && d.w==512 && !d.rgb24) return;
+    unsigned loaded=H.loading_fields;
+    H.loading_fields=0;
+    unsigned id=mem_r16(0xa4612);
+    if (loaded<4 || phase!=2 || !(id&255) || (id&255)>12 || H.section_id==id ||
+        !mem_r32(0xa4758)) return;
+    for (uint32_t i=0;i<H.ndraws;++i)
+        if (H.draws[i].layer!=LAYER_UI_2D) return;
+    if (d.rgb24 || d.w!=368 || d.h!=240) return;
+    stage6_sync_section();
+    ensure_cmd();
+    prepare_section(stage6_get_frame());
+    if (!H.section) H.retry_frame=0;
+    else H.warm_lights=true;
+}
+
 static void hw_end_frame(void) {
     demo_field();
+    warm_section();
     bool paced=g_legacy_60 && legacy_gameplay();
     // Optional materials compete with the CPU for MMPX and the GPU for
     // mip generation. Reserve that work for quiet frames. Keep the primary

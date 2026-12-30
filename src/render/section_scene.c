@@ -365,7 +365,7 @@ static void split_layer(RayFace *f,const Material *item,unsigned mode,SectionSta
 }
 
 SectionTree *section_build(const uint8_t *ram, const uint16_t *vram,
-                           SectionStats *s, SectionEmitter emit) {
+                           SectionStats *s, SectionEmitter emit, bool hardware) {
     *s=(SectionStats){0};
     unsigned map=addr(ram+0xa4758);
     if (!valid(map,1,64)) return NULL;
@@ -464,7 +464,10 @@ SectionTree *section_build(const uint8_t *ram, const uint16_t *vram,
     display.faces=count;
     tree->paint=display.paint;
     s->rooms=nr; s->triangles=nt; s->quads=nq; s->faces=count; s->bytes=bytes;
-    s->nodes=ray_scene_index(tree->node,tree->face,tree->face,count,true);
+    // Ray Query builds its own acceleration structure from the faces.
+    // Like dynamic_scene_build, leave one empty root as the presence
+    // flag in u.path.x. Glass and particles have a separate local BVH.
+    s->nodes=hardware ? 1u : ray_scene_index(tree->node,tree->face,tree->face,count,true);
     if (!s->nodes) goto fail;
     if (emit) section_lights(ram,emit);
     free(mat);

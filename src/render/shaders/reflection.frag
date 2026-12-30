@@ -376,7 +376,14 @@ void main() {
             float source=mix(display ? .50 : .68,display ? .66 : .86,smoothFilm);
             float narrow=1.+slit*mix(.48,.11,smoothFilm);
             float image=.88*spec*fresnel*steel*source*narrow;
-            float skirt=poolEnergy*coat*(display ? .095 : .20);
+            // Keep the broad footprint of lights near their specular
+            // direction. Oblique steel still catches a soft lamp image.
+            float skirt=poolEnergy*coat*(display ? .085 : .19);
+            if (!liquid) {
+                float focusWeight=smoothstep(.03,.44,spec);
+                image*=mix(.95,display ? 1.04 : 1.13,focusWeight);
+                skirt*=mix(.79,1.12,alignment);
+            }
             float energy=liquid ? poolEnergy+.88*spec*fresnel :
                                   skirt+image*mix(.53,1.,alignment);
             float glossy = u.specular * energy * smoothstep(0.0,0.075,lobe) *

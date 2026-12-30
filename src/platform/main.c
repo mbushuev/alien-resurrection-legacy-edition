@@ -176,11 +176,13 @@ static long g_fps_frame;
 
 static bool g_wheels_enabled;
 static uint16_t menu_latched;
+static bool cross_owned_by_scene;
 enum { KEY_NONE, KEY_BACK, KEY_ACCEPT, KEY_CLICK };
 static unsigned menu_held;
 
 void platform_state_loaded(void) {
     menu_latched = menu_held = 0;
+    cross_owned_by_scene = false;
     flashlight_sfx_stop();
     g_pending_frames = 0;
     /* sound queued from before the load, the pacing clock and mouse motion
@@ -642,6 +644,24 @@ static void poll_input(void) {
             menu_held = menu_accept ? KEY_ACCEPT : menu_click ? KEY_CLICK : KEY_NONE;
             menu_latched = 0;
         } else menu_input(&b, menu_accept, menu_back, menu_click);
+        /* Space can be both menu confirm and the physical Cross binding.
+         * During an attachment the live flag rises before the guest gives
+         * the body back. Let dialogs receive confirmation but never turn a
+         * hold that began there into a fresh crouch on the first live tick. */
+        uint32_t actor = mem_r32(rg(0x800A49E8u)) & 0x1fffffu;
+        bool scripted = false;
+        if (g_region == REGION_USA && actor >= 0x10000 && actor <= 0x1ffe00) {
+            unsigned stance = mem_r8(actor + 0x171);
+            scripted = (stance == 9 || stance == 6) &&
+                       (mem_r32(actor + 40) & 0x04008000u) == 0x04008000u;
+        }
+        if (!(b & PAD_CROSS) && !menu_accept && !menu_back)
+            cross_owned_by_scene = false;
+        else if (!live || scripted)
+            cross_owned_by_scene = true;
+        /* A release during the animation is also queued as a crouch
+         * by the guest. Never deliver the initial press to a locked body. */
+        if (scripted || (live && cross_owned_by_scene)) b &= (uint16_t)~PAD_CROSS;
         int steps = g_s4_wheel_accum;
         g_s4_wheel_accum = 0;
         const bool *kb2 = (opt.headless || deck_input) ? NULL : SDL_GetKeyboardState(NULL);
@@ -1646,6 +1666,7 @@ void platform_vblank(void) {
     flush_audio();
     if (opt.trace_perf) g_vblank_ns = SDL_GetTicksNS();
     g_frame++;
+    cdrom_section_tick(g_legacy_60 && g_region == REGION_USA);
     if (auriga_show && g_region == REGION_USA) {
         unsigned elapsed=(unsigned)(g_frame-auriga_load);
         unsigned section=auriga_section();
@@ -1713,6 +1734,8 @@ void platform_vblank(void) {
         gpu_display_info(&d);
         Stage4HudState hud;
         stage4_snapshot_hud(&hud);
+        LOGI("view", "%ld %d %d %d %d %d %d %d", g_frame, g_ws_wide_display,
+             g_ws_enabled, (int)(g_ws_aspect*1000.0f+.5f), d.w, d.h, d.rgb24, movie_inset());
         LOGI("hud", "%ld %llu %u %u %u %u %u %u %u %u %u %d %u %u %u",
              g_frame, (unsigned long long)g_gpu_flip_counter,
              mem_r8(rg(0x800A4612u)), mem_r8(rg(0x800A4613u)), mem_r32(rg(0x800A49E8u)),

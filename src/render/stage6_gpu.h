@@ -36,6 +36,7 @@ extern bool g_disable_reflections, g_disable_traced_reflections, g_color_grading
 bool stage6_light_reachable(const float p[3]);
 bool stage6_is_lamp(uint32_t p);
 void stage6_reset_history(void);
+void stage6_sync_section(void);
 uint16_t stage6_traversal_radius(uint32_t p, uint16_t raw);
 bool stage6_vertex_light(uint32_t p, uint16_t out[4]);
 

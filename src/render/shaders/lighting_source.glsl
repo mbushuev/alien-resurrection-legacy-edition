@@ -109,7 +109,7 @@ if (beam) {
 #endif
     // Deepen only the partially covered part of the footprint.
     // Keep fully lit texels and ambient light outside it intact.
-    if (contrast) visibility*=mix(0.47,1.0,visibility);
+    if (contrast) visibility*=mix(.39,1.,smoothstep(0.,1.,visibility));
     atten *= visibility;
     lit_diff += tint * (L.intensity * atten * ndotl * cavity * cavity) * (vec3(1.0) - F0);
 } else {
@@ -230,10 +230,17 @@ if ((LIGHT_FLAGS & F_ENABLE_SPECULAR) != 0u && atten > 0.0) {
         // Wet cuticle: a tight, colourless dielectric return inside a
         // softer lobe from the tissue below. Both see the same source,
         // visibility and falloff. No screen-space rim or painted sparkle.
-        float wet=smoothstep(.018,.24,luma)*cavity;
-        float substrate=eval_ggx_specular(material_n,eye_dir,ldir,.49,.021);
-        response=(.76+.46*wet)*response/(1.+4.3*response)
-                 +(.64-.19*wet)*substrate;
+        // Integrate a finite lamp around the mirror direction. A
+        // nearby bulb spans more of the shell than a distant one.
+        vec3 mirror=reflect(-eye_dir,material_n);
+        float angular=clamp((beam ? .0035 : .021)*L.radius*inversesqrt(d2),.012,.18);
+        float width=angular+roughness*roughness*1.65;
+        vec3 miss=ldir-mirror;
+        float profile=width*width/(width*width+dot(miss,miss));
+        float coat=profile*profile*angular/width;
+        float substrate=eval_ggx_specular(material_n,eye_dir,ldir,.45,.021);
+        response=(.51+.96*coatWet)*response/(1.+2.55*response)
+                 +(.82-.22*coatWet)*substrate+.66*coatWet*coat;
     }
     if (contrast && !organic && !weapon) {
         // Matte paint retains a faint dielectric catchlight. Sparse

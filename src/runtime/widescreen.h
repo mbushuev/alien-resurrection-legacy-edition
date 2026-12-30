@@ -22,8 +22,8 @@ extern bool g_ws_enabled;
 extern float g_ws_k;        /* horizontal projection scale (4/3) / aspect */
 extern int32_t g_ws_k_fp;   /* g_ws_k in 16.16 fixed point */
 
-/* The display is only widened while the game draws 3D: pure 2D screens
- * (loading screens, bitmaps, static menus) stay 4:3, pillarboxed. */
+/* Retain the projection for frozen campaign frames and scripted fades.
+ * Independent 2D screens and films keep their own presentation rules. */
 extern bool g_ws_wide_display;
 extern uint32_t g_ws_3d_count;     /* 3D primitives drawn this frame */
 
