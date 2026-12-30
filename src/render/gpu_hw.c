@@ -4626,16 +4626,39 @@ static void display_pass(SDL_GPUTexture *target, SDL_GPUGraphicsPipeline *pipe,
             mode = SCALE_LINEAR;
         /* A local switch must not change the halo of every other lamp. */
         float gain = glow && g_contrast_lighting ? 1.0f : 0.0f;
-        struct { float rect[4]; float scale; uint32_t rgb24, filter, down; float size[3]; uint32_t fx; float levels[4], gain[4]; } u = {
+        struct { float rect[4]; float scale; uint32_t rgb24, filter, down; float size[3]; uint32_t fx; float levels[4], gain[4], warp[64][2]; } u = {
             {(float)d.x, (float)d.y, (float)d.w, (float)d.h},
             (float)H.S, d.rgb24 ? 1u : 0u, (unsigned)mode, (unsigned)H.cfg.video.downsample,
             {dw, dh, gain}, (glow ? 1u : 0u) | (coverage ? 2u : 0u) | (reflection ? 4u : 0u) |
-                            (gain && g_color_grading ? 8u : 0u) | (glow && title_background() ? 16u : 0u),{0},{0}};
+                            (gain && g_color_grading ? 8u : 0u) | (glow && title_background() ? 16u : 0u),{0},{0},{{0}}};
         DisplayColor *color=&H.cfg.color;
         u.levels[0]=color->peak; u.levels[1]=color->paper;
         u.levels[2]=0.01f*color->knee; u.levels[3]=exp2f(0.05f*color->black);
         u.gain[0]=exp2f(0.1f*color->exposure);
         if(reflection && d.x/384<2 && H.receivers[d.x/384].liquid) u.fx|=65536u;
+        // Sample the game's own per-line water displacement, using
+        // pairs of offsets per vec4. No procedural second camera wave.
+        if (glow && g_contrast_lighting && g_modern_lighting && g_pgxp_world &&
+            g_pgxp_cpu && g_region==REGION_USA && !d.rgb24 && !title_background()) {
+            uint32_t table=mem_r32(0x800a8758u)&0x1fffffffu;
+            if (table>=0x10000u && table<=0x200000u-2048u) {
+                u.fx|=131072u;
+                for (unsigned row=0;row<64;row++) {
+                    // Smooth the integer steps in guest space. Sampling
+                    // only one scanline made straight ribs visibly kink.
+                    for (int tap=-3;tap<=3;tap++) {
+                        int line=(int)row*4+tap*2;
+                        uint32_t v=mem_r32(table+4*(line<0 ? 0 : line));
+                        int x=(int16_t)v,y=(int16_t)(v>>16);
+                        // SXY borrows from the high half for negative X.
+                        if (x<0) y++;
+                        float w=(4-abs(tap))*(1.f/16.f);
+                        if (abs(x)<=16) u.warp[row][0]+=x*w;
+                        if (abs(y)<=16) u.warp[row][1]+=y*w;
+                    }
+                }
+            }
+        }
         if(linear && !H.movie_frame) u.fx|=64u;
         if(!d.rgb24 && !movie_inset() && !hd_screen_is_active() && lighting_scene() &&
            g_modern_lighting && !title_background()) u.fx|=128u;

@@ -576,7 +576,7 @@ void main() {
         float radiant=contrast && !weapon ? smoothstep(0.66,1.0,natural) : 0.0;
         vec3 diffuse = albedo * lit_diff+painted*(radiant*radiant*0.25*LAB_EMISSIVE);
         vec3 floor_rgb = diffuse + 0.075;
-        float limit = contrast && !weapon && !marking ? 0.32 : 0.060;
+        float limit = contrast && !weapon && !marking ? (organic ? .32 : .105) : .060;
         vec3 reflected = limit * lit_spec / (limit + lit_spec);
         vec3 combined = sqrt(floor_rgb * floor_rgb + reflected) - 0.075;
         combined += air / (1.0 + 5.0 * air);
@@ -599,9 +599,10 @@ void main() {
         // PSX blending still use their original format. Pack the world
         // into that page, unroll it before the FP16 display resolve.
         if ((u.flags&512u)!=0u) {
-            vec3 spec=lit_spec/(1.0+0.32*lit_spec);
-            vec3 wide=sqrt(max(vec3(0),floor_rgb*floor_rgb+spec))-0.075;
-            wide+=air/(1.0+air)+emitters*(cavity/(1.0+0.55*energy));
+            // Keep the same diffuse floor and material shoulder as SDR.
+            // Extra radiance belongs to bright light, not haze or
+            // the sum of multiple grazing reflections.
+            vec3 wide=combined+emitters*(cavity/(1.0+2.8*energy));
             rgb=pack_light(sane(wide));
         }
     }

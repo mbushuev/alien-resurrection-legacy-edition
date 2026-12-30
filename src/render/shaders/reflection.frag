@@ -222,8 +222,9 @@ void main() {
     float nv = -dot(eye,n) / length(eye);
     // The receiver stores a pigment-based estimate. A neutral grey
     // texel alone is insufficient evidence for a mirror finish.
-    float coat = smoothstep(0.255,0.72,finish);
-    float smoothFilm = smoothstep(.56,.94,finish);
+    bool liquid=finish>1.25;
+    float coat = smoothstep(.285,.88,finish);
+    float smoothFilm = smoothstep(.69,1.,finish);
     float range = s.w * length(eye) * u.inv_fade;
     float valid = (1.0 - smoothstep(2.4,6.1,range)) * smoothstep(0.015,0.06,nv);
     if (valid <= 0.0) return;
@@ -274,7 +275,7 @@ void main() {
         float irradiance = emit*receive*area/(area+0.74*d2);
         // Return the broad part of the incident light as diffuse fill on
         // dry paint, without sharpening the image of the source.
-        irradiance*=mix(display ? .65 : 1.16,display ? .48 : 1.,smoothFilm);
+        irradiance*=display ? .24 : .58;
         // Keep the projection footprint stationary. The glossy part
         // tracks the closest point of the luminous rectangle to the
         // reflection direction, broadened by the receiver roughness.
@@ -357,10 +358,14 @@ void main() {
             float hi=max(rgb.r,max(rgb.g,rgb.b));
             float chroma=hi-min(rgb.r,min(rgb.g,rgb.b));
             float signal=smoothstep(0.27*hi,0.51*hi+0.001,chroma);
-            float glaze=smoothstep(0.255,0.335,finish)*(1.0-coat);
+            float glaze=smoothstep(.285,.52,finish)*(1.0-coat);
             float core=0.88*spec*fresnel*glaze*mix(0.28,1.0,signal);
-            float imageCore = (display ? .57 : .70)*core;
-            if (display) imageCore+=.145*spec*fresnel*(1.-coat);
+            // Small luminous strips can register on a dark grating at the
+            // mirror angle. Keep this return local to the projected lamp
+            // and require real emission, never the diffuse skirt.
+            float glint=spec*smoothstep(.22,.82,spec)*smoothstep(.12,.65,hi);
+            float imageCore=(display ? .19 : .43)*core;
+            if (!liquid) imageCore+=glint*fresnel*(1.-coat)*mix(.085,.31,slit);
             float glossy = u.specular * (energy*coat+imageCore) * smoothstep(0.0,0.075,lobe) *
                            (extent/(extent+0.055*dist)) * smoothstep(0.0,extent*0.65,facing) * sqrt(emit);
             // Concentrate the extra energy at the image of the lamp.
@@ -370,7 +375,11 @@ void main() {
             // remain visible at grazing angles well beyond the near field.
             // Keep a display legible on smooth steel at a grazing angle.
             // Matte receivers mainly collect diffuse light, not a copy of the screen.
-            if (display) response *= mix(.63,.77,smoothFilm);
+            // The room tracer already carries the surroundings. Reserve
+            // a local glint for well-aligned lamps. A dry floor does
+            // not mirror the entire wall at a shallow viewing angle.
+            if (!liquid) response*=mix(.32,.71,smoothFilm)*mix(.48,1.20,smoothstep(.025,.72,spec));
+            if (display) response *= mix(.42,.62,smoothFilm);
             response *= 1.0 + 0.42*smoothstep(0.70,2.4,range)*smoothstep(0.05,0.42,spec);
         }
         if (weight*max(response,irradiance) < 0.00015) continue;
@@ -384,8 +393,8 @@ void main() {
     // gain over the existing surface so overlapping lamps share one
     // shoulder. Preserve the black floor and clamp near-field peaks.
     vec3 pedestal = base + 0.040;
-    vec3 fill = sqrt(pedestal*pedestal + 1.10*diffuse*direct) - pedestal;
-    sum = valid*(sum + fill) + (0.135 * LAB_SHAFTS)*air/(1.0+0.35*air);
+    vec3 fill = sqrt(pedestal*pedestal + .67*diffuse*direct) - pedestal;
+    sum = valid*(sum + fill) + (0.080 * LAB_SHAFTS)*air/(1.0+0.35*air);
     if (u.traced>0.0) sum+=valid*environment_light(z,coat,plane_slope);
     // Mark temporally resolved section samples for the final filter.
     // Preserve highlight headroom in the FP16 branch.

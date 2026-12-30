@@ -101,7 +101,7 @@ bool pgxp_cached(uint32_t raw, PgxpVtx *out) {
 }
 
 void pgxp_gte_push(float x, float y, float w, uint32_t raw, bool saturated) {
-    pgxp_project((PgxpVtx){x, y, w, raw, g_camera.drawing_weapon, saturated, {0}, 0, 0, 0, 0});
+    pgxp_project((PgxpVtx){x, y, w, raw, g_camera.drawing_weapon, saturated, {0}, 0, 0, 0, 0, 0, 0});
 }
 
 void pgxp_project(PgxpVtx v) {
@@ -197,7 +197,7 @@ static bool unpack(PgxpWord word, uint32_t raw, PgxpVtx *out) {
         if (!g_pgxp_cpu || a->w < PGXP_NEAR || b->w < PGXP_NEAR)
             return false;
         float z = 0.5f * (a->w + b->w);
-        *out = (PgxpVtx){x / a->w * z, y / b->w * z, z, raw, a->weapon || b->weapon, a->saturated || b->saturated, {0}, 0, 0, 0, 0};
+        *out = (PgxpVtx){x / a->w * z, y / b->w * z, z, raw, a->weapon || b->weapon, a->saturated || b->saturated, {0}, 0, 0, 0, 0, 0, 0};
     }
     return true;
 }
@@ -241,7 +241,7 @@ void pgxp_gt4_grid(uint32_t packet, unsigned cells, const PgxpVtx corners[4]) {
             float a = (float)i / (float)cells, b = (float)j / (float)cells;
             float weights[4] = {(1-a)*(1-b), a*(1-b), (1-a)*b, a*b};
             float x = 0, y = 0, inv = 0, u = 0, vtex = 0;
-            float vp0 = 0, vp1 = 0, vp2 = 0;
+            float vp0 = 0, vp1 = 0, vp2 = 0, rx=0, ry=0;
             bool vp_ok = true;
             PgxpVtx v = {0};
             for (unsigned k = 0; k < 4; k++) {
@@ -250,6 +250,8 @@ void pgxp_gt4_grid(uint32_t packet, unsigned cells, const PgxpVtx corners[4]) {
                 float r = weights[k] / corners[k].w;
                 x += r * corners[k].x;
                 y += r * corners[k].y;
+                rx += weights[k]*corners[k].ripple_x;
+                ry += weights[k]*corners[k].ripple_y;
                 /* The game halves UV in screen space. At a shared
                  * vertex the shader needs the parent surface UV divided
                  * by the same reciprocal depth as the position. */
@@ -265,6 +267,10 @@ void pgxp_gt4_grid(uint32_t packet, unsigned cells, const PgxpVtx corners[4]) {
                 }
                 v.weapon |= corners[k].weapon;
                 v.saturated |= corners[k].saturated;
+            }
+            if (rx || ry) {
+                v.ripple_x=(int8_t)roundf(rx);
+                v.ripple_y=(int8_t)roundf(ry);
             }
             v.w = 1.0f / inv;
             v.x = x * v.w;
@@ -378,8 +384,13 @@ static bool ripple_projection(PgxpWord xy,uint32_t raw,uint32_t add,PgxpWord *ou
         mem_r32(table+(((raw>>16)&511u)<<2))!=add) return false;
     PgxpVtx v=*p;
     v.raw=raw+add;
-    v.x+=((int16_t)v.raw-(int16_t)raw)*v.w;
-    v.y+=((int16_t)(v.raw>>16)-(int16_t)(raw>>16))*v.w;
+    int dx=(int16_t)v.raw-(int16_t)raw;
+    int dy=(int16_t)(v.raw>>16)-(int16_t)(raw>>16);
+    if (abs(dx)>16 || abs(dy)>16) return false;
+    v.ripple_x=dx*4;
+    v.ripple_y=dy*4;
+    v.x+=dx*v.w;
+    v.y+=dy*v.w;
     *out=tag(v);
     return true;
 }
@@ -420,7 +431,7 @@ static void pgxp_tagged_alu(uint32_t w, uint32_t a, uint32_t b, uint32_t result)
                     float factor = (float)(1u << n);
                     d = right ? (d + (float)(integer & mask)) / factor : d * factor;
                     float coord = ((float)(int16_t)(result >> (8*to)) + d) * p->w;
-                    PgxpWord scaled = tag((PgxpVtx){coord, coord, p->w, result, p->weapon, false, {0}, 0, 0, 0, 0});
+                    PgxpWord scaled = tag((PgxpVtx){coord, coord, p->w, result, p->weapon, false, {0}, 0, 0, 0, 0, 0, 0});
                     out.byte[to] = scaled.byte[to];
                     out.byte[to+1] = scaled.byte[to+1];
                 }
@@ -458,7 +469,7 @@ static void pgxp_tagged_alu(uint32_t w, uint32_t a, uint32_t b, uint32_t result)
                 float da = p ? hx/p->w - (float)(int16_t)(a >> (8*i)) : 0;
                 float db = q ? hy/q->w - (float)(int16_t)(b >> (8*i)) : 0;
                 float v = ((float)(int16_t)(result >> (8*i)) + da + (sub ? -db : db)) * z;
-                PgxpWord t = tag((PgxpVtx){v, v, z, result, (p && p->weapon) || (q && q->weapon), false, {0}, 0, 0, 0, 0});
+                PgxpWord t = tag((PgxpVtx){v, v, z, result, (p && p->weapon) || (q && q->weapon), false, {0}, 0, 0, 0, 0, 0, 0});
                 out.byte[i] = t.byte[i];
                 out.byte[i+1] = t.byte[i+1];
             }

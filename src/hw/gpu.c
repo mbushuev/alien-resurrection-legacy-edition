@@ -8,6 +8,7 @@
 #include "gpu.h"
 #include "pgxp.h"
 #include "../render/hd_text.h"
+#include "../render/stage6_gpu.h"
 #include "psx.h"
 #include "savestate.h"
 #include "texrep.h"
@@ -289,6 +290,15 @@ static void draw_polygon(const uint32_t *w) {
                     p.y += step[1] * g_camera.h + step[2] * g_camera.pivot[1];
                     p.w += step[2];
                     for (int j = 0; j < 3; j++) p.view_pos[j] += step[j];
+                }
+                // Retain the original distorted coordinates for guest checks
+                // and culling. Trace on the physical plane, then distort
+                // lighting and colour together in the display pass.
+                if ((p.ripple_x || p.ripple_y) && p.view_pos[3] && !p.weapon &&
+                    g_region==REGION_USA && g_modern_lighting && g_contrast_lighting &&
+                    g_pgxp_world && g_gpu_backend!=&g_gpu_sw) {
+                    p.x-=p.ripple_x*(.25f*p.w);
+                    p.y-=p.ripple_y*(.25f*p.w);
                 }
                 weapon |= p.weapon;
                 memcpy(v[k].view_pos, p.view_pos, sizeof p.view_pos);

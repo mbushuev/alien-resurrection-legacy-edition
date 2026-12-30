@@ -28,7 +28,7 @@ bool projected = beam && (!contrast || weapon);
 vec3 incident = projected ? to_light : to_light * metric;
 float d2 = dot(incident, incident);
 bool area_light = contrast && (LIGHT_FLAGS & F_REFLECTIONS) != 0u &&
-                  !beam && !weapon && !organic && textured && !semi && !marking;
+                  !beam && !weapon && !organic && textured && !semi && !marking && finish>.055;
 if (d2 >= (area_light ? 4.0 : 1.0)*L.radius*L.radius || d2 < 1e-6) continue;
 if (beam && contrast && !weapon && !marking) {
     // In map mode beam_air tests the light depth along the shaft.
@@ -206,14 +206,17 @@ if (area_light && visibility_room > 0.0) {
     float width = L.radius * 0.184 + forward * mix(0.053,0.164,roughCoat);
     float q = dot(miss, miss) / (width * width);
     float lobe = mix(1.0 / ((1.0+local)*(1.0+local)),
-                     1.0 / ((1.0+q)*(1.0+q)), mix(0.84,0.54,roughCoat));
+                     1.0 / ((1.0+q)*(1.0+q)), mix(0.94,0.85,roughCoat));
     // A broad return samples more of the occluded hemisphere.
     // Direct glossy paths already have their own visibility test.
     float open = mix(1.0,soft.y,mix(0.18,0.80,roughCoat));
-    float coat = mix(0.34, 1.0, finish) * (1.0 - 0.25 * edge) * open;
+    // A painted panel already has diffuse lighting above. Do not
+    // add another broad patch with a nonzero minimum reflectivity.
+    float coat = smoothstep(.055,.91,finish) * mix(.63,.21,roughCoat) *
+                 (1.-.55*edge) * (1.-self_lit) * open;
     float reach = (1.0 - smoothstep(0.42, 4.0, r2)) * visibility_room;
     float core = smoothstep(0.04,0.38,lobe);
-    float gain = LAB_REFLECTION * (1.58+0.53*core) * lobe * coat * horizon * L.intensity * reach;
+    float gain = LAB_REFLECTION * (.54+.98*core) * lobe * coat * horizon * L.intensity * reach;
     // Increase the image of the source itself. A more distant
     // glint should not raise the whole brushed-metal floor.
     float gleam = 1.0/(1.0+q);
@@ -227,6 +230,11 @@ if ((LIGHT_FLAGS & F_ENABLE_SPECULAR) != 0u && atten > 0.0) {
         // Thin fluid over a diffuse substrate. Bound the peak near
         // the grazing silhouette independently of the metal BRDF.
         response=.68*response/(1.+5.5*response);
+    }
+    if (contrast && !organic && !weapon) {
+        // Matte paint retains a faint dielectric catchlight. Sparse
+        // glints on smoother parts survive without coating dark walls.
+        response *= mix(.115,.56,smoothstep(.18,.93,finish))*(1.-self_lit);
     }
     if (contrast) response *= LAB_SPECULAR*1.50;
     lit_spec += tint * response * (reflectance * L.intensity * atten * horizon);

@@ -68,11 +68,11 @@ void main() {
     if (u.options.w>0.0) {
         vec3 irradiance=indirect(pos,N);
         vec3 pedestal=base.rgb+0.065;
-        bounce=sqrt(pedestal*pedestal+irradiance*(pigment*1.10))-pedestal;
+        bounce=sqrt(pedestal*pedestal+irradiance*(pigment*.40))-pedestal;
     }
-    float coat=smoothstep(0.26,0.86,finish);
+    float coat=smoothstep(.32,.95,finish);
     float nv=clamp(-dot(N,dir),0.0,1.0);
-    float fresnel=0.075+0.68*pow(1.0-nv,5.0);
+    float fresnel=.026+.135*pow(1.0-nv,5.0);
     // Skip rays whose maximum contribution is below display precision.
     float response=coat*fresnel;
     if (u.options.z>0.0 && response>0.004 && nv>0.012) {
@@ -84,7 +84,7 @@ void main() {
             if (u.options.w>0.0)
                 li+=indirect(pos+ray*t,hit_n)*sqrt(li)*0.45;
             float weight=response*smoothstep(0.004,0.008,response)*(1.0-smoothstep(780.0,1650.0,t));
-            spec=weight*li/(0.22+li);
+            spec=weight*li/(.46+li);
         }
     }
     o_col=vec4(bounce+spec,z);

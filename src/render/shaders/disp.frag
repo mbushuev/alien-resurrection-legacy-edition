@@ -2,7 +2,8 @@
 #extension GL_GOOGLE_include_directive : require
 #include "oled.glsl"
 #include "display_color.glsl"
-layout(location = 0) in vec2 v_uv;
+layout(location = 0) in vec2 screen_uv;
+vec2 v_uv;
 layout(location = 0) out vec4 o_col;
 layout(set = 2, binding = 0) uniform sampler2D vram;
 layout(set = 2, binding = 1) uniform sampler2D glow_near;
@@ -16,6 +17,7 @@ layout(set = 3, binding = 0) uniform DUni {
     vec2 output_size; float glow; uint fx;
     vec4 levels; // peak nits, paper white nits, knee, near black multiplier
     vec4 gain;   // manual linear exposure
+    vec4 warp[32]; // original underwater offsets at four-line intervals
 } u;
 #include "common.glsl"
 
@@ -197,19 +199,49 @@ vec3 hdr_scene(vec3 code,vec2 uv) {
     vec3 spec=linear_srgb(code+reflected*(0.96*room/(room+max(.23,max3(reflected)))))-base;
     vec3 ambient=sane(base+halo+spec);
     vec3 low=ambient;
-    if((u.fx&8u)!=0u) low=linear_srgb(grade_scene(encode_srgb(ambient),uv));
+    if((u.fx&8u)!=0u) {
+        // The SDR artwork is authored for a dark viewing surround.
+        // Decoding very low display codes with the linear sRGB toe
+        // gave a visible grey pedestal on OLED. Scale all channels
+        // together, retaining both hue and distinct near-black steps.
+        vec3 graded=clamp(grade_scene(encode_srgb(ambient),uv),0.,1.);
+        low=linear_srgb(graded);
+        float p=max3(graded);
+        float target=pow(p,2.34)*mix(.54,1.,smoothstep(.025,.46,p));
+        low*=target/max(1e-7,max3(low));
+    }
     vec3 hot=linear_srgb(unpack_light(code))+halo+max(vec3(0),spec);
     // Blend by radiance rather than one saturated channel. Blue and red
     // paint should not trigger white emitter expansion in the shadows.
-    float lum=dot(ambient,vec3(.2126,.7152,.0722));
-    float source=smoothstep(.13,.55,lum);
+    float lum=dot(base,vec3(.2126,.7152,.0722));
+    float source=smoothstep(.24,.63,lum);
     vec3 scene=mix(low,hot,source);
     scene=sane(scene*u.gain.x);
     scene*=mix(u.levels.w,1.,smoothstep(0.,.035,max3(scene)));
     return roll_peak(scene*u.levels.y,u.levels.x,min(u.levels.y*(.45+u.levels.z),.85*u.levels.x));
 }
 
+vec2 underwater_uv(vec2 uv) {
+    float line=clamp((u.rect.y+uv.y*u.rect.w)*.25,0.,62.999);
+    int i=int(line);
+    vec4 a=u.warp[i/2];
+    vec2 p=(i&1)==0 ? a.xy : a.zw;
+    vec2 q=(i&1)==0 ? a.zw : u.warp[(i+1)/2].xy;
+    vec2 shift=mix(p,q,fract(line));
+    vec2 border=min(uv,1.-uv);
+    float fade=smoothstep(.0,.034,min(border.x,border.y));
+    vec2 sample_uv=uv-.68*shift*fade/u.rect.zw;
+    if ((u.fx&2u)!=0u) {
+        vec2 origin=vec2(mod(u.rect.x,384.),u.rect.y);
+        vec2 scale=1./vec2(384,240);
+        if(max(textureLod(weapon_mask,(origin+uv*u.rect.zw)*scale,0.).r,
+               textureLod(weapon_mask,(origin+sample_uv*u.rect.zw)*scale,0.).r)>.01) return uv;
+    }
+    return sample_uv;
+}
+
 void main() {
+    v_uv=(u.fx&131072u)!=0u ? underwater_uv(screen_uv) : screen_uv;
     resolve_scene();
     if ((u.fx&192u)==192u) {
         vec3 scene=hdr_scene(clamp(o_col.rgb,0.,1.),v_uv);

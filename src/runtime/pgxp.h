@@ -27,6 +27,7 @@ typedef struct PgxpVtx {
     uint32_t grid_uv;   /* shared atlas bounds of a subdivided GT4, zero otherwise */
     float u, v;         /* perspective-correct coordinates at a screen subdivision */
     uint16_t grid_raw;  /* corresponding guest packet UV */
+    int8_t ripple_x, ripple_y; /* displacement in quarter pixels, incl. GT4 subdivisions */
 } PgxpVtx;
 
 /* nearest depth at which a projection is used as a screen position; the

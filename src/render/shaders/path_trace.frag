@@ -197,14 +197,14 @@ void main() {
     if (!pool && u.options.w>0 && pigment>0.015) {
         vec3 li=transport(start,hemisphere(N,xi),xi,false,actor,emission);
         vec3 low=base.rgb+0.095;
-        radiance=sqrt(low*low+li*pigment*0.78)-low;
+        radiance=sqrt(low*low+li*pigment*0.26)-low;
     }
-    float coat=smoothstep(0.26,0.86,finish);
+    float coat=smoothstep(.32,.95,finish);
     // A rough painted panel reflects a much wider cone than clean
     // metal. Reduce the coherent image on the former, especially
     // across shallow bevels. Leave the broad diffuse path intact.
     float polish=coat*coat;
-    float weight=coat*(mix(0.046,0.182,polish)+mix(.15,.48,polish)*pow(1.0-nv,5.0));
+    float weight=coat*(mix(.018,.095,polish)+mix(.025,.17,polish)*pow(1.0-nv,5.0));
     if (pool) {
         float f=.021+.979*pow(1.-nv,5.);
         float tir=(1.-smoothstep(.56,.75,nv))*u.liquid.y;
@@ -224,7 +224,12 @@ void main() {
         vec3 ray=reflect(dir,h);
         if(dot(ray,N)<0.02) ray=reflect(dir,N);
         vec3 li=transport(start,ray,fract(xi+0.5),true,actor,emission);
-        radiance+=weight*(1.0+0.26*polish)*smoothstep(0.004,0.008,weight)*li/(mix(0.188,0.092,polish)+li);
+        // Do not normalize dim silhouettes into bright, oily patches.
+        // Only water needs an image throughout the dark range. Retain
+        // stronger specular detail for bright geometry and particles.
+        float energy=max(li.r,max(li.g,li.b));
+        float returnGain=pool ? 1.26 : mix(.13,.82,smoothstep(.025,.36,energy));
+        radiance+=weight*returnGain*smoothstep(0.004,0.008,weight)*li/(mix(0.188,0.092,polish)+li);
         // The conventional glossy shoulder maps even a bright flash to
         // the same range as painted walls. Restore the emitter core in
         // proportion to surface finish, preserving hue on overlapping hits.
