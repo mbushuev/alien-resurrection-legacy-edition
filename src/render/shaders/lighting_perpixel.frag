@@ -62,6 +62,7 @@ layout(std140, set = 3, binding = 0) uniform Stage6FragUni {
     uint cell_count;
     float lamp_tan_half;
     vec4 cube_axis[3];
+    vec4 fluid;
 } u;
 
 #include "common.glsl"
@@ -334,6 +335,7 @@ float room_visibility(vec3 ray, vec3 N, float radius, uint slot) {
 }
 
 #include "surface_brdf.glsl"
+#include "water.glsl"
 
 void main() {
     uint pflags = v_info.x >> 16;
@@ -390,6 +392,13 @@ void main() {
 
     vec3 baked = !textured ? v_col.rgb : (raw ? vec3(1.0) : v_col.rgb * (255.0 / 128.0));
     vec3 rgb = albedo * baked;
+#ifndef TRACED_WORLD
+    if ((v_info.x&1024u)!=0u && u.pass==2u) {
+        o_col=pool_surface(baked);
+        return;
+    }
+#endif
+    bool organic=contrast && (v_info.x&512u)!=0u;
 
     if (!raw && v_view_pos.w > 0.5 && (LIGHT_FLAGS & F_ENABLE_LIGHTING) != 0u) {
         vec3 pos = v_view_pos.xyz;
@@ -398,7 +407,7 @@ void main() {
 
         // Geometric face normal facing camera
         vec3 face = cross(dpdx, dpdy);
-        vec3 n = length(v_normal) > 0.001 ? v_normal : face;
+        vec3 n = !organic && length(v_normal) > 0.001 ? v_normal : face;
         vec3 Ng = n / max(length(n), 1e-6);
         if (dot(Ng, V) < 0.0)
             Ng = -Ng;
@@ -436,6 +445,17 @@ void main() {
         }
         roughness = min(0.90, roughness + 0.10 * edge + 0.075 * distant);
 
+        // Dielectric fluid over the moving skin. Keep the plane normal
+        // for shadow rejection, soften the coating across mesh seams.
+        if (organic) {
+            vec3 smoothN=v_normal*inversesqrt(max(dot(v_normal,v_normal),1e-6));
+            if (dot(smoothN,Ng)<0.) smoothN=-smoothN;
+            N=normalize(smoothN+.12*(N-Ng));
+            float film=smoothstep(.05,.42,luma)*cavity;
+            roughness=.39-.107*film+.075*(1.-cavity)+.06*edge+.065*distant;
+            F0=.024;
+            finish=0.;
+        }
         if (trim) {
             N = Ng;
             roughness = 0.83;
@@ -526,6 +546,31 @@ void main() {
         // aggregate response protects seams lit by several overlapping lamps.
         lit_diff -= min(blocked_room, contrast ? 0.85 * room_base : 0.45 * baked);
         if (contrast) lit_spec *= cavity * cavity;
+        if (organic && (LIGHT_FLAGS&F_ENABLE_SPECULAR)!=0u) {
+            // A wide grazing reflection of the guest's ambient light.
+            // No arbitrary rim colour and no glow in unlit rooms.
+            float grazing=1.-clamp(dot(material_n,eye_dir),0.,1.);
+            float wet=smoothstep(.045,.38,luma)*cavity*cavity;
+            lit_spec+=min(lit_diff,vec3(1.))*(.016*grazing*grazing*grazing)*wet;
+            lit_diff*=.97;
+        }
+        if (u.fluid.y>0. && !weapon && !semi) {
+            // Transport through the water column in game-world units.
+            // Modulate existing incident light, never the black floor.
+            float path=eye_range*u.fluid.z;
+            vec2 floorPos=v_world_pos.xz+vec2(.56,-.28)*v_world_pos.y;
+            vec3 wave=pool_waves(floorPos,u.fluid.x);
+            vec3 crossWave=pool_waves(floorPos.yx*vec2(-1.36,1.24)+125.*wave.xy,u.fluid.x*.86);
+            float d=min(abs(wave.z+.17),abs(crossWave.z-.19));
+            float band=1.-smoothstep(.016,.15+fwidth(d),d);
+            float energy=dot(lit_diff,vec3(.24,.57,.19));
+            float focus=1.+(.58*band*band-.045)*smoothstep(.025,.49,energy);
+            vec3 transmission=exp(-path*vec3(.00095,.00031,.00024));
+            lit_diff*=transmission*focus;
+            lit_spec*=transmission;
+            emitters*=transmission;
+            air+=min(room_base,vec3(.64))*(1.-transmission.g)*vec3(.036,.115,.136);
+        }
         // Derive emission before adding the flashlight and highlights.
         // Only a bright, already luminous texel can qualify.
         float radiant=contrast && !weapon ? smoothstep(0.66,1.0,natural) : 0.0;

@@ -2,6 +2,10 @@
 #include "ray_scene.h"
 #include "texcache.h"
 
+enum { COAT_ORGANIC = 1u<<9, COAT_WATER = 1u<<10 };
+void section_coatings(const uint8_t *ram);
+unsigned section_coating(unsigned page,unsigned palette,unsigned rect);
+
 typedef struct {
     int16_t box[32][6];
     uint32_t count, reachable;

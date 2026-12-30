@@ -125,6 +125,8 @@ void main() {
             // estimated envelope. Moving silhouettes override this below.
             blend=mix(blend,0.9985,still*agreement);
             if(u.reuse.w>0.0) blend=min(blend,0.84);
+            // A ripple changes the reflected direction even at rest.
+            if(dot(s.xyz,s.xyz)>1.56) blend=min(blend,.53);
             // Depth alone cannot detect an enemy entering or leaving a
             // mirror. Shorten history locally, never for the whole wall.
             float previous=last.w<0.0 ? 1.0 : 0.0;

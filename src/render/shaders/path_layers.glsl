@@ -23,6 +23,7 @@ vec3 layers(vec3 origin,vec3 dir,float reach,vec3 rgb,out vec3 emission,inout bo
             int k=int(u.grid.y)+int(b.hi.w)-1+j;
             vec3 off=origin-GEO(k).a.xyz;
             uvec2 flags=DETAIL(k).mask;
+            if (flags.y==0u && flags.x==4u) continue; // liquid has its own interface
             bool sprite=flags.y==1u;
             bool effect=flags.y!=0u;
             if((uint(u.reuse.y)&(effect ? 16u : 8u))!=0u) continue;

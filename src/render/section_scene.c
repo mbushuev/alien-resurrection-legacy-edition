@@ -84,6 +84,87 @@ void section_light_rooms(LightRooms *s,const uint8_t *ram,const float eye[3]) {
 }
 
 enum { MATERIALS=SECTION_MATERIALS };
+
+// Classify by the current guest material, including sub-rectangles produced
+// by triangle clipping. A palette alone does not identify a monster.
+static struct {
+    unsigned count;
+    uint16_t head[256];
+    struct Tile { unsigned page, palette, lo, hi, next, kind; } tile[512];
+} coatings;
+
+static void add_coating(const uint8_t *uv,unsigned kind) {
+    unsigned page=word(uv+6)&0x19f, palette=word(uv+2)&0x7fff;
+    if (coatings.count>=512 || page>=256) return;
+    unsigned bucket=palette&255;
+    unsigned i=++coatings.count;
+    coatings.tile[i-1]=(struct Tile){page,palette,word(uv),word(uv+10),
+                                    coatings.head[bucket],kind};
+    coatings.head[bucket]=(uint16_t)i;
+}
+
+unsigned section_coating(unsigned page,unsigned palette,unsigned rect) {
+    palette &= 0x7fff;
+    for (unsigned i=coatings.head[palette&255];i;) {
+        const struct Tile *p=&coatings.tile[i-1];
+        if (p->page==(page&0x19f) && p->palette==palette &&
+            (rect&255)>=(p->lo&255) && ((rect>>8)&255)>=(p->lo>>8) &&
+            ((rect>>16)&255)<=(p->hi&255) && (rect>>24)<=(p->hi>>8))
+            return p->kind;
+        i=p->next;
+    }
+    return 0;
+}
+
+void section_coatings(const uint8_t *ram) {
+    memset(coatings.head,0,sizeof coatings.head);
+    coatings.count=0;
+    unsigned first_map=word(ram+0xa474c);
+    if (first_map>MATERIALS) return;
+    unsigned seen=0;
+    for (unsigned i=0;i<96;i++) {
+        const uint8_t *o=ram+0x10d1d0+388*i;
+        unsigned type=word(o+322);
+        if (!o[384] || type<18 || type>34 || type==33) continue;
+        unsigned bit=1u<<(type-18);
+        if (seen&bit) continue;
+        seen|=bit;
+        unsigned model=ram[0x990fc+24*type+15];
+        if (model>=64) continue;
+        unsigned mesh=addr(ram+0xb91c8+model*4);
+        if (!valid(mesh,1,24)) continue;
+        unsigned first=word(ram+0xb92c8+2*type), n=ram[mesh+22];
+        if (first+n>first_map || !valid(addr(ram+mesh+12),word(ram+mesh+20),20)) continue;
+        for (unsigned k=0;k<n;k++) add_coating(ram+0xb94c8+16*(first+k),COAT_ORGANIC);
+    }
+    // A liquid sheet consists of multiple horizontal,
+    // two-sided blended MAP quads with a scrolling texture. Re-read
+    // atlas origins each flip. A one-off decal or pane is not a pool.
+    unsigned map=addr(ram+0xa4758);
+    if (!valid(map,1,64)) return;
+    unsigned nv=word(ram+map+40),nq=word(ram+map+44);
+    unsigned v=addr(ram+map),q=addr(ram+map+8);
+    if (v!=map+64 || !valid(v,nv,12) || !valid(q,nq,12)) return;
+    unsigned char count[MATERIALS]={0};
+    for (unsigned i=0;i<nq;i++) {
+        const uint8_t *f=ram+q+i*12;
+        if (word(f+10)!=0x4200) continue;
+        unsigned id=word(f+8);
+        if ((id&15) || id/16>=MATERIALS || count[id/16]>=4) continue;
+        const uint8_t *uv=ram+0xb94c8+first_map*16+id;
+        if (word(uv+12) || (word(uv+6)&96)!=32) continue;
+        unsigned k,y=0;
+        for (k=0;k<4;k++) {
+            unsigned corner=word(f+2*k);
+            if (corner%3 || corner/3>=nv) break;
+            unsigned h=word(ram+v+corner*4+2);
+            if (k && h!=y) break;
+            y=h;
+        }
+        if (k==4 && ++count[id/16]==4) add_coating(uv,COAT_WATER);
+    }
+}
+
 typedef struct {
     PanelSeed seed;
     int x,y,w,h;
@@ -164,11 +245,12 @@ static void sample_display(PaintSource *p,const Material *m,const uint16_t *raw,
     PanelSeed *s=&p->seed;
     // A dim animated CRT may have a handful of white sync marks and
     // many more medium phosphor samples. Measure the face, not the marks.
-    unsigned n=0,bright=0,energy[3]={0};
+    unsigned n=0,bright=0,energy[3]={0},power=0;
     if (p->animated) for (int j=0;j<h;++j) for (int i=0;i<w;++i) {
         unsigned t=raw[j*w+i],r=t&31,g=(t>>5)&31,b=(t>>10)&31;
         unsigned hi=r>g?r:g;
         if (b>hi) hi=b;
+        power+=hi*hi;
         if (hi<15) continue;
         ++n;
         if (hi>=19) { ++bright; energy[0]+=r; energy[1]+=g; energy[2]+=b; }
@@ -182,7 +264,13 @@ static void sample_display(PaintSource *p,const Material *m,const uint16_t *raw,
         s->variance_u=s->variance_v=1.0f/12;
         s->texels=0.5f;
         s->accent=s->screen=true;
+        // Only a fraction of the fixed face emits. Keep the chromaticity
+        // of the lit glyphs and measure their linear power over the whole
+        // texture. A flashing white sync mark cannot power a full CRT.
+        float peak=fmaxf(energy[0],fmaxf(energy[1],energy[2]))/(31*bright);
+        float coverage=fminf(1.f,power/(961.f*pixels*.5f*peak*peak));
         for(int j=0;j<3;j++) s->rgb[j]=(float)energy[j]/(31*bright);
+        s->power=coverage;
     } else {
         s->u=(s->u-m->x)/w; s->v=(s->v-m->y)/h;
         s->texels/=pixels; s->variance_u/=w*w; s->variance_v/=h*h;
@@ -355,8 +443,14 @@ SectionTree *section_build(const uint8_t *ram, const uint16_t *vram,
             memcpy(f->texel,item->seed.tile,sizeof f->texel);
             memcpy(f->cut,item->seed.cut,sizeof f->cut);
             memcpy(f->mask,item->coverage,sizeof f->mask);
-            if (word(poly+(four ? 10 : 18))&0x200)
-                split_layer(f,item,(word(ram+atlas+id+6)>>5)&3,s);
+            if (word(poly+(four ? 10 : 18))&0x200) {
+                unsigned mode=(word(ram+atlas+id+6)>>5)&3;
+                // Preserve a liquid tag in the thin BVH even when the
+                // guest culls the upper face during a dive.
+                if (four && word(poly+10)==0x4200 && mode==1 &&
+                    !word(ram+atlas+id+12) && !f->ab[1] && !f->ac[1]) mode=4;
+                split_layer(f,item,mode,s);
+            }
             // Thin layers above retain their own texels. Solid MAP hits
             // index the shared paint table after either BVH reorder.
             unsigned index=count-1;
@@ -496,10 +590,19 @@ static unsigned door_faces(RayFace *out,const uint8_t *obj,Transform root) {
 bool section_next_texture(const uint8_t *ram, ModelCursor *cursor, TextureKey *key, bool variants) {
     // Keep room for both shared actor meshes and their weapons. Pause
     // before speculative variants, without advancing past an unseen face.
-    static const unsigned shared[]={15,48,49,50,51,52,53,54,55,12};
+    static const unsigned shared[]={15,48,49,50,51,52,53,54,55,12,
+#ifdef _WIN32
+        // Main predators and burst effects can first appear on busy frames.
+        21,22,36,228,219,232
+#endif
+    };
     // Also cover the dense meshes 36 and 228. The latter can spawn
     // after the first encounter, so scanning only live actors misses it.
-    static const unsigned extra[]={36,228,13,14,18,19,20,21};
+    static const unsigned extra[]={
+#ifndef _WIN32
+        36,228,21,
+#endif
+        13,14,18,19,20};
     const unsigned common=sizeof shared/sizeof shared[0];
     const unsigned limit=common+(variants ? sizeof extra/sizeof extra[0] : 0);
     while (cursor->group<limit) {

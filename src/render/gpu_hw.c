@@ -158,7 +158,7 @@ static uint32_t group_solid(RayFace *faces, uint32_t count) {
 /* ------------------------------------------------------------------ */
 
 typedef enum {
-    LAYER_WORLD_3D, LAYER_VIEWMODEL_3D, LAYER_TRANSPARENT_3D, LAYER_UI_2D, LAYER_FMV
+    LAYER_WORLD_3D, LAYER_VIEWMODEL_3D, LAYER_TRANSPARENT_3D, LAYER_WATER, LAYER_UI_2D, LAYER_FMV
 } RenderLayer;
 
 static RenderLayer classify_layer(uint32_t flags) {
@@ -215,8 +215,9 @@ typedef struct {
     float old_view[3][4], old_rect[4], old_cam[4], path[4];
     PathLight source[STAGE6_MAX_LIGHTS];
     uint64_t accel[2];
+    float liquid[4];
 } PathView;
-_Static_assert(sizeof(PathView)==240+48*64,"section path uniforms");
+_Static_assert(sizeof(PathView)==256+48*64,"section path uniforms");
 
 typedef struct {
     float rect[4], camera[4], inv_fade, count, metric_y, eye_z;
@@ -247,7 +248,7 @@ typedef struct {
  * Cache only the variants used in this session. In particular switching
  * back on D3D12 should not compile all the lighting shaders a second time. */
 typedef struct {
-    SDL_GPUGraphicsPipeline *draw_pipe[2][5], *s6_pipe[2][5], *traced_world, *opaque_depth, *traced_visible;
+    SDL_GPUGraphicsPipeline *draw_pipe[2][5], *s6_pipe[2][5], *water[2], *traced_world, *opaque_depth, *traced_visible;
     SDL_GPUGraphicsPipeline *image_pipe, *blit_pipe;
 } PipelineSet;
 
@@ -341,7 +342,7 @@ static struct {
         PanelLight world_lamp[PANEL_COUNT];
         uint32_t ray_vertices;
         SDL_GPUBuffer *tree;
-        bool masked, traced;
+        bool masked, traced, liquid;
         uint64_t frame;
         bool valid;
     } receivers[2];
@@ -816,6 +817,8 @@ static void init_lighting_pipelines(void) {
     for (int z = 0; z <= (H.depth != NULL); z++)
         for (int m = -1; m < 4; m++)
             H.variants[H.samples].s6_pipe[z][m + 1] = make_stage6_pipeline(s6vs, s6fs, blend_state(m), z != 0, m == -1);
+    for (int z=0; z<=(H.depth!=NULL); ++z)
+        H.variants[H.samples].water[z]=make_stage6_pipeline(s6vs,s6fs,image_blend_state(),z!=0,false);
     if (H.depth) {
         SDL_GPUShader *fs = make_shader_ex(&k_lighting_traced_frag, SDL_GPU_SHADERSTAGE_FRAGMENT, 5, 1, 1);
         H.variants[H.samples].traced_world = make_stage6_pipeline(s6vs, fs, blend_state(-1), true, true);
@@ -1057,6 +1060,7 @@ static void track_panel(const HwVertex *v, const PanelSeed *seed, int reverse) {
     float knee=seed->screen ? 0.205f : (seed->accent || tinted) ? 0.39f : 0.62f;
     bool lit=peak>=knee+(seed->screen ? 0.015f : 0.07f);
     float emission=fminf(1, fmaxf(0,(peak-knee)*((seed->accent || tinted) ? 4.25f : 2.65f)));
+    if (seed->screen) emission*=sqrtf(seed->power);
     for (int j=0; j<3; ++j) {
         const float *row=s->view_to_world[j];
         panel.center[j]=reverse<0 ? row[3]+panel_dot(row,pos) : pos[j];
@@ -2017,12 +2021,12 @@ static bool lighting_scene(void) {
            (g_path_tracing && g_legacy_demo && mem_r32(0x800A48C4u) && !movie_inset());
 }
 
-static void receiver_pass(uint32_t at, bool clear, bool coverage) {
+static void receiver_pass(uint32_t at, bool clear, bool coverage, bool liquid) {
     if ((!g_contrast_lighting && !g_lens_flares) || !g_camera.view_valid ||
         !lighting_scene() || !H.receiver_pipe || !g_camera.h) return;
 
     for (int page = 0; page < 2; ++page) {
-        if (coverage && (!H.receivers[page].valid || H.receivers[page].frame != g_gpu_flip_counter))
+        if ((coverage || liquid) && (!H.receivers[page].valid || H.receivers[page].frame != g_gpu_flip_counter))
             continue;
         bool fresh = clear || !H.receivers[page].valid || H.receivers[page].frame != g_gpu_flip_counter;
         SDL_GPURenderPass *rp = NULL;
@@ -2031,7 +2035,7 @@ static void receiver_pass(uint32_t at, bool clear, bool coverage) {
         for (uint32_t i = 0; i < H.ndraws; i++) {
             const DrawCmd *d = H.draws + i;
             bool weapon = d->layer == LAYER_VIEWMODEL_3D && d->blend == -1;
-            if (!(coverage ? weapon : shadow_caster(d)) || d->sx / 384 != page || d->sy >= 240) continue;
+            if (!(coverage ? weapon : liquid ? d->layer==LAYER_WATER : shadow_caster(d)) || d->sx / 384 != page || d->sy >= 240) continue;
             // The material sampler must fit in the same D3D12 sampler
             // heap as the albedo. Resume with both colour and depth.
             if (H.d3d12 && H.sampler_count>2000) {
@@ -2044,7 +2048,7 @@ static void receiver_pass(uint32_t at, bool clear, bool coverage) {
                 current=material=NULL;
             }
             if (!rp) {
-                if (!resume && !coverage) {
+                if (!resume && !coverage && !liquid) {
                     // Panel discovery may replace the section and its material
                     // cache. Finish it before starting this frame's mesh.
                     if (fresh || !H.receivers[page].panels.count) collect_panels(page);
@@ -2052,6 +2056,7 @@ static void receiver_pass(uint32_t at, bool clear, bool coverage) {
                 }
                 bool reset = !resume && (coverage ? !H.receivers[page].masked : fresh);
                 if (reset) H.receivers[page].masked = coverage;
+                if (!coverage && (liquid || reset)) H.receivers[page].liquid=liquid;
                 SDL_GPULoadOp op = reset ? SDL_GPU_LOADOP_CLEAR : SDL_GPU_LOADOP_LOAD;
                 SDL_GPUColorTargetInfo targets[] = {
                     {.texture = coverage ? H.receivers[page].coverage : H.receivers[page].color,
@@ -2096,7 +2101,7 @@ static void receiver_pass(uint32_t at, bool clear, bool coverage) {
         }
         if (rp) {
             SDL_EndGPURenderPass(rp);
-            if (!coverage) {
+            if (!coverage && !liquid) {
                 collect_room(page,prepared);
                 H.direct_page=page;
                 panel_shadows(page,at,fresh);
@@ -2526,6 +2531,59 @@ static void prefill_world(SDL_GPURenderPass *rp) {
     }
 }
 
+// Share the coating normal across coincident skin vertices. Hard folds,
+// silhouettes and the original face normals used by the shadow pass stay
+// independent. The high half of the CLUT word is unused by the PS1.
+static void skin_normals(void) {
+    enum { SIZE=4096 };
+    typedef struct { float p[3], base[3], sum[3]; } Joint;
+    static Joint joints[SIZE];
+    static uint16_t entries[SIZE];
+    unsigned used=0,liquid=0,skin=0;
+    bool clear=true;
+    for (uint32_t i=0;i<H.nverts;i++) {
+        HwVertex *v=H.verts+i;
+        if (v->info[0]&COAT_WATER) liquid++;
+        if (!(v->info[0]&COAT_ORGANIC)) continue;
+        ++skin;
+        if (clear) { memset(entries,0,sizeof entries); clear=false; }
+        int x=(int)roundf(v->view_pos[0]*4),y=(int)roundf(v->view_pos[1]*4),z=(int)roundf(v->view_pos[2]*4);
+        unsigned h=(x*73856093u ^ y*19349663u ^ z*83492791u)&(SIZE-1);
+        v->info[1]&=0xffff;
+        for (int j=0;j<12;j++,h=(h+1)&(SIZE-1)) {
+            if (!entries[h]) {
+                entries[h]=++used;
+                Joint *p=&joints[used-1];
+                memcpy(p->p,v->view_pos,sizeof p->p);
+                memcpy(p->base,v->normal,sizeof p->base);
+                memset(p->sum,0,sizeof p->sum);
+            }
+            Joint *p=&joints[entries[h]-1];
+            if (panel_dot(p->base,v->normal)<0.055f ||
+                memcmp(p->p,v->view_pos,sizeof p->p)) continue;
+            for (int k=0;k<3;k++) p->sum[k]+=v->normal[k];
+            v->info[1]|=(uint32_t)entries[h]<<16;
+            break;
+        }
+    }
+    if (g_trace_lighting && (skin || liquid))
+        LOGI("coating","%u skin=%u groups=%u water=%u submerged=%u lights=%u",
+             (unsigned)g_gpu_flip_counter,skin,used,liquid,!!mem_r32(0x800a8758),stage6_get_frame()->light_count);
+    if (!skin) return;
+    for (uint32_t i=0;i<H.nverts;i++) {
+        HwVertex *v=H.verts+i;
+        if (!(v->info[0]&COAT_ORGANIC)) continue;
+        unsigned at=v->info[1]>>16;
+        const float *n=at ? joints[at-1].sum : v->normal;
+        float d=fabsf(n[0])+fabsf(n[1])+fabsf(n[2]);
+        if (d<1e-5f) { v->info[0]&=~COAT_ORGANIC; continue; }
+        float a=n[0]/d,b=n[1]/d;
+        float u=n[2]<0 ? copysignf(1-fabsf(b),a) : a;
+        float w=n[2]<0 ? copysignf(1-fabsf(a),b) : b;
+        v->info[1]=(v->info[1]&0xffff) | ((unsigned)(128+127*u)<<16) | ((unsigned)(128+127*w)<<24);
+    }
+}
+
 static void flush_draws(void) {
     if (!H.ndraws) {
         H.nverts = 0;
@@ -2537,13 +2595,15 @@ static void flush_draws(void) {
     H.draw_count += H.ndraws;
     H.warm_draws += H.ndraws;
     bool use_s6_any = false;
-    bool has_world_3d = false, has_weapon = false;
+    bool has_world_3d = false, has_weapon = false, has_water = false, has_skin = false;
     if (g_modern_lighting && H.light_ssbo && H.light_tb && H.variants[H.samples].s6_pipe[0][0]) {
         for (uint32_t i = 0; i < H.ndraws; i++) {
             DrawCmd *d = &H.draws[i];
-            if (!d->image && ((d->layer == LAYER_WORLD_3D) || d->layer == LAYER_VIEWMODEL_3D)) {
+            if (!d->image && d->count && (H.verts[d->first].info[0]&COAT_ORGANIC)) has_skin=true;
+            if (!d->image && (d->layer == LAYER_WORLD_3D || d->layer == LAYER_WATER || d->layer == LAYER_VIEWMODEL_3D)) {
                 use_s6_any = true;
-                if (d->layer == LAYER_WORLD_3D) has_world_3d = true;
+                if (d->layer==LAYER_WATER) has_water=true;
+                if (d->layer != LAYER_VIEWMODEL_3D) has_world_3d = true;
                 else has_weapon = true;
             }
         }
@@ -2554,6 +2614,7 @@ static void flush_draws(void) {
     // of a mixed PS1 sprite shares them. Tint once, after saving the
     // unmodified scene for repeats, before writing the transfer buffer.
     if (has_world_3d && g_contrast_lighting) {
+        if (has_skin || (has_water && g_trace_lighting)) skin_normals();
         for (unsigned i=0;i<H.ndraws;i++) {
             const DrawCmd *d=H.draws+i;
             if (d->layer!=LAYER_TRANSPARENT_3D || d->pass!=2 || d->blend!=1) continue;
@@ -2619,7 +2680,7 @@ static void flush_draws(void) {
         H.shadow_frame = g_gpu_flip_counter;
         H.shadow_clear = false;
         H.direct_page=-1;
-        receiver_pass(at, clear, false);
+        receiver_pass(at, clear, false, false);
         ray_direct=H.direct_page>=0 && direct_rays(H.direct_page);
         if (H.direct_page>=0) {
             H.receivers[H.direct_page].traced=ray_direct;
@@ -2638,7 +2699,12 @@ static void flush_draws(void) {
     }
     // A viewmodel can arrive in a separate flush. Never let it replace
     // world geometry used for contact or screen-space ray tests.
-    if (has_weapon && H.coverage_pipe) receiver_pass(at, false, true);
+    if (has_weapon && H.coverage_pipe) receiver_pass(at, false, true, false);
+    // Register only the visible STP texels as secondary ray origins.
+    // Never cast solid shadows from the transparent surface. Direct
+    // visibility has already been computed for the submerged geometry.
+    if (has_water && H.section && g_path_tracing && !g_disable_reflections)
+        receiver_pass(at, false, false, true);
 
     SDL_GPUColorTargetInfo ct = vram_target();
     SDL_Rect region=resolve_bounds();
@@ -2733,6 +2799,7 @@ static void flush_draws(void) {
         int want_s6 = (use_s6_any && ((d->layer == LAYER_WORLD_3D) || d->layer == LAYER_VIEWMODEL_3D))
             ? ((d->layer == LAYER_WORLD_3D) ? 1 : 2) : 0;
         SDL_GPUTexture *texture = d->cached ? d->cached : H.vram_read;
+        if (use_s6_any && d->layer==LAYER_WATER) want_s6=3;
         bool traced_world = want_s6 == 1 && ray_direct && d->depth && d->blend == -1;
         bool visible = prefill && prefill_draw(d);
         if (traced_world != bound_traced_world || visible != bound_visible) {
@@ -2785,6 +2852,7 @@ static void flush_draws(void) {
             SDL_GPUGraphicsPipeline *pipe = want_s6
                 ? H.variants[H.samples].s6_pipe[cur_depth][d->blend + 1]
                 : H.variants[H.samples].draw_pipe[cur_depth][d->blend + 1];
+            if (want_s6==3) pipe=H.variants[H.samples].water[cur_depth];
             if (bound_traced_world) pipe = bound_visible ? H.variants[H.samples].traced_visible
                                                        : H.variants[H.samples].traced_world;
             SDL_BindGPUGraphicsPipeline(rp, pipe);
@@ -2801,8 +2869,8 @@ static void flush_draws(void) {
             if (want_s6) {
                 Stage6FragUniform sfu;
                 memset(&sfu, 0, sizeof sfu);
-                sfu.metric_y = want_s6 == 1 ? s6->metric_y : 1.0f;
-                sfu.eye_z = want_s6 == 1 ? s6->eye_z : 0;
+                sfu.metric_y = want_s6 != 2 ? s6->metric_y : 1.0f;
+                sfu.eye_z = want_s6 != 2 ? s6->eye_z : 0;
                 sfu.scale = (float)H.S;
                 sfu.ambient_rgb[0] = s6->ambient_rgb[0];
                 sfu.ambient_rgb[1] = s6->ambient_rgb[1];
@@ -2822,7 +2890,7 @@ static void flush_draws(void) {
                 sfu.lamp_tan_half = tanf(STAGE6_LAMP_FOV * 0.5f);
                 sfu.shadow_texel_size = 1.0f / 2048.0f;
                 sfu.light_count = s6->light_count;
-                sfu.cell_count = want_s6 == 1 ? s6->cell_count : 0;
+                sfu.cell_count = want_s6 != 2 ? s6->cell_count : 0;
                 sfu.flags = STAGE6_F_ENABLE_LIGHTING;
                 if (wide_frame() && want_s6==1 && lighting_scene() && !title_background() && !movie_inset())
                     sfu.flags|=512u;
@@ -2836,6 +2904,12 @@ static void flush_draws(void) {
                         sfu.flags |= STAGE6_F_ENABLE_SHADOWS;
                         if (raster_bounce()) sfu.flags |= STAGE6_F_ENABLE_BOUNCE;
                     }
+                }
+                if (g_contrast_lighting && want_s6!=2 && g_region==REGION_USA) {
+                    // Continuous phase, independent of the presentation clock.
+                    sfu.fluid[0]=(float)(g_gpu_flip_counter%245760u)/60.0f;
+                    sfu.fluid[1]=mem_r32(0x800a8758u)!=0;
+                    sfu.fluid[2]=1.f/fmaxf(1,s6->world_to_gte_scale);
                 }
                 sfu.pass = d->pass;
                 SDL_PushGPUFragmentUniformData(H.cmd, 0, &sfu, sizeof sfu);
@@ -3052,6 +3126,19 @@ static void emit(const HwVertex *v, int n, uint32_t flags, uint16_t tpage,
         for (int t = 0; t + 2 < n; t += 3)
             face_normal(H.verts + first + t);
     }
+    unsigned coating=0;
+    if (g_contrast_lighting && g_modern_lighting && g_region==REGION_USA &&
+        (flags&PRIM_TEXTURED) && !(flags&PRIM_WS_SPRITE) &&
+        (layer==LAYER_WORLD_3D || layer==LAYER_TRANSPARENT_3D) && v->view_pos[3]>.5f) {
+        static uint64_t frame=UINT64_MAX;
+        if (frame!=g_gpu_flip_counter) {
+            section_coatings(g_ram);
+            frame=g_gpu_flip_counter;
+        }
+        coating=section_coating(tpage,v->info[1],v->info[3]);
+        if (coating==COAT_WATER && (!(flags&PRIM_SEMI) || (tpage&96)!=32)) coating=0;
+        if (coating) for(int k=0;k<n;k++) H.verts[first+k].info[0]|=coating;
+    }
     if (cached) {
         // Use the pre-light texture classification. The beam cannot turn
         // a white wall into a light or feed back into its own highlights.
@@ -3091,7 +3178,7 @@ static void emit(const HwVertex *v, int n, uint32_t flags, uint16_t tpage,
             push_draw(cached, material, solid, depth, -1, 1, first, (uint32_t)n, s);
         }
         if (passes & TEX_BLEND)
-            push_draw(cached, material, layer, depth, mode, 2, first, (uint32_t)n, s);
+            push_draw(cached, material, coating==COAT_WATER ? LAYER_WATER : layer, depth, mode, 2, first, (uint32_t)n, s);
     } else {
         push_draw(cached, material, layer, depth, mode, 0, first, (uint32_t)n, s);
     }
@@ -4152,6 +4239,8 @@ static SDL_GPUTexture *trace_section(int page, const TraceView *v) {
     p.path[0]=(float)H.section_stats.nodes;
     p.path[1]=(float)((H.path_count+(g_test_pt_phase ? 8u : 0u))%64);
     p.path[2]=fminf(0.977f,(float)H.path_count/(1+H.path_count));
+    p.liquid[0]=(float)(g_gpu_flip_counter%245760u)/60.0f;
+    p.liquid[1]=mem_r32(0x800a8758u)!=0;
     p.path[3]=g_disable_path_rear ? -131072 : 131072;
     unsigned next=H.path_count&1;
     SDL_GPUColorTargetInfo target={.texture=H.path_samples,.cycle=true,
@@ -4346,10 +4435,19 @@ static bool prepare_glow(const DisplayInfo *d, SDL_GPUTexture **coverage,
         {surface ? H.receivers[page].color : H.glow[0], H.nearest},
         {surface ? H.receivers[page].scene : H.glow[0], H.linear}};
     SDL_BindGPUFragmentSamplers(rp, 0, ts, 4);
-    float params[12] = {(float)(d->x % 384), (float)d->y, (float)d->w, (float)d->h,
+    float params[28] = {(float)(d->x % 384), (float)d->y, (float)d->w, (float)d->h,
                         0, 0, 0, 0, surface && g_contrast_lighting ? H.receivers[page].inv_fade : 0, (float)g_lens_flares,
                         surface ? H.receivers[page].panels.metric_y : 1, (float)!g_disable_light_bounce};
     if (surface) memcpy(params + 4, H.receivers[page].cam, 4 * sizeof(float));
+    if (surface && g_contrast_lighting && g_region==REGION_USA &&
+        (H.receivers[page].liquid || mem_r32(0x800a8758u))) {
+        const Stage6FrameState *s=stage6_get_frame();
+        memcpy(params+12,s->view_to_world,sizeof s->view_to_world);
+        params[24]=(float)(g_gpu_flip_counter%245760u)/60.0f;
+        params[25]=mem_r32(0x800a8758u)!=0;
+        params[27]=H.receivers[page].liquid;
+        if (s->light_count && (s->lights[0].flags&4)) params[26]=s->lights[0].intensity;
+    }
     float fade=params[8];
     if (g_ray_tracing && surface && H.receivers[page].traced)
         params[8]=0; // world AO and diffuse tracing replace screen contact
@@ -4537,6 +4635,7 @@ static void display_pass(SDL_GPUTexture *target, SDL_GPUGraphicsPipeline *pipe,
         u.levels[0]=color->peak; u.levels[1]=color->paper;
         u.levels[2]=0.01f*color->knee; u.levels[3]=exp2f(0.05f*color->black);
         u.gain[0]=exp2f(0.1f*color->exposure);
+        if(reflection && d.x/384<2 && H.receivers[d.x/384].liquid) u.fx|=65536u;
         if(linear && !H.movie_frame) u.fx|=64u;
         if(!d.rgb24 && !movie_inset() && !hd_screen_is_active() && lighting_scene() &&
            g_modern_lighting && !title_background()) u.fx|=128u;
@@ -4959,9 +5058,7 @@ static void init_texture_cache(void) {
         int scale = v->texture_filter == TEX_MMPX4 ? 4 : v->texture_filter == TEX_MMPX2 ? 2 : 1;
         init_cache_rgba();
         texcache_init(scale, cache_upload, cache_release);
-#ifdef __linux__
         if (SDL_GetSystemRAM() >= 8192) texcache_expand();
-#endif
         LOGI("render", "Texture cache filter=%d MMPX=%dx mip=%d anisotropy=%d",
             v->texture_filter, scale, v->mipmaps || v->anisotropy, v->anisotropy);
     }
@@ -5368,6 +5465,7 @@ void render_shutdown(void) {
     for (unsigned i=0; i<SDL_arraysize(H.variants); ++i) {
         PipelineSet *set = &H.variants[i];
         if (set->opaque_depth) SDL_ReleaseGPUGraphicsPipeline(H.dev,set->opaque_depth);
+        for (int z=0;z<2;z++) if (set->water[z]) SDL_ReleaseGPUGraphicsPipeline(H.dev,set->water[z]);
         if (set->traced_visible) SDL_ReleaseGPUGraphicsPipeline(H.dev,set->traced_visible);
         if (set->traced_world) SDL_ReleaseGPUGraphicsPipeline(H.dev,set->traced_world);
         for (int z=0; z<2; ++z)

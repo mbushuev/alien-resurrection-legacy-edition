@@ -18,9 +18,8 @@ layout(set=3,binding=0,std140) uniform TraceView {
     vec4 old_cam;
     vec4 path; // section node count, sequence index, history weight, range
     Emitter source[64];
-#ifdef USE_RQ
     uvec4 tlas;
-#endif
+    vec4 liquid;
 #endif
 } u;
 

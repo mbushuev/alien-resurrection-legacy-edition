@@ -12,6 +12,8 @@ layout(set = 3, binding = 0, std140) uniform Lens {
     vec4 rect;
     vec4 cam;
     vec4 enable; // inverse room fade distance (zero disables geometry), lens, pixel aspect correction, bounce
+    vec4 world[3];
+    vec4 fluid;
 } u;
 
 float edge(vec2 p) {
@@ -129,8 +131,80 @@ vec3 flare() {
     return energy.rgb * vec3(.60,.79,1.) * (2.95 * focus / (1.0 + energy.a * 16.0));
 }
 
+#define SECTION_PATH
+#include "water.glsl"
+
+// Carry the two water slopes in the unused FP16 lens channel. Integers
+// up to 1024 are exact. Zero marks a dry pixel. The display pass gathers
+// four codes before filtering, so no colour channel loses precision.
+float water_slope() {
+    vec4 r=receiver(v_uv);
+    if (dot(r.xyz,r.xyz)<1.56 || r.w<=0.) return 0.;
+    vec2 page=u.rect.xy+u.rect.zw*v_uv;
+    vec4 p=vec4(vec3((page-u.cam.xy)/u.cam.zw,1.)*r.w,1.);
+    vec2 xz=vec2(dot(u.world[0],p),dot(u.world[2],p));
+    vec2 slope=pool_waves(xz,u.fluid.x).xy;
+    vec2 across=normalize(vec2(u.world[0].x,u.world[2].x)+vec2(.00001,0));
+    vec2 offset=vec2(dot(across,slope),dot(vec2(-across.y,across.x),slope));
+    vec2 code=round(clamp(offset*116.+15.,0.,30.));
+    return 1.+dot(code,vec2(1.,32.));
+}
+
+// Intersect a short view ray with sparse rising bubbles in world cells.
+// Each layer follows a different current. Occlude against the actual wall
+// before shading a thin rim and a small upper catchlight.
+vec3 bubbles() {
+    vec4 r=receiver(v_uv);
+    if (r.w<=0.) return vec3(0);
+    vec2 page=u.rect.xy+u.rect.zw*v_uv;
+    vec3 view=vec3((page-u.cam.xy)/u.cam.zw,1)*r.w;
+    mat3 basis=transpose(mat3(u.world[0].xyz,u.world[1].xyz,u.world[2].xyz));
+    vec3 world=basis*view;
+    vec3 eye=vec3(u.world[0].w,u.world[1].w,u.world[2].w);
+    float limit=length(world);
+    vec3 dir=world/max(.001,limit);
+    vec3 right=normalize(vec3(dir.z,0,-dir.x)+vec3(.00001,0,0));
+    vec3 up=cross(dir,right);
+    float total=0.;
+    for(int k=0;k<3;k++) {
+        float cell=50.+22.*float(k);
+        vec3 travel=vec3(2.+float(k),19.+10.*float(k),-1.7)*u.fluid.x;
+        vec3 org=eye-travel+float(k)*115.4;
+        vec3 id=floor(org/cell);
+        vec3 inv=1./mix(dir,vec3(.00001),lessThan(abs(dir),vec3(.00001)));
+        vec3 next=((id+step(vec3(0),dir))*cell-org)*inv;
+        for(int j=0;j<7;j++) {
+            vec3 h=fract(id*vec3(.1031,.1030,.0973));
+            h+=dot(h,h.yxz+33.33);
+            vec3 seed=fract((h.xxy+h.yxx)*h.zyx);
+            vec3 delta=(id+.15+.70*seed)*cell-org;
+            delta.xz+=3.*sin(seed.xy*32.+u.fluid.x*vec2(1.67,1.23));
+            float t=dot(delta,dir);
+            if(t>6. && t<limit) {
+                vec2 offset=vec2(dot(delta,right),dot(delta,up));
+                float radius=mix(.45,2.35,seed.x*seed.x);
+                float aa=max(.08,t*.0016);
+                float d=length(offset);
+                float rim=1.-smoothstep(.0,aa+.21*radius,abs(d-.78*radius));
+                float spot=1.-smoothstep(.0,aa+.41*radius,length(offset-radius*vec2(.28,-.46)));
+                float fade=smoothstep(6.,32.,t)*(1.-smoothstep(2.3*cell,3.7*cell,t));
+                total+=fade*min(1.,radius/aa)*(.43*rim+spot);
+            }
+            float stepT=min(next.x,min(next.y,next.z));
+            if(stepT>min(limit,cell*3.7)) break;
+            vec3 axis=step(next,vec3(stepT));
+            id+=axis*sign(inv);
+            next+=axis*abs(inv)*cell;
+        }
+    }
+    float beam=1.-smoothstep(.03,.46,length((v_uv-.5)*vec2(1.6,1)));
+    vec3 sky=textureLod(world_color,page/vec2(384,240),0).rgb;
+    return vec3(.56,.86,.94)*total*(.078+min(.28,.23*u.fluid.z)*beam+.31*max(sky.g,sky.b));
+}
+
 void main() {
     vec3 bounce = u.enable.x > 0.0 ? indirect() : vec3(0);
     vec3 streak = u.enable.y > 0.0 ? flare() : vec3(0);
-    o_col = vec4(bounce + streak, 1.0);
+    if (u.fluid.y>0.) bounce+=bubbles();
+    o_col = vec4(bounce + streak, u.fluid.w>0. ? water_slope() : 0.);
 }

@@ -12,6 +12,19 @@ layout(location = 1) out vec4 o_scene;
 void main() {
     // Also retain the guest's vertex-lit surface behind the gun. This
     // avoids a second full multisample resolve of the entire VRAM atlas.
+    if ((v_info.x&1024u)!=0u) {
+        // The STP portion is the water film. Mark it outside the
+        // [0,1] finish range, leaving the normal and depth undistorted.
+        if ((v_info.x & (128u<<16))!=0u) {
+            vec4 b=vec4((v_info.wwww >> uvec4(0,8,16,24))&255u);
+            vec2 uv=(v_uv-b.xy)/(b.zw-b.xy+1.);
+            ivec2 size=textureSize(source_tex,0);
+            if (texelFetch(source_tex,clamp(ivec2(uv*size),ivec2(0),size-1),0).a<=.75) discard;
+        } else if ((world_texel(source_tex,v_uv,v_info,u.scale)&0x8000u)==0u) discard;
+        o_col=vec4(v_normal*1.5,v_depth);
+        o_scene=vec4(0,0,0,.5);
+        return;
+    }
     vec3 base = shadow_surface();
     float finish_scale=1.0;
     uint flags = v_info.x >> 16;
@@ -50,6 +63,8 @@ void main() {
     float neutral = 1.0 - smoothstep(0.08, 0.32, high-low);
     float metal = mix(0.065, 1.0, smoothstep(0.0, 0.42, low)) * neutral;
     if ((flags & 3u) != 1u) metal = 0.0;
+    // Skin receives diffuse panel light, never the flat metal mirror.
+    if ((v_info.x&512u)!=0u) metal=0.;
     // Keep the receiver plane on thin painted strips for direct shadows.
     // The short vector stays below the indirect and glossy cutoff.
     bool marking = (flags & (1024u | 2048u)) != 0u;

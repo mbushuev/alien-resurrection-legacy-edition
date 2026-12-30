@@ -154,6 +154,7 @@ vec3 transport(vec3 org, vec3 dir, vec2 xi, bool glossy, out bool actor, out vec
 
 #include "receiver_tap.glsl"
 #include "ray_samples.glsl"
+#include "water.glsl"
 
 void main() {
     o_col=vec4(0);
@@ -176,7 +177,12 @@ void main() {
     vec3 dir=normalize(world_vec(eye*z-vec3(0,0,u.options.y)));
     mat3 m=transpose(mat3(u.world[0].xyz,u.world[1].xyz,u.world[2].xyz));
     vec3 N=normalize(m*(n/vec3(dot(m[0],m[0]),dot(m[1],m[1]),dot(m[2],m[2]))));
+    bool pool=finish>1.25;
     vec3 start=pos+0.85*N;
+    if (pool) {
+        vec2 ripple=pool_waves(pos.xz,u.liquid.x).xy;
+        N=normalize(N+sign(N.y)*vec3(ripple.x,0,ripple.y));
+    }
     float nv=clamp(-dot(N,dir),0.0,1.0);
     // Interleaved sites must each cover a full angular sequence.
     // Reusing the same phase on odd and even columns gives matching
@@ -188,7 +194,7 @@ void main() {
     vec3 radiance=vec3(0);
     bool actor=false;
     vec3 emission;
-    if (u.options.w>0 && pigment>0.015) {
+    if (!pool && u.options.w>0 && pigment>0.015) {
         vec3 li=transport(start,hemisphere(N,xi),xi,false,actor,emission);
         vec3 low=base.rgb+0.095;
         radiance=sqrt(low*low+li*pigment*0.78)-low;
@@ -198,13 +204,19 @@ void main() {
     // metal. Reduce the coherent image on the former, especially
     // across shallow bevels. Leave the broad diffuse path intact.
     float polish=coat*coat;
-    float weight=coat*(mix(0.061,0.225,polish)+0.65*pow(1.0-nv,5.0));
+    float weight=coat*(mix(0.046,0.182,polish)+mix(.15,.48,polish)*pow(1.0-nv,5.0));
+    if (pool) {
+        float f=.021+.979*pow(1.-nv,5.);
+        float tir=(1.-smoothstep(.56,.75,nv))*u.liquid.y;
+        weight=.06+.42*f+.19*tir;
+    }
     if (u.options.z>0 && weight>0.004 && nv>0.012) {
         // Truncated GGX microfacet sampling. Limit the long tail at one
         // sample per pixel, and preserve grazing energy on polished steel.
         // Map coat directly to roughness. The extra polish curve
         // below controls highlight energy independently of spread.
         float rough=mix(0.33,0.075,smoothstep(0.12,0.95,coat));
+        if (pool) rough=.046;
         float phi=6.2831853*xi.y;
         vec3 tangent=normalize(cross(N,abs(N.z)<0.95 ? vec3(0,0,1) : vec3(0,1,0)));
         float spread=rough*rough*sqrt(xi.x/max(0.18,1.0-xi.x));
@@ -222,5 +234,5 @@ void main() {
     }
     // Only the intermediate texture uses signed depth. The receiver
     // still lies on the wall even while the reflected actor or beam moves.
-    o_col=vec4(radiance,actor ? -z : z);
+    o_col=vec4(radiance,(actor || pool) ? -z : z);
 }

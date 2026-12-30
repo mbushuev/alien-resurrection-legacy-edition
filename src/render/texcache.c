@@ -6,7 +6,12 @@
 
 /* A single L01S02 encounter uses more than 512 small regions. Keep
  * the payload cap independent of the number of resident keys. */
-enum { SLOTS = 2048, BUCKETS = 4096, BASE_BUDGET = 64 * 1024 * 1024, WIDTH = 1024 };
+#ifdef _WIN32
+enum { SLOTS = 4096 };
+#else
+enum { SLOTS = 2048 };
+#endif
+enum { BUCKETS = SLOTS * 2, BASE_BUDGET = 64 * 1024 * 1024, WIDTH = 1024 };
 #ifdef __linux__
 /* Menu and level data can already occupy 55 MiB on Deck. Admit a
  * few more cold actor tiles while staying inside the same byte cap.
@@ -54,7 +59,14 @@ void texcache_init(int scale, CacheUpload upload, CacheRelease release) {
 /* Extra headroom for MMPX4. Allocate on demand, without raising the
  * per-frame upload limit or touching the cache while a draw is active. */
 void texcache_expand(void) {
-    if (cache.scale == 4) cache.budget = 96u * 1024 * 1024;
+    if (cache.scale != 4) return;
+#ifdef _WIN32
+    // Two adjoining MAPs plus the shared actor and weapon atlas.
+    // Retain already decoded MMPX4 tiles through the transition.
+    cache.budget = 128u * 1024 * 1024;
+#else
+    cache.budget = 96u * 1024 * 1024;
+#endif
 }
 
 void texcache_frame(bool pace) {

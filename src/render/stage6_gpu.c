@@ -14,7 +14,7 @@
 #include <string.h>
 
 _Static_assert(sizeof(Stage6VertUniform) == 192, "light projection layout");
-_Static_assert(sizeof(Stage6FragUniform) == 128, "light parameter layout");
+_Static_assert(sizeof(Stage6FragUniform) == 144, "light parameter layout");
 _Static_assert(sizeof(Stage6GpuLight) == 64, "light storage stride");
 
 bool g_modern_lighting = false;

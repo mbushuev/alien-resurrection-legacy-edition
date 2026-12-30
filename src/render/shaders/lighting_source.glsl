@@ -28,7 +28,7 @@ bool projected = beam && (!contrast || weapon);
 vec3 incident = projected ? to_light : to_light * metric;
 float d2 = dot(incident, incident);
 bool area_light = contrast && (LIGHT_FLAGS & F_REFLECTIONS) != 0u &&
-                  !beam && !weapon && textured && !semi && !marking;
+                  !beam && !weapon && !organic && textured && !semi && !marking;
 if (d2 >= (area_light ? 4.0 : 1.0)*L.radius*L.radius || d2 < 1e-6) continue;
 if (beam && contrast && !weapon && !marking) {
     // In map mode beam_air tests the light depth along the shaft.
@@ -40,7 +40,7 @@ if (beam && contrast && !weapon && !marking) {
                      beam_air(v_shadow_coord, cam_dist / L.radius));
 }
 vec3 ldir = incident * inversesqrt(d2);
-float face_cos = clamp(dot(projected ? Ng : surface_n, ldir), 0.0, 1.0);
+float face_cos = clamp(dot(organic ? material_n : (projected ? Ng : surface_n), ldir), 0.0, 1.0);
 if (face_cos <= 0.0) continue;
 if (!beam && L.mask != 0u && u.cell_count != 0u) {
     if (!have_cell) {
@@ -223,6 +223,11 @@ if (area_light && visibility_room > 0.0) {
 if ((LIGHT_FLAGS & F_ENABLE_SPECULAR) != 0u && atten > 0.0) {
     float response = eval_ggx_specular(material_n, eye_dir,
                                       projected ? normalize(ldir*metric) : ldir, roughness, F0);
+    if (organic) {
+        // Thin fluid over a diffuse substrate. Bound the peak near
+        // the grazing silhouette independently of the metal BRDF.
+        response=.68*response/(1.+5.5*response);
+    }
     if (contrast) response *= LAB_SPECULAR*1.50;
     lit_spec += tint * response * (reflectance * L.intensity * atten * horizon);
 }

@@ -220,7 +220,10 @@ void main() {
     vec3 eye = vec3((page - u.cam.xy) / u.cam.zw, 1.0);
     if (dot(n,eye) > 0) n = -n;
     float nv = -dot(eye,n) / length(eye);
-    float coat = smoothstep(0.255,0.64,finish);
+    // The receiver stores a pigment-based estimate. A neutral grey
+    // texel alone is insufficient evidence for a mirror finish.
+    float coat = smoothstep(0.255,0.72,finish);
+    float smoothFilm = smoothstep(.56,.94,finish);
     float range = s.w * length(eye) * u.inv_fade;
     float valid = (1.0 - smoothstep(2.4,6.1,range)) * smoothstep(0.015,0.06,nv);
     if (valid <= 0.0) return;
@@ -269,7 +272,9 @@ void main() {
         float area = extent*extent;
         bool display = u.image[i].rect.z<0.0;
         float irradiance = emit*receive*area/(area+0.74*d2);
-        if (display) irradiance*=0.31;
+        // Return the broad part of the incident light as diffuse fill on
+        // dry paint, without sharpening the image of the source.
+        irradiance*=mix(display ? .65 : 1.16,display ? .48 : 1.,smoothFilm);
         // Keep the projection footprint stationary. The glossy part
         // tracks the closest point of the luminous rectangle to the
         // reflection direction, broadened by the receiver roughness.
@@ -320,14 +325,15 @@ void main() {
                 float width = extent*0.24 + dist*mix(mix(0.078,0.034,coat)+0.040*strip,
                                                        mix(0.025,0.015,coat),linear);
                 width *= 1.0-0.39*focus;
+                // Convolve the finite source with a roughness cone. Spread
+                // broad fixtures without widening a tube into a wall of light.
+                float blur=dist*(1.-smoothFilm)*mix(display ? .110 : .046,.009,linear);
+                float spread=width+blur;
+                float integral=(half_size.x+width)*(half_size.y+width)/
+                               ((half_size.x+spread)*(half_size.y+spread));
+                width=spread;
                 float q = dot(miss,miss)/(width*width);
-                spec = smoothstep(0.0,extent*0.5,projected)/((1.0+q)*(1.0+q));
-            }
-            if (display) {
-                // Resolve emissive screens on rough, dark decking too.
-                // Use the reflection ray, never a floor decal. Visibility
-                // below still masks individual occluders and closed doors.
-                spec*=1.55;
+                spec = sqrt(integral)*smoothstep(0.0,extent*0.5,projected)/((1.0+q)*(1.0+q));
             }
             float pool = 1.0/((1.0+radial)*(1.0+radial));
             // Include the broad reflection under long fluorescent tubes.
@@ -338,8 +344,8 @@ void main() {
             // The old strip boost amplified both the true hit and its proxy.
             float slit=smoothstep(0.73,0.96,strip);
             spec *= (1.0+0.44*focus)*(1.0-0.31*slit);
-            if (spec>0.008 && slit<1.0 && u.image[i].rect.z!=0.0)
-                imprint=mix(imprint,panel_image(i,face_uv),smoothstep(0.008,0.45,spec)*(1.0-slit));
+            if (smoothFilm>0. && spec>0.008 && slit<1.0 && u.image[i].rect.z!=0.0)
+                imprint=mix(imprint,panel_image(i,face_uv),smoothFilm*smoothstep(0.008,0.45,spec)*(1.0-slit));
             float lobe = footprint_lobe + 0.88*spec;
             float falloff = 1.0-mix(nv,clamp(abs(dot(incoming,D)),0.0,1.0),aligned);
             float energy = footprint_lobe * (0.16 + 0.84*falloff*falloff) + 0.88*spec*fresnel;
@@ -353,13 +359,18 @@ void main() {
             float signal=smoothstep(0.27*hi,0.51*hi+0.001,chroma);
             float glaze=smoothstep(0.255,0.335,finish)*(1.0-coat);
             float core=0.88*spec*fresnel*glaze*mix(0.28,1.0,signal);
-            float glossy = u.specular * (energy*coat+0.70*core+(display ? 0.75*spec*fresnel*(1.0-coat) : 0.0)) * smoothstep(0.0,0.075,lobe) *
+            float imageCore = (display ? .57 : .70)*core;
+            if (display) imageCore+=.145*spec*fresnel*(1.-coat);
+            float glossy = u.specular * (energy*coat+imageCore) * smoothstep(0.0,0.075,lobe) *
                            (extent/(extent+0.055*dist)) * smoothstep(0.0,extent*0.65,facing) * sqrt(emit);
             // Concentrate the extra energy at the image of the lamp.
             // Leave the rough, weak skirt alone to keep unlit decking matte.
             response = glossy * LAB_REFLECTION * (2.04 + 1.72*smoothstep(0.04,0.38,lobe));
             // A small luminous strip has little diffuse footprint but can
             // remain visible at grazing angles well beyond the near field.
+            // Keep a display legible on smooth steel at a grazing angle.
+            // Matte receivers mainly collect diffuse light, not a copy of the screen.
+            if (display) response *= mix(.63,.77,smoothFilm);
             response *= 1.0 + 0.42*smoothstep(0.70,2.4,range)*smoothstep(0.05,0.42,spec);
         }
         if (weight*max(response,irradiance) < 0.00015) continue;

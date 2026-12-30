@@ -78,6 +78,7 @@ typedef struct Stage6FragUniform {
     uint32_t cell_count;      /* +0x48 */
     float lamp_tan_half;      /* +0x4C */
     float cube_axis[3][4];    /* +0x50: view to local shadow axes */
+    float fluid[4];          /* phase, immersed, view to world scale, reserved */
 } Stage6FragUniform;
 
 #define STAGE6_LAMP_NEAR 2.0f

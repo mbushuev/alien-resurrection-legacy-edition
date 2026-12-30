@@ -13,6 +13,7 @@ typedef struct {
     float u, v, rgb[3], texels, variance_u, variance_v;
     uint32_t tile[64], cut[128];
     uint32_t mount; // nonzero for stable MAP face identity during section enumeration
+    float power; // mean linear energy relative to peak over the fitted screen
     bool screen;
     bool accent; // compact display or small fixture below the primary cut
 } PanelSeed;

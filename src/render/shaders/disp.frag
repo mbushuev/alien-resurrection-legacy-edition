@@ -60,10 +60,31 @@ vec4 taps(float f, uint mode) {
     return f <= 0.5 ? w : w.wzyx;
 }
 
+// Displace only transmitted scene detail, never the surface highlights,
+// bank, gun or HUD. The wet mask is tested at both ends of the offset.
+vec2 transmitted_uv() {
+    vec4 g=textureGather(optics,v_uv,3);
+    if (any(lessThan(g,vec4(1.)))) return v_uv;
+    vec2 size=vec2(textureSize(optics,0));
+    vec2 f=fract(v_uv*size-.5);
+    vec4 w=vec4((1.-f.x)*f.y,f.x*f.y,f.x*(1.-f.y),(1.-f.x)*(1.-f.y));
+    g-=1.;
+    vec2 shift=vec2(dot(mod(g,32.),w),dot(floor(g/32.),w))-15.;
+    vec2 p=v_uv+shift*vec2(.121,.19)/size;
+    if(any(lessThan(textureGather(optics,p,3),vec4(1.)))) return v_uv;
+    if ((u.fx&2u)!=0u) {
+        vec2 origin=vec2(mod(u.rect.x,384.),u.rect.y);
+        vec2 scale=1./vec2(384,240);
+        if(max(textureLod(weapon_mask,(origin+v_uv*u.rect.zw)*scale,0.).r,
+               textureLod(weapon_mask,(origin+p*u.rect.zw)*scale,0.).r)>.01) return v_uv;
+    }
+    return clamp(p,vec2(0),vec2(.99999));
+}
+
 void resolve_scene() {
     vec2 size = u.rect.zw*(u.rgb24 != 0u ? 1.0 : u.scale);
     ivec2 extent = ivec2(size);
-    vec2 pos = v_uv*size;
+    vec2 pos = ((u.fx&65536u)!=0u ? transmitted_uv() : v_uv)*size;
     vec2 ratio = size / max(u.output_size, vec2(1));
     bool down = u.downsample != 0u && max(ratio.x, ratio.y) > 1.001;
     uint mode = down ? 3u : u.filter_id;
@@ -233,9 +254,7 @@ void main() {
         float energy = max(reflection.r, max(reflection.g, reflection.b));
         o_col.rgb += visible * reflection * (0.96 * room / (room + max(0.23,energy)));
         if ((u.fx & 8u) != 0u) {
-            // The title camera already fades the background under the menu.
-            float strength = (u.fx & 16u) != 0u ? 0.35 : 1.0;
-            o_col.rgb = mix(o_col.rgb,grade_scene(o_col.rgb, v_uv),strength);
+            o_col.rgb = grade_scene(o_col.rgb, v_uv);
         }
         if ((u.fx & 16u) != 0u)
             o_col.rgb=mix(original,o_col.rgb,smoothstep(0.27,0.30,min(v_uv.y,1.0-v_uv.y)));

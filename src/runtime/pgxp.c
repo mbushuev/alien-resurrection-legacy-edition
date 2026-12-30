@@ -364,6 +364,26 @@ void pgxp_store_word(uint32_t insn, uint32_t addr) {
     }
 }
 
+// The game's underwater displacement is an ADDU of packed SXY and
+// the current scanline offset. Preserve the original 3D sample, including
+// depth and the weapon tag, while moving only the raster projection.
+// Never transfer positions across arbitrary mixed-axis arithmetic.
+static bool ripple_projection(PgxpWord xy,uint32_t raw,uint32_t add,PgxpWord *out) {
+    if (!xy.byte[0] || (xy.byte[0]&3) || xy.byte[1]!=xy.byte[0]+1 ||
+        xy.byte[2]!=xy.byte[0]+2 || xy.byte[3]!=xy.byte[0]+3) return false;
+    const PgxpVtx *p=projection(xy.byte[0]);
+    if (!p || !p->view_pos[3] || p->raw!=raw) return false;
+    uint32_t table=mem_r32(rg(0x800a8758u))&0x1fffffffu;
+    if (table<0x10000 || table>0x200000-2048 ||
+        mem_r32(table+(((raw>>16)&511u)<<2))!=add) return false;
+    PgxpVtx v=*p;
+    v.raw=raw+add;
+    v.x+=((int16_t)v.raw-(int16_t)raw)*v.w;
+    v.y+=((int16_t)(v.raw>>16)-(int16_t)(raw>>16))*v.w;
+    *out=tag(v);
+    return true;
+}
+
 static void pgxp_tagged_alu(uint32_t w, uint32_t a, uint32_t b, uint32_t result) {
     unsigned op = w >> 26, fn = w & 63, rs = (w >> 21) & 31, rt = (w >> 16) & 31;
     unsigned dest = op ? rt : (w >> 11) & 31;
@@ -422,6 +442,10 @@ static void pgxp_tagged_alu(uint32_t w, uint32_t a, uint32_t b, uint32_t result)
             }
         } else if (op == 8 || op == 9 || (!op && fn >= 32 && fn <= 35)) {
             bool sub = !op && (fn & 2);
+            if (!op && !sub && (ripple_projection(x,a,b,&out) || ripple_projection(y,b,a,&out))) {
+                g_pgxp_gpr[dest]=out;
+                return;
+            }
             for (int i = 0; i <= 2; i += 2) {
                 float hx = 0, hy = 0;
                 const PgxpVtx *p = axis(x, i, a, &hx);

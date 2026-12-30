@@ -38,6 +38,12 @@ void main() {
     v_info = in_info;
     v_view_pos = in_view_pos;
     v_normal = in_normal;
+    if ((in_info.x & 512u)!=0u) {
+        vec2 p=(vec2((in_info.y>>16)&255u,in_info.y>>24)-128.)/127.;
+        vec3 n=vec3(p,1.-abs(p.x)-abs(p.y));
+        n.xy-=clamp(-n.z,0.,1.)*mix(vec2(-1),vec2(1),greaterThanEqual(p,vec2(0)));
+        v_normal=normalize(n);
+    }
     // Probe just inside the visible side of boundary walls. The offset
     // only affects leaf selection, never rasterized position or depth.
     vec3 pos = in_view_pos.xyz;
@@ -46,6 +52,10 @@ void main() {
                        dot(u.view_to_world[1], probe),
                        dot(u.view_to_world[2], probe));
 
+    if ((in_info.x & 1024u)!=0u) {
+        vec4 point=vec4(pos,1);
+        v_world_pos=vec3(dot(u.view_to_world[0],point),dot(u.view_to_world[1],point),dot(u.view_to_world[2],point));
+    }
     v_lamp_eye = u.light_view_proj[3];
     v_shadow_coord = u.light_view_proj * vec4(pos, 1.0);
 }
