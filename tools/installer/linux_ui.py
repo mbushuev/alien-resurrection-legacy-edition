@@ -56,10 +56,19 @@ def wizard(setup):
             ask("--error", "--text="+t("Select the installed game directory.", "Выберите папку установленной игры."))
             return 1
     disc = None
+    smooth = False
     if action != "rollback":
         disc = Path(ask("--file-selection", "--title="+t("Original USA disc · SLUS-00633",
                                                        "Оригинальный диск USA · SLUS-00633"),
                         "--file-filter=CUE | *.cue *.CUE"))
+        if Path("/usr/bin/ffmpeg").is_file():
+            choice = ask("--list", "--radiolist", "--height=260", "--hide-header", "--hide-column=2",
+                         "--print-column=2", "--column=", "--column=id", "--column=Movies",
+                         "--text=" + t("Local movie processing uses FFmpeg and takes several minutes.",
+                                       "Обработка видео с диска через FFmpeg займёт несколько минут."),
+                         "TRUE", "smooth", t("Smooth movies at original speed", "Сгладить ролики с исходной частотой кадров"),
+                         "FALSE", "keep", t("Keep existing playback", "Оставить текущее воспроизведение"))
+            smooth = choice == "smooth"
     confirm = t("Restore previous version?", "Вернуть предыдущую версию?") if action == "rollback" else t(
         "Install or update here?\nThe first build may take several minutes.",
         "Установить или обновить игру в этой папке?\nПервая сборка займёт несколько минут.")
@@ -75,7 +84,8 @@ def wizard(setup):
             except BrokenPipeError:
                 pass
     try:
-        setup(SimpleNamespace(target=target, disc=disc, rollback=action == "rollback", rebuild=False), report)
+        setup(SimpleNamespace(target=target, disc=disc, rollback=action == "rollback", rebuild=False,
+                              smooth_movies=smooth), report)
     except Exception as exc:
         dialog.terminate()
         dialog.wait()

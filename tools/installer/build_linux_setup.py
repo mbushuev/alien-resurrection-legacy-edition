@@ -67,7 +67,8 @@ def package(app, host, sdk, zig, args):
     copy(host/"libimgui.a", app/"kit/libimgui.a")
     for name in GENERATOR:
         copy(ROOT/name, app/name)
-    for name in ("install.py", "linux_install.py", "linux_ui.py", "transaction.py"):
+    copy(ROOT/"tools/prepare_fmv.py", app/"tools/prepare_fmv.py")
+    for name in ("install.py", "linux_install.py", "linux_ui.py", "transaction.py", "movie_setup.py"):
         copy(ROOT/"tools/installer"/name, app/"tools"/name)
 
     files = {

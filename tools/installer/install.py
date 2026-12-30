@@ -15,6 +15,7 @@ import urllib.request
 from generate_local import generate
 from extract_iso import Disc
 from transaction import EXE, install, rollback, recover, lock, safe_path, sha, read_json
+import movie_setup
 
 ROOT = Path(__file__).resolve().parents[1]
 KIT = ROOT / "kit"
@@ -38,7 +39,7 @@ def status(percent, text):
     print(f"@{percent} {text}", flush=True)
 
 
-def read_disc(path):
+def track_path(path):
     if path.suffix.lower() == ".cue":
         with path.open("rb") as f:
             data = f.read(65536)
@@ -53,7 +54,11 @@ def read_disc(path):
         if name.anchor or ".." in name.parts:
             raise ValueError("Select the Track 1 BIN directly")
         path = path.parent / name
-    d = Disc(path)
+    return path
+
+
+def read_disc(path):
+    d = Disc(track_path(path))
     try:
         if d.data(16)[1:6] != b"CD001":
             raise ValueError("Expected raw BIN, USA SLUS-00633 (MODE2/2352)")
@@ -148,13 +153,15 @@ def main():
     parser.add_argument("--compiler", type=Path)
     parser.add_argument("--media", type=Path)
     parser.add_argument("--download", action="store_true")
+    parser.add_argument("--smooth-movies", action="store_true")
+    parser.add_argument("--ffmpeg-zip", type=Path)
     parser.add_argument("--rollback", action="store_true")
     parser.add_argument("--rebuild", action="store_true")
     opts = parser.parse_args()
     target = opts.target.absolute()
     meta = read_json(ROOT / "build.json")
     files = {f: ROOT / "base" / f for f in meta["base"]}
-    allowed = set(files) | set(meta["media"]) | {EXE, ".reborn/install.json", ".reborn/disc.txt",
+    allowed = set(files) | set(meta["media"]) | movie_setup.MANAGED | {EXE, ".reborn/install.json", ".reborn/disc.txt",
                                                 ".reborn/game_code.a", ".reborn/" + CC}
     status(1, "Checking installation")
     with lock(target):
@@ -221,9 +228,11 @@ def main():
         hint = ROOT / "disc.txt"
         hint.write_text(str(disc.absolute()), encoding="utf-8")
         files.update({EXE: ROOT / EXE, ".reborn/disc.txt": hint, ".reborn/game_code.a": archive, ".reborn/" + CC: ROOT / CC})
-        status(92, "Backing up and installing")
+        movies = movie_setup.stage(opts, track_path(disc), ROOT, target, files, prev,
+                                   lambda pct, en, ru: status(pct, en))
+        status(97, "Backing up and installing")
         install(target, files, dict(format=1, build=meta["version"], disc=str(disc.absolute()),
-                                    key=key, objects=sha(archive), exe=sha(ROOT / EXE)), allowed)
+                                    key=key, objects=sha(archive), exe=sha(ROOT / EXE), **movies), allowed)
         status(100, "Installed " + meta["version"])
 
 

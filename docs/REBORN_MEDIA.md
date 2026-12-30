@@ -44,6 +44,27 @@ python tools/extract_movies.py "Alien Resurrection (USA) (Track 1).bin" my-local
 
 This copies the raw sectors specified by each ISO extent, including XA subheaders, and writes a manifest. Keep media, extracted game content and decoder binaries out of source control.
 
+### Smoothing in RebornSetup
+
+Select movie smoothing in the wizard or pass `--smooth-movies` to
+RebornSetup. The installer reads the seven verified USA streams locally.
+Allow several extra minutes, 3 GB of free space for setup and extra space
+for rollback history. Skipping this step leaves existing videos in place.
+With an empty movies folder Reborn uses the original streams on the disc.
+
+Windows can download the [FFmpeg 9.1 essentials archive](https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.zip)
+from GitHub with `--download`. For offline setup put the original
+`ffmpeg-9.1-essentials_build.zip` next to setup or use `--ffmpeg-zip PATH`.
+The installer checks both archive and decoder hashes. On Linux the wizard
+offers smoothing when `/usr/bin/ffmpeg` exists. Use a build with libx264,
+deblock, atadenoise, bilateral and zscale. No movie data leaves the machine.
+
+The installer keeps existing MP4 overrides and custom MKVs, including edited
+files. It can replace the three complete recognized early preview sets.
+Updates reuse matching generated MKVs. Changed managed files participate
+in the same backup and rollback as the game. To force disc playback, move
+your movies outside the game directory while the game is closed.
+
 ### Prepare local 4x replacements
 
 Use your own US STR extracts with FFmpeg (tested with 8.1.2, libx264,

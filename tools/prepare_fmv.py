@@ -24,6 +24,9 @@ CLIPS = {
     30: (320, 160, 286, 2, 379008),
     40: (320, 160, 631, 2, 832608),
 }
+# Full ISO extents include one more XA packet than the trimmed masters
+# for four clips. Keep it, except for the verified silent intro padding.
+FULL_SAMPLES = {0: 352800, 1: 284256, 2: 8467200, 3: 3481632}
 
 
 def filters(mid, *, smooth=False):
@@ -72,7 +75,7 @@ def build(tool, source, out, mid, *, smooth=False):
     target = out / "movies" / f"{mid}.mkv"
     measure(tool, source, w, h, count)
     audio = pcm(tool, source)
-    if len(audio) != 4*samples:
+    if len(audio) not in (4*samples, 4*FULL_SAMPLES.get(mid, samples)):
         raise ValueError(f"{source}: unexpected sample count")
     # 2.STR has over 111 s of trailing zero samples. Never discard audible data.
     if mid == 2:

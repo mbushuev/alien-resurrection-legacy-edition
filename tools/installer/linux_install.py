@@ -14,7 +14,8 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.append(str(ROOT / "tools"))
 from generate_local import generate
-from install import PROGRAMS, read_disc
+from install import PROGRAMS, read_disc, track_path
+import movie_setup
 from transaction import EXE, STATE, install, lock, read_json, recover, rollback, safe_path, sha
 
 TARGET = "x86_64-linux-gnu.2.31"
@@ -114,7 +115,7 @@ def setup(opts, report):
     meta = read_json(ROOT / "build.json")
     files = {f: ROOT / "base" / f for f in meta["files"]}
     desktop = EXE + ".desktop"
-    allowed = set(files) | {EXE, desktop, STATE, ARCHIVE, HINT}
+    allowed = set(files) | movie_setup.MANAGED | {EXE, desktop, STATE, ARCHIVE, HINT}
     report(1, "Checking installation", "Проверка установки")
     with lock(target):
         recovered = recover(target, allowed)
@@ -148,9 +149,10 @@ def setup(opts, report):
             shortcut.write_text(desktop_entry(target), encoding="utf-8")
             shortcut.chmod(0o755)
             files.update({EXE: binary, HINT: hint, ARCHIVE: archive, desktop: shortcut})
-            report(93, "Backing up and installing", "Резервная копия и установка")
+            movies = movie_setup.stage(opts, track_path(disc), tmp, target, files, old, report)
+            report(97, "Backing up and installing", "Резервная копия и установка")
             install(target, files, dict(format=1, platform="linux-x86_64", build=meta["version"],
-                    disc=str(disc), key=key, link=link, objects=sha(archive), exe=sha(binary)), allowed)
+                    disc=str(disc), key=key, link=link, objects=sha(archive), exe=sha(binary), **movies), allowed)
         report(100, "Installed " + meta["version"], "Установлен Reborn " + meta["version"])
 
 
@@ -162,6 +164,7 @@ def main():
     parser.add_argument("--version", action="version", version=read_json(ROOT / "build.json")["version"])
     parser.add_argument("--target", type=Path, required=True)
     parser.add_argument("--disc", type=Path)
+    parser.add_argument("--smooth-movies", action="store_true")
     op = parser.add_mutually_exclusive_group()
     op.add_argument("--rollback", action="store_true")
     op.add_argument("--rebuild", action="store_true")

@@ -78,7 +78,8 @@ def build(host, sdk, python, payload, media):
                 if name.endswith("._pth"):
                     data += b"\r\n../tools\r\n"
                 z.writestr("py/"+name, data)
-        for k in GENERATOR+["tools/install.py", "tools/transaction.py"]:
+        z.write(ROOT/"tools/prepare_fmv.py", "tools/prepare_fmv.py")
+        for k in GENERATOR+["tools/install.py", "tools/transaction.py", "tools/movie_setup.py"]:
             local = ROOT / ("tools/installer/" + Path(k).name if k not in GENERATOR else k)
             z.write(local, k)
         for i, obj in enumerate(objects):

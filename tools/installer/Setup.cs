@@ -26,7 +26,7 @@ sealed class Setup : Form {
     static int Run(List<string> args, Action<string> write) {
         for (int i = 0; i + 1 < args.Count; ++i) {
             switch (args[i]) {
-                case "--target": case "--disc": case "--compiler": case "--media":
+                case "--target": case "--disc": case "--compiler": case "--media": case "--ffmpeg-zip":
                     ++i;
                     if (String.IsNullOrWhiteSpace(args[i])) throw new ArgumentException("Empty path");
                     args[i] = Path.GetFullPath(args[i]);
@@ -41,6 +41,10 @@ sealed class Setup : Form {
             string archive = Path.Combine(Here, Archive);
             if (!args.Contains("--compiler") && File.Exists(archive)) {
                 args.Add("--compiler"); args.Add(archive);
+            }
+            string video = Path.Combine(Here, "ffmpeg-9.1-essentials_build.zip");
+            if (args.Contains("--smooth-movies") && !args.Contains("--ffmpeg-zip") && File.Exists(video)) {
+                args.Add("--ffmpeg-zip"); args.Add(video);
             }
             var p = new ProcessStartInfo(Path.Combine(work, "py", "python.exe"),
                 "-I -B -X utf8 -u tools/install.py " + String.Join(" ", args.ConvertAll(Quote))) {
@@ -85,7 +89,7 @@ sealed class Setup : Form {
     }
 
     TextBox target, disc;
-    CheckBox download;
+    CheckBox download, smooth;
     Button install, rollback;
     ProgressBar progress;
     Label status;
@@ -146,10 +150,14 @@ sealed class Setup : Form {
         included.ForeColor = mint;
         Caption(T("HD-интерфейс, экраны загрузки и переводы на 6 языков",
                   "HD interface, loading screens and translations in 6 languages"), 309, 32);
-        download = new CheckBox { Text = T("Скачать компилятор w64devkit с GitHub, если его нет (60 МБ)",
-            "Download w64devkit from GitHub if missing (60 MB)"), Checked = true,
-            Location = new Point(32, 358), Size = new Size(636, 28) };
+        download = new CheckBox { Text = T("Скачать с GitHub недостающие w64devkit (60 МБ) и FFmpeg (120 МБ)",
+            "Allow missing downloads from GitHub · w64devkit 60 MB, FFmpeg 120 MB"), Checked = true,
+            Location = new Point(32, 334), Size = new Size(636, 28) };
         Controls.Add(download);
+        smooth = new CheckBox { Text = T("Сгладить видео с диска без нейросетей (FFmpeg, несколько минут)",
+            "Smooth movies from your disc with FFmpeg (adds several minutes)"), Checked = true,
+            Location = new Point(32, 365), Size = new Size(636, 28) };
+        Controls.Add(smooth);
         progress = new ProgressBar { Location = new Point(32, 405), Size = new Size(636, 7) };
         Controls.Add(progress);
         status = Caption(T("Закройте игру. Сейвы и настройки сохранятся. При обновлении можно оставить поле диска пустым, если он остался на месте.",
@@ -169,6 +177,8 @@ sealed class Setup : Form {
         if (text.StartsWith("Extracting ")) return "Распаковка компилятора";
         if (text.StartsWith("Checking USA")) return "Проверка диска USA";
         if (text.StartsWith("Checking HD")) return "Проверка HD-интерфейса и переводов";
+        if (text == "Checking FFmpeg") return "Проверка FFmpeg";
+        if (text.StartsWith("Movie ")) return "Обработка видео " + text.Substring(6);
         if (text.StartsWith("Checking installation")) return "Проверка установленной версии";
         if (text.StartsWith("Translating ")) return "Перевод программ с диска в исходный код";
         if (text.StartsWith("Reusing ")) return "Повторное использование проверенного кода игры";
@@ -186,6 +196,7 @@ sealed class Setup : Form {
         if (undo) args.Add("--rollback");
         else {
             if (disc.Text.Trim().Length > 0) { args.Add("--disc"); args.Add(disc.Text.Trim()); }
+            if (smooth.Checked) args.Add("--smooth-movies");
             if (download.Checked) args.Add("--download");
         }
         busy = true;
