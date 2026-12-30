@@ -14,6 +14,16 @@ enum {
 void section_coatings(const uint8_t *ram);
 // Nearest validated liquid sheet covering the projection origin in XZ.
 bool section_water_level(const float eye[3],float *height);
+// Each event is (world x, world z, rest level, signed age). Negative
+// ages encode impacts. Entry zero carries the active count.
+enum { WATER_SLOTS=12 };
+typedef struct {
+    float v[WATER_SLOTS+1][4];
+    float direction[WATER_SLOTS][2]; // movement XZ, two axes per vec4
+} WaterEvents;
+bool section_water_shot(const float a[3],const float b[3],unsigned section,uint64_t tick);
+void section_water_reset(void);
+void section_water_tick(const uint8_t *ram,unsigned section,uint64_t tick,WaterEvents *out);
 bool section_skin_face(unsigned page,unsigned palette,const uint16_t uv[3],
                        const float edges[3],float pos[3][3],float normals[3][3],unsigned *zone);
 unsigned section_coating(unsigned page,unsigned palette,unsigned rect);

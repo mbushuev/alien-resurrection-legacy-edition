@@ -26,9 +26,11 @@ layout(set = 3, binding = 0, std140) uniform Lights {
     Panel lamps[24];
     PanelImage image[24];
     vec4 world[3];
+    vec4 wake[19];
 } u;
 
 #define SECTION_PATH
+#define WAKE_LIST u.wake
 #include "water.glsl"
 
 vec3 phosphor(int i,ivec2 ij) {
@@ -257,7 +259,8 @@ void main() {
     if (liquid) {
         vec4 point=vec4(pos,1.);
         vec2 xz=vec2(dot(u.world[0],point),dot(u.world[2],point));
-        vec2 slope=interface_waves(xz,u.reserved.y).xy;
+        vec2 slope=interface_waves(xz,u.reserved.y).xy+
+            disturbance(vec3(xz.x,dot(u.world[1],point),xz.y)).xy;
         vec3 up=u.world[1].xyz;
         vec3 wave=(up+u.world[0].xyz*slope.x+u.world[2].xyz*slope.y)/metric;
         if (dot(wave,wave)>1e-12) optical=normalize(dot(wave,n)<0. ? -wave : wave);

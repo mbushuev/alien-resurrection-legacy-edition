@@ -155,6 +155,7 @@ vec3 transport(vec3 org, vec3 dir, vec2 xi, bool glossy, out bool actor, out vec
 
 #include "receiver_tap.glsl"
 #include "ray_samples.glsl"
+#define WAKE_LIST u.wake
 #include "water.glsl"
 
 void main() {
@@ -182,7 +183,7 @@ void main() {
     bool skin=finish<.20;
     vec3 start=pos+0.85*N;
     if (pool) {
-        vec2 ripple=interface_waves(pos.xz,u.liquid.x).xy;
+        vec2 ripple=interface_waves(pos.xz,u.liquid.x).xy+disturbance(pos).xy;
         N=normalize(N+sign(N.y)*vec3(ripple.x,0,ripple.y));
     }
     float nv=clamp(-dot(N,dir),0.0,1.0);

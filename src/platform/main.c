@@ -46,6 +46,7 @@
 #endif
 #include "save_slots.h"
 #include "auriga_report.h"
+#include "../render/section_scene.h"
 #include "graphics_probe.h"
 #include "settings.h"
 
@@ -183,6 +184,7 @@ enum { KEY_NONE, KEY_BACK, KEY_ACCEPT, KEY_CLICK };
 static unsigned menu_held;
 
 void platform_state_loaded(void) {
+    section_water_reset();
     menu_latched = menu_held = 0;
     cross_owned_by_scene = false;
     flashlight_sfx_stop();

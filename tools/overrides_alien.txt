@@ -28,4 +28,6 @@
 8001d544 wrap  # Stage 6: light BSP traversal
 8001d0cc wrap  # Stage 6: point-light scratch copy during vertex shading
 8001cd10 wrap  # Stage 6: segment-light scratch copy during vertex shading
+80053554 wrap  # Observe resolved ballistic surface hits
+8001b3f0 wrap  # Observe ballistic actor hits
 80062f04 wrap  # Stage 4: weapon_update (split ACT_INTERACT vs ACT_RELOAD)

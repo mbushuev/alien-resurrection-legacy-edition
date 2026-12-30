@@ -207,6 +207,135 @@ bool section_water_level(const float eye[3],float *height) {
     return found;
 }
 
+// Reactions live in MAP space and are sampled once per displayed game
+// tick, independently of the number of camera passes or water draw calls.
+typedef struct {
+    float x,y,z,travel;
+    unsigned type;
+    bool wet;
+} WakeTrack;
+typedef struct {
+    float x,y,z;
+    uint64_t tick;
+    bool impact;
+    float axis_x,axis_z;
+} WakePulse;
+static struct {
+    unsigned section,count;
+    uint64_t tick;
+    WakeTrack tracks[96];
+    WakePulse pulse[WATER_SLOTS];
+} wakes;
+
+void section_water_reset(void) {
+    memset(&wakes,0,sizeof wakes);
+}
+
+static void pulse(float x,float y,float z,uint64_t tick,bool impact,float axis_x,float axis_z) {
+    // Coalesce neighbouring shotgun pellets. Reserve young impacts when
+    // a fast swimmer and several other actors are crossing together.
+    unsigned drop=0;
+    for (unsigned i=0;i<wakes.count;i++) {
+        WakePulse *p=wakes.pulse+i;
+        float dx=x-p->x,dz=z-p->z;
+        if (p->impact==impact && p->y==y && tick-p->tick<4 && dx*dx+dz*dz<144) return;
+        if (wakes.pulse[drop].impact && !p->impact) drop=i;
+    }
+    if (wakes.count==WATER_SLOTS) {
+        if (!impact && wakes.pulse[drop].impact && tick-wakes.pulse[drop].tick<22) return;
+        --wakes.count;
+        memmove(wakes.pulse+drop,wakes.pulse+drop+1,(wakes.count-drop)*sizeof(WakePulse));
+    }
+    wakes.pulse[wakes.count++]=(WakePulse){x,y,z,tick,impact,axis_x,axis_z};
+}
+
+bool section_water_shot(const float a[3],const float b[3],unsigned section,uint64_t tick) {
+    if (section!=wakes.section || tick-wakes.tick>6 || fabsf(a[1]-b[1])<.01f) return false;
+    // The game already clipped the ray to a wall, prop or actor. Find the
+    // first actual strip triangle on that finite segment, including shots
+    // fired from below. Never extend it behind the original hit.
+    float best=2.f,point[3]={0};
+    for (unsigned i=0;i<pools.count;i++) {
+        const struct WaterTile *t=pools.tiles+i;
+        if (pools.hits[t->material]<4) continue;
+        float u=(t->y-a[1])/(b[1]-a[1]);
+        if (u<0 || u>1 || u>=best) continue;
+        float p[3]={a[0]+u*(b[0]-a[0]),t->y,a[2]+u*(b[2]-a[2])};
+        if (p[0]<t->x0 || p[0]>t->x1 || p[2]<t->z0 || p[2]>t->z1) continue;
+        if (water_triangle(t,0,p) || water_triangle(t,1,p)) {
+            best=u;
+            memcpy(point,p,sizeof point);
+        }
+    }
+    if (best>1) return false;
+    pulse(point[0],point[1],point[2],tick,true,0,0);
+    return true;
+}
+
+static float coordinate(const uint8_t *p) {
+    int32_t v;
+    memcpy(&v,p,4);
+    return v/4096.f;
+}
+
+void section_water_tick(const uint8_t *ram,unsigned section,uint64_t tick,WaterEvents *out) {
+    memset(out,0,sizeof *out);
+    if (!pools.count || !section) {
+        if (wakes.section) section_water_reset();
+        return;
+    }
+    if (section!=wakes.section || tick-wakes.tick>6) section_water_reset();
+    if (wakes.section!=section || wakes.tick!=tick) {
+        wakes.section=section;
+        wakes.tick=tick;
+        for (unsigned i=0;i<96;i++) {
+            const uint8_t *o=ram+0x10d1d0+i*388;
+            unsigned type=word(o+322);
+            WakeTrack *last=wakes.tracks+i;
+            if (!o[384] || !type || type>34 || type==18 || type==33 ||
+                ((unsigned)(o-ram)!=addr(ram+0xa49e8) && !valid(addr(o+96),1,4))) {
+                last->type=0;
+                continue;
+            }
+            float p[3]={coordinate(o+48),coordinate(o+52),coordinate(o+56)};
+            float h=0;
+            bool covers=section_water_level(p,&h);
+            float radius=type==19 ? 14.f : 54.f;
+            bool wet=covers && p[1]<h+radius && p[1]>h-radius;
+            float dx=p[0]-last->x,dy=p[1]-last->y,dz=p[2]-last->z;
+            float d2=dx*dx+dz*dz,travel=0;
+            if (last->type==type && d2+dy*dy<96.f*96.f && covers) {
+                if (!last->wet && last->y>=h+radius && p[1]<h+radius && dy< -2.f)
+                    pulse(p[0],h,p[2],tick,true,0,0);
+                if (wet) {
+                    float step=sqrtf(d2);
+                    travel=last->travel+(step>.05f ? step : 0.f);
+                    if (travel>=15.f && step>.05f) {
+                        pulse(p[0],h,p[2],tick,false,dx/step,dz/step);
+                        travel=fmodf(travel,15.f);
+                    }
+                }
+            }
+            *last=(WakeTrack){p[0],p[1],p[2],travel,type,wet};
+        }
+    }
+    unsigned n=0;
+    for (unsigned i=0;i<wakes.count;i++) {
+        WakePulse p=wakes.pulse[i];
+        uint64_t age=tick-p.tick;
+        if (age>=72) continue;
+        wakes.pulse[n++]=p;
+        out->direction[n-1][0]=p.axis_x;
+        out->direction[n-1][1]=p.axis_z;
+        out->v[n][0]=p.x;
+        out->v[n][1]=p.z;
+        out->v[n][2]=p.y;
+        out->v[n][3]=p.impact ? -1.f-age : (float)age;
+    }
+    wakes.count=n;
+    out->v[0][0]=(float)n;
+}
+
 static void add_coating(const uint8_t *uv,unsigned kind) {
     unsigned page=word(uv+6)&0x19f, palette=word(uv+2)&0x7fff;
     if (coatings.count>=512 || page>=256) return;

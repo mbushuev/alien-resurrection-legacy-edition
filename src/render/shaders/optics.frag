@@ -14,6 +14,7 @@ layout(set = 3, binding = 0, std140) uniform Lens {
     vec4 enable; // inverse room fade distance (zero disables geometry), lens, pixel aspect correction, bounce
     vec4 world[3];
     vec4 fluid; // time, depth below surface in MAP units, lamp intensity, surface present
+    vec4 wake[19];
 } u;
 
 float edge(vec2 p) {
@@ -132,6 +133,7 @@ vec3 flare() {
 }
 
 #define SECTION_PATH
+#define WAKE_LIST u.wake
 #include "water.glsl"
 
 // Carry the two water slopes in the unused FP16 lens channel. Integers
@@ -145,7 +147,8 @@ float water_slope() {
     vec2 xz=vec2(dot(u.world[0],p),dot(u.world[2],p));
     float farSheet=smoothstep(1.,28.,length(vec3(dot(u.world[0].xyz,p.xyz),
         dot(u.world[1].xyz,p.xyz),dot(u.world[2].xyz,p.xyz))));
-    vec2 slope=interface_waves(xz,u.fluid.x).xy*farSheet;
+    vec3 ripple=disturbance(vec3(xz.x,dot(u.world[1],p),xz.y));
+    vec2 slope=(interface_waves(xz,u.fluid.x).xy+ripple.xy)*farSheet;
     vec2 across=normalize(vec2(u.world[0].x,u.world[2].x)+vec2(.00001,0));
     vec2 offset=vec2(dot(across,slope),dot(vec2(-across.y,across.x),slope));
     vec2 code=round(clamp(offset*99.+15.,0.,30.));

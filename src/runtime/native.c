@@ -17,6 +17,7 @@
 #include "widescreen.h"
 #include "../render/hd_text.h"
 #include "../render/stage6_gpu.h"
+#include "../render/section_scene.h"
 #include "controls_stage4.h"
 
 /* libetc VSync's wait helper: v_wait(target, n) spins until the vblank
@@ -737,6 +738,39 @@ void ALIEN_8005ECBC(CPU *c) {
     ALIEN_8005ECBC__orig(c);
 }
 
+// Sample the game's finite hitscan segment before the material and damage
+// routines reuse their scratch vectors. Each shotgun pellet has its own end.
+// A discarded casing (actor 240) or a dry trigger is not a shot.
+static void ballistic_contact(uint32_t shooter,uint32_t end) {
+    if (g_region!=REGION_USA || !g_modern_lighting || !g_contrast_lighting) return;
+    shooter &= 0x1fffffffu;
+    end &= 0x1fffffffu;
+    if (shooter<0x10000 || shooter>0x1ffe00 || end<0x10000 || end>0x1ffff4) return;
+    float a[3],b[3];
+    for (int k=0;k<3;k++) {
+        a[k]=(int32_t)mem_r32(shooter+216+4*k)/4096.f;
+        b[k]=(int32_t)mem_r32(end+4*k)/4096.f;
+    }
+    bool wet=section_water_shot(a,b,mem_r16(0xa4612),g_gpu_flip_counter);
+    if (g_trace_lighting) LOGI("water_ray","%u %d %.1f %.1f %.1f %.1f %.1f %.1f",
+        (unsigned)g_gpu_flip_counter,wet,a[0],a[1],a[2],b[0],b[1],b[2]);
+}
+void ALIEN_80053554__orig(CPU *c);
+void ALIEN_80053554(CPU *c) {
+    ballistic_contact(c->r[4],c->r[5]);
+    ALIEN_80053554__orig(c);
+}
+void ALIEN_8001B3F0__orig(CPU *c);
+void ALIEN_8001B3F0(CPU *c) {
+    // Other callers use this routine for non-ballistic particle effects.
+    switch (c->r[31]) {
+    case 0x80053F68: case 0x80054150: case 0x800544C4: case 0x800546B8:
+        ballistic_contact(c->r[5]-232,c->r[5]);
+        break;
+    }
+    ALIEN_8001B3F0__orig(c);
+}
+
 /* Stage 4: weapon_update (0x80062F04) — split ACT_INTERACT vs ACT_RELOAD */
 void ALIEN_80062F04__orig(CPU *c);
 void ALIEN_80062F04(CPU *c) {
@@ -1415,6 +1449,7 @@ bool native_enabled(uint32_t addr) {
     case 0x80080FE4: return boost || g_limit_flashes;
     case 0x800A81BC: return g_pgxp;
     case 0x8005E8E8: return g_sprint_enabled || g_modern_controls;
+    case 0x80053554: case 0x8001B3F0: return g_region==REGION_USA && g_modern_lighting && g_contrast_lighting;
     case 0x80062F04: return g_modern_controls;
     case 0x800625CC: return g_infinite_flashlight;
     case 0x800524F0: return g_extra_ammo;

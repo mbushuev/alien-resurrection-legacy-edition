@@ -218,8 +218,9 @@ typedef struct {
     PathLight source[STAGE6_MAX_LIGHTS];
     uint64_t accel[2];
     float liquid[4];
+    WaterEvents wake;
 } PathView;
-_Static_assert(sizeof(PathView)==256+48*64,"section path uniforms");
+_Static_assert(sizeof(PathView)==256+48*64+sizeof(WaterEvents),"section path uniforms");
 
 typedef struct {
     float rect[4], camera[4], inv_fade, count, metric_y, eye_z;
@@ -228,9 +229,10 @@ typedef struct {
     PanelLight lights[PANEL_COUNT];
     PanelImage image[PANEL_COUNT];
     float world[3][4]; // same camera inverse as the path and refraction passes
+    WaterEvents wake;
 } PanelUniform;
 
-_Static_assert(sizeof(PanelUniform) == 128 + (64+272)*PANEL_COUNT, "panel uniform layout");
+_Static_assert(sizeof(PanelUniform) == 128 + (64+272)*PANEL_COUNT+sizeof(WaterEvents), "panel uniform layout");
 
 #define MAX_VERTS 65536
 #define MAX_DRAWS 8192
@@ -2949,6 +2951,8 @@ static int gun_lights(int page,const Stage6FrameState *s,PanelLight *out) {
     return count;
 }
 
+static WaterEvents water_events;
+_Static_assert(sizeof(WaterEvents)==19*16,"match wake[19] in water shaders");
 static uint64_t coating_frame=UINT64_MAX;
 
 // The same continuous wave at every shared vertex, independent of tile,
@@ -3035,6 +3039,62 @@ static void swell_mesh(const Stage6FrameState *s) {
         d->count=H.nverts-first;
     }
     if(g_trace_lighting) LOGI("swell","%u %u %u %d",(unsigned)g_gpu_flip_counter,count,H.nverts-start,n);
+}
+
+// Depth-tested spray goes through the water pipeline after its final
+// sheet draw. The droplets never enter the reflection/depth receiver,
+// opaque shadow pass, or the guest ordering table.
+typedef struct { unsigned draw,first,count; } SprayBatch;
+static SprayBatch water_spray(const Stage6FrameState *s) {
+    SprayBatch batch={0};
+    if (!water_events.v[0][0] || !g_camera.view_valid || !g_camera.h) return batch;
+    for (unsigned i=0;i<H.ndraws;i++)
+        if (H.draws[i].layer==LAYER_WATER) batch.draw=i;
+    const DrawCmd *d=H.draws+batch.draw;
+    if ((unsigned)d->sx>=768 || d->sy>=240) return batch;
+    float cx=384.f*(d->sx/384)+g_camera.pivot[0], cy=g_camera.pivot[1];
+    batch.first=H.nverts;
+    for (int i=1;i<=(int)water_events.v[0][0];i++) {
+        const float *p=water_events.v[i];
+        float age=-1.f-p[3];
+        if (age<0 || age>26 || s->view_to_world[1][3]<p[2]-5.f) continue;
+        // A stable seed per hit, even for a burst aimed at the same spot.
+        float seed=p[0]*.197f+p[1]*.315f+.83f*((g_gpu_flip_counter-(unsigned)age)%127u);
+        float height=p[2]+swell_height(p[0],p[1],water_seconds());
+        for (int j=0;j<19 && H.nverts+6<=MAX_VERTS;j++) {
+            float phi=seed+2.399963f*j;
+            float t=age+.75f-(j%3)*.45f;
+            if (t<=0) continue;
+            float speed=1.95f+.98f*sinf(3.13f*phi)+.86f*(j%4);
+            float rise=t*(speed-.242f*t);
+            if (rise<0.f) continue;
+            float radius=1.6f+t*(1.17f+.65f*cosf(phi*2.3f));
+            float pos[3]={p[0]+radius*cosf(phi),height+rise,
+                          p[1]+radius*sinf(phi)};
+            float q[3];
+            for (int k=0;k<3;k++) q[k]=panel_dot(g_camera.view[k],pos)+g_camera.view[k][3];
+            if (q[2]<15.f*s->world_to_gte_scale) continue;
+            float f=g_camera.h/q[2];
+            float x=cx+f*g_ws_k*q[0],y=cy+f*q[1];
+            if (x<d->sx-12 || x>d->sx+d->sw+12 || y<d->sy-12 || y>d->sy+d->sh+12) continue;
+            float size=fminf(2.6f,f*s->world_to_gte_scale*(.42f+.136f*(j%5)));
+            float lateral=g_camera.view[0][0]*cosf(phi)+g_camera.view[0][2]*sinf(phi);
+            float slant=lateral/s->world_to_gte_scale*(speed-.484f*t)*.21f;
+            float alpha=fminf(1.f,size*3.f)*fminf(1.f,rise*.55f);
+            if (alpha<.035f) continue;
+            float w=fmaxf(.22f,size)*g_ws_k;
+            float h=fmaxf(.22f,size)*(.85f+.41f*fabsf(speed-.484f*t));
+            for (int k=0;k<6;k++) {
+                static const unsigned corner[]={0,1,2,2,1,3};
+                float u=(corner[k]&1)?1.f:-1.f,v=(corner[k]&2)?1.f:-1.f;
+                H.verts[H.nverts++]=(HwVertex){.x=x+(u-v*slant)*w,.y=y+v*h,
+                    .view_pos={q[0],q[1],q[2],1.f},.normal={0,1,0},.w=q[2]/64.f+.001f,
+                    .r=106,.g=154,.b=169,.a=(uint8_t)(alpha*184),.u=u,.v=v,.info={1024,0x5754}};
+            }
+        }
+    }
+    batch.count=H.nverts-batch.first;
+    return batch;
 }
 
 static WaterView water_view(const Stage6FrameState *s) {
@@ -3160,7 +3220,11 @@ static void flush_draws(void) {
             }
         }
     }
-    if (has_water && g_contrast_lighting) swell_mesh(stage6_get_frame());
+    SprayBatch spray={0};
+    if (has_water && g_contrast_lighting) {
+        swell_mesh(stage6_get_frame());
+        spray=water_spray(stage6_get_frame());
+    }
     uint32_t bytes = H.nverts * (uint32_t)sizeof(HwVertex), at;
     bool cycle;
     uint8_t *p = stage_map(H.vtb, &H.vtb_off, VTB_SIZE, bytes, 256, &at, &cycle);
@@ -3458,7 +3522,13 @@ static void flush_draws(void) {
                     sfu.fluid[2]=1.f/fmaxf(1,s6->world_to_gte_scale);
                 }
                 sfu.pass = d->pass;
-                if (traced_world || want_s6==3) {
+                if (want_s6==3) {
+                    // This pass uses the same forward block as the weapon,
+                    // with wake events in place of viewmodel lights.
+                    ForwardLights sheet={.base=sfu};
+                    memcpy(sheet.lights,&water_events,sizeof water_events);
+                    SDL_PushGPUFragmentUniformData(H.cmd,0,&sheet,sizeof sheet);
+                } else if (traced_world) {
                     SDL_PushGPUFragmentUniformData(H.cmd,0,&sfu,sizeof sfu);
                 } else {
                     if (want_s6==2 && g_contrast_lighting && (sfu.flags&STAGE6_F_REFLECTIONS)) {
@@ -3494,6 +3564,8 @@ static void flush_draws(void) {
             scissor = sc;
         }
         SDL_DrawGPUPrimitives(rp, d->count, 1, d->first, 0);
+        if (spray.count && d==H.draws+spray.draw)
+            SDL_DrawGPUPrimitives(rp,spray.count,1,spray.first,0);
     }
     SDL_EndGPURenderPass(rp);
     if (region.w) {
@@ -3701,6 +3773,12 @@ static void emit(const HwVertex *v, int n, uint32_t flags, uint16_t tpage,
          layer==LAYER_VIEWMODEL_3D) && v->view_pos[3]>.5f) {
         if (coating_frame!=g_gpu_flip_counter) {
             section_coatings(g_ram);
+            section_water_tick(g_ram,mem_r16(0xa4612),g_gpu_flip_counter,&water_events);
+            if (g_trace_lighting && water_events.v[0][0]) {
+                unsigned n=(unsigned)water_events.v[0][0];
+                const float *p=water_events.v[n];
+                LOGI("wake","%u %u %.2f %.2f %.2f %.0f",(unsigned)g_gpu_flip_counter,n,p[0],p[2],p[1],p[3]);
+            }
             coating_frame=g_gpu_flip_counter;
         }
         coating=layer==LAYER_VIEWMODEL_3D
@@ -4851,6 +4929,7 @@ static SDL_GPUTexture *trace_section(int page, const TraceView *v) {
     p.path[0]=(float)H.section_stats.nodes;
     p.path[1]=(float)((H.path_count+(g_test_pt_phase ? 8u : 0u))%64);
     p.path[2]=fminf(0.977f,(float)H.path_count/(1+H.path_count));
+    p.wake=water_events;
     p.liquid[0]=water_seconds();
     p.liquid[1]=H.world[page].water.immersion;
     p.path[3]=g_disable_path_rear ? -131072 : 131072;
@@ -5040,7 +5119,7 @@ static bool prepare_glow(const DisplayInfo *d, SDL_GPUTexture **coverage,
     SDL_GPUColorTargetInfo ct = {.texture = H.optics, .cycle = false,
         .load_op = SDL_GPU_LOADOP_CLEAR, .store_op = SDL_GPU_STOREOP_STORE};
     SDL_GPURenderPass *rp;
-    float params[28] = {(float)(d->x % 384), (float)d->y, (float)d->w, (float)d->h,
+    float params[28+sizeof(WaterEvents)/sizeof(float)] = {(float)(d->x % 384), (float)d->y, (float)d->w, (float)d->h,
                         0, 0, 0, 0, surface && g_contrast_lighting ? H.receivers[page].inv_fade : 0, (float)g_lens_flares,
                         surface ? H.receivers[page].panels.metric_y : 1, (float)!g_disable_light_bounce};
     if (surface) memcpy(params + 4, H.receivers[page].cam, 4 * sizeof(float));
@@ -5048,6 +5127,7 @@ static bool prepare_glow(const DisplayInfo *d, SDL_GPUTexture **coverage,
         (H.receivers[page].liquid || H.world[page].water.depth>0.f)) {
         const Stage6FrameState *s=stage6_get_frame();
         memcpy(params+12,s->view_to_world,sizeof s->view_to_world);
+        memcpy(params+28,&water_events,sizeof water_events);
         params[24]=water_seconds();
         params[25]=H.world[page].water.depth;
         params[27]=H.receivers[page].liquid;
@@ -5090,6 +5170,7 @@ static bool prepare_glow(const DisplayInfo *d, SDL_GPUTexture **coverage,
         // Section paths have already had a temporal and spatial resolve.
         panels->traced=traced ? (traced==H.radiance ? 1.0f : 2.0f) : 0.0f;
         panels->reserved[0]=wide_frame() ? 1.0f : 0.0f;
+        panels->wake=water_events;
         panels->reserved[1]=params[24];
         if (params[27]) memcpy(panels->world,params+12,sizeof panels->world);
         panels->specular=!g_disable_reflections && !g_disable_light_specular;

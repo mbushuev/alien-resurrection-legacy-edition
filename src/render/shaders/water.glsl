@@ -9,6 +9,45 @@ vec3 swell(vec2 p,float seconds) {
     return wave;
 }
 
+#ifndef TRACED_WORLD
+// Wake fronts travel in MAP space. The packed signed time is shared by
+// the material, lens displacement and both reflection paths.
+vec3 disturbance(vec3 pos) {
+    vec3 result=vec3(0.);
+    for(int i=1;i<=int(WAKE_LIST[0].x);++i) {
+        vec4 pulse=WAKE_LIST[i];
+        if(abs(pos.y-pulse.z)>9.) continue;
+        bool hit=pulse.w<0.;
+        float age=hit ? -pulse.w-1. : pulse.w;
+        vec2 delta=pos.xz-pulse.xy;
+        float front=hit ? 4.+age*1.58 : 9.+age*.81;
+        float band=(hit ? 12. : 15.)+.13*age;
+        if(dot(delta,delta)>(front+band)*(front+band)+(hit ? 0. : 625.)) continue;
+        float gain=1.;
+        if(!hit) {
+            // Successive short strokes overlap along the track. Only the
+            // transverse crests travel outwards after the actor moves on.
+            vec4 axes=WAKE_LIST[13+(i-1)/2];
+            vec2 axis=(i&1)==1 ? axes.xy : axes.zw;
+            float along=dot(delta,axis);
+            if(abs(along)>=25.) continue;
+            delta-=along*axis;
+            gain=.39*(1.-smoothstep(1.,25.,abs(along)));
+        }
+        float d2=dot(delta,delta);
+        float d=sqrt(d2+.25);
+        float r=d-front;
+        if(abs(r)>band) continue;
+        float envelope=1.-(r*r)/(band*band);
+        float energy=gain*(1.-smoothstep(5.,72.,age))*envelope*envelope;
+        float phase=r*(hit ? .51 : .39);
+        result.xy+=delta/d*(sin(phase)*energy*.122);
+        result.z+=energy*max(0.,cos(phase));
+    }
+    return result;
+}
+#endif
+
 // World-space gravity waves. Keep the large waves at grazing angles
 // and filter short ripples as their footprint falls below a sample.
 vec3 pool_waves(vec2 p,float seconds) {
@@ -62,6 +101,8 @@ vec4 pool_surface(vec3 baked) {
     vec3 V=normalize(-v_view_pos.xyz*metric);
     mat3 basis=mat3(u.cube_axis[0].xyz,u.cube_axis[1].xyz,u.cube_axis[2].xyz);
     vec3 ripple=interface_waves(v_world_pos.xz,u.fluid.x);
+    vec3 response=disturbance(v_world_pos);
+    ripple.xy+=response.xy;
     vec3 N=normalize((basis*vec3(ripple.x,1,ripple.y))/metric);
     if(dot(N,V)<0.) N=-N;
     float nv=clamp(dot(V,N),0.,1.);
@@ -110,6 +151,10 @@ vec4 pool_surface(vec3 baked) {
     // At the crossing the clipped sheet can occupy nearly the entire
     // lens with one wave sample. Keep its distant edge, fade the near cap.
     float edge=smoothstep(1.,28.,length(v_view_pos.xyz*metric)*u.fluid.z);
+    // A narrow aerated rim that fades along with the refracted front.
+    float rim=min(response.z,1.)*mix(.18,1.,separation);
+    film+=rim*vec3(.54,.80,.86)*(.055+.32*sqrt(fill));
+    opacity+=rim*.15;
     return edge*vec4(film+source/(1.+1.6*source)*mix(.40,1.,separation),opacity);
 }
 #endif

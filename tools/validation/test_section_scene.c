@@ -268,6 +268,12 @@ static void test_skin(void) {
     free(m);
 }
 
+static void write_coord(uint8_t *p,int map) {
+    uint32_t v=(uint32_t)map*4096u;
+    write16(p,v);
+    write16(p+2,v>>16);
+}
+
 // Two disjoint pools share an animated texture. A third sheet is
 // directly above one of them. No game data required.
 static void test_water(void) {
@@ -304,11 +310,74 @@ static void test_water(void) {
     assert(!section_water_level(eye,&y));
     eye[0]=153;
     assert(section_water_level(eye,&y) && y==70);
+    WaterEvents events;
+    section_water_tick(m,1,1,&events);
+    float above[]={-78,180,8},below[]={-78,-40,8},blocked[]={-78,165,8};
+    assert(!section_water_shot(above,blocked,1,1));
+    assert(!section_water_shot(above,below,2,1));
+    assert(section_water_shot(above,below,1,1));
+    assert(section_water_shot(above,below,1,1)); // pellet cluster
+    assert(section_water_shot(below,above,1,1));
+    section_water_tick(m,1,2,&events);
+    assert(events.v[0][0]==2 && events.v[1][2]==160 && events.v[2][2]==-12);
+    assert(events.v[1][3]==-2);
+    for(int i=3;i<=73;i++) section_water_tick(m,1,i,&events);
+    assert(!events.v[0][0]);
+    // A moving non-player actor. Idle frames and teleports leave no wake.
+    uint8_t *o=m+0x10d1d0;
+    o[384]=1;
+    write16(o+322,21);
+    pointer32(o+96,0x20000);
+    write_coord(o+48,100);
+    write_coord(o+52,70);
+    write_coord(o+56,8);
+    section_water_tick(m,1,74,&events);
+    section_water_tick(m,1,75,&events);
+    assert(!events.v[0][0]);
+    write_coord(o+48,121);
+    section_water_tick(m,1,76,&events);
+    assert(events.v[0][0]==1 && events.v[1][0]==121 && events.v[1][3]==0);
+    assert(events.direction[0][0]==1 && events.direction[0][1]==0);
+    section_water_tick(m,2,77,&events);
+    assert(!events.v[0][0]);
+    write_coord(o+48,360);
+    section_water_tick(m,2,78,&events);
+    write_coord(o+48,121);
+    section_water_tick(m,2,79,&events);
+    assert(!events.v[0][0]);
+    write_coord(o+52,135);
+    section_water_tick(m,2,80,&events);
+    write_coord(o+52,112);
+    section_water_tick(m,2,81,&events);
+    assert(events.v[0][0]==1 && events.v[1][3]==-1); // crossed on descent
+    section_water_tick(m,2,81,&events); // repeated render, same tick
+    assert(events.v[0][0]==1 && events.v[1][3]==-1);
+    section_water_reset();
+    write_coord(o+52,-15);
+    section_water_tick(m,2,82,&events);
+    write_coord(o+48,142);
+    section_water_tick(m,2,83,&events);
+    assert(!events.v[0][0]); // swimming well below the surface
+    for (int i=0;i<WATER_SLOTS+5;i++) {
+        unsigned tick=84+4*i;
+        section_water_tick(m,2,tick,&events);
+        assert(section_water_shot(above,below,2,tick));
+        section_water_tick(m,2,tick+1,&events);
+        assert(events.v[0][0]<=WATER_SLOTS);
+    }
+    assert(events.v[0][0]==WATER_SLOTS && events.v[WATER_SLOTS][3]==-2);
+    section_water_tick(m,2,1,&events); // clock discontinuity on reload
+    assert(!events.v[0][0]);
+    section_water_reset();
     // Tight diagonal shore. The dry corner is inside the tile AABB.
     write16(m+VERT+12*28,158);
     section_coatings(m);
     eye[2]=1;
     assert(!section_water_level(eye,&y));
+    float bank[]={153,0,1};
+    section_water_tick(m,3,1,&events);
+    assert(!section_water_shot(eye,bank,3,1));
+    section_water_reset();
     eye[2]=12;
     assert(section_water_level(eye,&y) && y==70);
     write16(m+QUADS+7*12,65535);

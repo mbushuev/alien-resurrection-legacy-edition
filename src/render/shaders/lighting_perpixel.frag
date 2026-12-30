@@ -345,6 +345,7 @@ float room_visibility(vec3 ray, vec3 N, float radius, uint slot) {
 }
 
 #include "surface_brdf.glsl"
+#define WAKE_LIST u.lamps
 #include "water.glsl"
 #include "skin.glsl"
 
@@ -446,6 +447,16 @@ vec3 gun_return(vec3 pos, vec3 n, vec3 eye, float roughness, float f0, inout vec
 #endif
 
 void main() {
+#ifndef TRACED_WORLD
+    // Synthetic spray uses a dedicated marker, never a guest texel.
+    if (v_info.x==1024u && v_info.y==0x5754u) {
+        float r=dot(v_uv,v_uv);
+        float a=(1.-smoothstep(.16,1.,r))*v_col.a;
+        float shine=1.-smoothstep(.03,.36,dot(v_uv+vec2(.24,.37),v_uv+vec2(.24,.37)));
+        o_col=vec4((v_col.rgb+shine*.28)*a,a);
+        return;
+    }
+#endif
     uint pflags = v_info.x >> 16;
     bool textured = (pflags & 1u) != 0u;
     bool raw      = (pflags & 2u) != 0u;
