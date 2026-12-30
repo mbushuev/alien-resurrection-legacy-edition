@@ -227,27 +227,24 @@ if ((LIGHT_FLAGS & F_ENABLE_SPECULAR) != 0u && atten > 0.0) {
     float response = eval_ggx_specular(material_n, eye_dir,
                                       projected ? normalize(ldir*metric) : ldir, roughness, F0);
     if (organic) {
-        // Wet cuticle: a tight, colourless dielectric return inside a
-        // softer lobe from the tissue below. Both see the same source,
-        // visibility and falloff. No screen-space rim or painted sparkle.
-        // Integrate a finite lamp around the mirror direction. A
-        // nearby bulb spans more of the shell than a distant one.
-        vec3 mirror=reflect(-eye_dir,material_n);
-        float angular=clamp((beam ? .0035 : .021)*L.radius*inversesqrt(d2),.012,.18);
-        float width=angular+roughness*roughness*1.35;
-        vec3 miss=ldir-mirror;
-        // Gravity projects the liquid into long, shallow streaks.
-        // Broaden the reflection across the run while conserving its
-        // peak on smooth patches. On horizontal skin the lobe is round.
-        vec3 across=cross(material_n,u.cube_axis[1].xyz/metric);
-        float streak=dot(miss,across);
-        float variance=max(.06*dot(miss,miss),dot(miss,miss)-.94*streak*streak);
-        float profile=width*width/(width*width+variance);
-        float coat=profile*profile*angular/width;
-        // Leave the dark tissue visible between bright, localized
-        // returns. Compress once after summing the actual lights.
-        response=(.27+1.36*coatWet)*response/(1.+.34*response)
-                 +2.08*coatWet*coat;
+        // A clear interface resolves the image of each lamp. Use
+        // its angular size and feather the boundary by the filtered
+        // normal footprint. Keep the rest of the shell dark.
+        float radius=clamp((beam ? .0020 : .023)*L.radius*inversesqrt(d2),.020,.145);
+        float filterWidth=roughness*roughness*1.27+footprint*.93;
+        float reach=radius+filterWidth;
+        float cover=radius/reach;
+        vec3 miss=ldir-reflect(-eye_dir,material_n);
+        float slant=dot(miss,cross(material_n,u.cube_axis[1].xyz/metric));
+        float dist=sqrt(max(0.,dot(miss,miss)-.73*slant*slant));
+        float innerRadius=max(0.,radius-filterWidth);
+        float disk=1.-smoothstep(innerRadius,reach,dist);
+        vec3 bend=ldir-reflect(-eye_dir,filmN);
+        float side=1.-smoothstep(innerRadius,reach+.114,length(bend));
+        float aureole=reach*reach/(reach*reach+dist*dist);
+        float bulb=19.*disk+1.62*aureole*aureole;
+        float scatter=beadEdge*side*(2.8+4.6*aureole);
+        response=coatWet*(.079*response+cover*cover*(beam ? .24 : 1.)*(bulb+scatter));
     }
     if (contrast && !organic && !weapon) {
         // Matte paint retains a faint dielectric catchlight. Sparse

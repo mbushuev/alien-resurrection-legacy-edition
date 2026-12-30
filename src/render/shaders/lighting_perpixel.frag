@@ -342,6 +342,29 @@ float room_visibility(vec3 ray, vec3 N, float radius, uint slot) {
 #include "surface_brdf.glsl"
 #include "water.glsl"
 
+// A thin film drawn into runs by the relief of the shell. Work in
+// guest texels so a moving joint carries its own pattern. Each cell
+// contains a tapered meniscus with a heavier, round end. Both the
+// profile and the slope vanish before the cell boundary.
+vec3 meniscus(vec2 uv) {
+    vec2 cell=floor(uv);
+    vec3 r=fract(cell.xyx*vec3(.1031,.11369,.13787));
+    r+=dot(r,r.yzx+19.19);
+    r=fract((r.xxy+r.yzz)*r.zyx);
+    vec2 p=fract(uv)-.5;
+    float y=(p.x+.08*(r.x-.5))*(2.40+1.04*r.z);
+    float x=p.y+.24*(r.y-.5)+y*(.035*y+.080*(r.x-.5));
+    // The end swells into a lens. A shallow shoulder blends it
+    // into the much narrower thread that fed it.
+    float t=y-.47;
+    float lens=max(0.,1.-5.*t*t);
+    float w=mix(.084,.17,r.x)+.087*lens*lens;
+    float z=x/w;
+    float m=max(0.,1.-z*z-.87*y*y);
+    float h=m*m*(.42+.58*r.z);
+    return vec3(-vec2(y*.25+t*lens*1.75,z)*h,h*m);
+}
+
 void main() {
     uint pflags = v_info.x >> 16;
     bool textured = (pflags & 1u) != 0u;
@@ -453,21 +476,43 @@ void main() {
         // Dielectric fluid over the moving skin. Keep the plane normal
         // for shadow rejection, soften the coating across mesh seams.
         float coatWet=0.;
+        vec3 filmN=Ng;
+        float beadEdge=0.;
+        float footprint=0.;
         if (organic) {
             vec3 smoothN=v_normal*inversesqrt(max(dot(v_normal,v_normal),1e-6));
+            if (dot(smoothN,smoothN)<.5) smoothN=Ng;
             if (dot(smoothN,V)<0.) smoothN=-smoothN;
-            // Wet ridges and drier pits follow the model's pigment and
-            // height field. Filter curvature before evaluating the lobe.
-            float ridge=smoothstep(.015,.23,luma);
-            float spread=smoothstep(.015,.19,length(fwidth(smoothN)));
-            // Let surface tension bridge the smallest grooves. Use
-            // the height map rather than a repeating droplet pattern.
+            float ridge=smoothstep(.012,.18,luma);
+            footprint=min(.16,length(fwidth(smoothN)));
+            float spread=smoothstep(.015,.19,footprint);
+            float pixel=max(length(duvdx),length(duvdy));
             vec2 relief=mapped ? (material.rg*255.-128.)/128. : vec2(0.);
-            float channel=smoothstep(.025,.26,dot(relief,relief))*(1.-edge);
-            N=mapped_normal(smoothN,relief*(.23-.11*ridge)*(1.-edge),dpdx,dpdy,duvdx,duvdy);
-            coatWet=min(1.,.58+.29*ridge+.19*channel)*cavity;
-            roughness=.215-.104*coatWet+.033*edge+.115*spread+.055*distant;
-            F0=.021;
+            // Smooth out subpixel streaks before the specular evaluation.
+            float resolved=1.-smoothstep(.39,1.45,pixel);
+            // Shear the stream along the atlas. No frame, eye, or screen
+            // coordinates enter the height field, even on mirrored parts.
+            vec2 drift=mat2(.22,.19,-.32,.17)*v_uv;
+            vec2 p=v_uv+vec2(.87,.72)*sin(drift)+
+                   vec2(.24,.17)*sin(mat2(.47,.74,.62,-.25)*v_uv);
+            vec3 run=meniscus(p*vec2(.030,.089)+.38)*resolved;
+            vec3 bead=meniscus((p+sin(drift.yx))*vec2(.101,.131)+.75)*(1.-smoothstep(.17,.64,pixel));
+            vec2 flow=1.12*run.xy+.82*bead.xy;
+            // Small undulations distort the image of a lamp within
+            // the film. The base colour never contains this pattern.
+            vec2 ripple=.026*sin(drift)+.011*sin(p.yx*.94)+
+                        .007*sin(mat2(.52,1.19,-1.28,.74)*p);
+            vec2 slope=relief*(.28-.12*ridge)*(1.-edge)+flow*.216+resolved*ripple;
+            N=mapped_normal(smoothN,slope,dpdx,dpdy,duvdx,duvdy);
+            filmN=mapped_normal(smoothN,slope+flow,dpdx,dpdy,duvdx,duvdy);
+            beadEdge=smoothstep(.0005,.038,dot(flow,flow));
+            coatWet=min(1.,.75+.15*ridge+.35*run.z+.26*bead.z)*mix(1.,cavity,.45);
+            roughness=.17-.078*coatWet+.026*edge+.097*spread+.056*distant+.023*(1.-resolved);
+            F0=.023;
+            // Dark cuticle absorbs diffuse light under a clear layer.
+            // Keep the pale teeth and flesh, and the colour of incident light.
+            float shell=1.-smoothstep(.18,.53,luma);
+            albedo=mix(albedo,mix(albedo,vec3(luma),.61)*vec3(.71,.79,.86),shell);
             finish=0.;
         }
         if (trim) {
@@ -483,6 +528,7 @@ void main() {
         surface_n /= max(length(surface_n),1e-6);
         vec3 material_n = N/metric;
         material_n /= max(length(material_n),1e-6);
+        if (organic) filmN=normalize(filmN/metric);
         vec3 lit_diff = max(baked, u.ambient_rgb);
         // Preserve the artist's coloured ambient floor and bright signs.
         // Leave headroom for local light instead of brightening every wall.
@@ -569,7 +615,9 @@ void main() {
             float grazing=1.-clamp(dot(material_n,eye_dir),0.,1.);
             float fresnel=.021+.979*pow(grazing,5.);
             vec3 irradiance=min(max(lit_diff,vec3(0.)),vec3(.66));
-            lit_spec+=irradiance*coatWet*coatWet*fresnel*(.12+.49*grazing*grazing);
+            lit_spec+=irradiance*coatWet*coatWet*fresnel*(.009+.21*grazing*grazing);
+            float fa=clamp(1.-abs(dot(filmN,eye_dir)),0.,1.);
+            lit_spec+=irradiance*beadEdge*(.002+.024*pow(fa,5.))*.25;
             lit_diff*=.96-.125*coatWet;
         }
         if (u.fluid.y>0. && !weapon && !semi) {
@@ -599,7 +647,7 @@ void main() {
         float radiant=contrast && !weapon ? smoothstep(0.66,1.0,natural) : 0.0;
         vec3 diffuse = albedo * lit_diff+painted*(radiant*radiant*0.25*LAB_EMISSIVE);
         vec3 floor_rgb = diffuse + 0.075;
-        float limit = contrast && !weapon && !marking ? (organic ? .68 : .105) : .060;
+        float limit = contrast && !weapon && !marking ? (organic ? 2.55 : .105) : .060;
         vec3 reflected = limit * lit_spec / (limit + lit_spec);
         vec3 combined = sqrt(floor_rgb * floor_rgb + reflected) - 0.075;
         combined += air / (1.0 + 5.0 * air);

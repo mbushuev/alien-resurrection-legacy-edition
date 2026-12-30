@@ -231,7 +231,7 @@ void main() {
     // texel alone is insufficient evidence for a mirror finish.
     bool liquid=finish>1.25;
     bool skin=finish<.20;
-    if (skin) finish=.81;
+    if (skin) finish=1.;
     float coat = smoothstep(.268,.80,finish);
     float smoothFilm = smoothstep(.61,.97,finish);
     float range = s.w * length(eye) * u.inv_fade;
@@ -350,6 +350,9 @@ void main() {
                 width *= 1.0-0.39*focus;
                 // Convolve the finite source with a roughness cone. Spread
                 // broad fixtures without widening a tube into a wall of light.
+                // The cuticle resolves the luminous rectangle itself.
+                // Give its border a small footprint for moving receivers.
+                if (skin) width=max(.016*dist,width*.32);
                 float blur=dist*(1.-smoothFilm)*mix(display ? .074 : .040,.010,linear);
                 float spread=width+blur;
                 float integral=(half_size.x+width)*(half_size.y+width)/
@@ -395,7 +398,7 @@ void main() {
                                   skirt+image*mix(.53,1.,alignment);
             // A wet dielectric catches the emitter, not the broad
             // footprint designed for rough decks.
-            if (skin) energy=spec*(.48+.98*pow(1.-nv,5.));
+            if (skin) energy=spec*(.76+1.26*pow(1.-nv,5.));
             float glossy = u.specular * energy * smoothstep(0.0,0.075,lobe) *
                            (extent/(extent+0.055*dist)) * smoothstep(0.0,extent*0.65,facing) * sqrt(emit);
             response=glossy*LAB_REFLECTION*(2.04+1.72*smoothstep(.04,.38,lobe));

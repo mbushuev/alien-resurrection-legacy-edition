@@ -220,7 +220,7 @@ void main() {
         // Map coat directly to roughness. The extra polish curve
         // below controls highlight energy independently of spread.
         float rough=mix(0.33,0.075,smoothstep(0.12,0.95,coat));
-        if (skin) rough=.106;
+        if (skin) rough=.075;
         if (pool) rough=.046;
         float phi=6.2831853*xi.y;
         vec3 tangent=normalize(cross(N,abs(N.z)<0.95 ? vec3(0,0,1) : vec3(0,1,0)));
@@ -239,7 +239,7 @@ void main() {
             // A clear interface over dark chitin returns bright detail
             // even where the underlying game texture is nearly black.
             vec3 image=sqrt(li*weight);
-            radiance+=image*(.44+.83*smoothstep(.014,.23,energy))/(1.+image);
+            radiance+=image*(.18+1.18*smoothstep(.025,.19,energy))/(1.+image);
         } else {
             radiance+=weight*returnGain*smoothstep(0.004,0.008,weight)*li/(mix(0.188,0.092,polish)+li);
         }
