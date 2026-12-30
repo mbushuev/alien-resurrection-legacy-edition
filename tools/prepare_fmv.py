@@ -1,7 +1,8 @@
 """Create verified 4x FMV for personal use from the seven US STRs.
 
 Pass the directory from extract_movies.py or fmv_raw/raw_str. Requires FFmpeg
-with zscale, cas, deblock, hqdn3d and libx264. No game files are installed.
+with zscale, deblock and libx264, plus hqdn3d and cas for the default profile
+or atadenoise and bilateral for --smooth. No game files are installed.
 """
 import argparse
 from fractions import Fraction
@@ -25,13 +26,23 @@ CLIPS = {
 }
 
 
-def filters(mid):
+def filters(mid, *, smooth=False):
     # Explicitly convert MDEC full-range into the player's TV-range YUV.
     chain = ["scale=iw:ih:in_range=pc:out_range=tv", "format=yuv420p"]
-    if mid not in (0, 1, 20):  # avoid temporal filtering of graphics
+    cinematic = mid not in (0, 1, 20)
+    if cinematic and smooth:
+        # Filter at MDEC resolution. Restrict temporal averaging to nearby
+        # values and keep the spatial filter from crossing high-contrast edges.
+        chain += ["deblock=filter=weak:block=8:alpha=0.075:beta=0.04:gamma=0.04:delta=0.04",
+                  "atadenoise=s=5:a=s:0a=0.025:0b=0.050:1a=0.032:1b=0.065:2a=0.032:2b=0.065",
+                  "bilateral=sigmaS=0.78:sigmaR=0.028:planes=7"]
+    elif cinematic:
         chain += ["deblock=filter=weak:block=8:alpha=0.055:beta=0.03:gamma=0.03:delta=0.03",
                   "hqdn3d=0.45:0.65:0.6:0.85"]
-    chain += ["zscale=w=iw*4:h=ih*4:filter=spline36", "cas=strength=0.30:planes=1", "setsar=1"]
+    chain.append("zscale=w=iw*4:h=ih*4:filter=spline36")
+    if not smooth:
+        chain.append("cas=strength=0.30:planes=1")
+    chain.append("setsar=1")
     return ",".join(chain)
 
 
@@ -56,7 +67,7 @@ def measure(tool, path, width, height, count, output=False):
     return times
 
 
-def build(tool, source, out, mid):
+def build(tool, source, out, mid, *, smooth=False):
     w, h, count, fields, samples = CLIPS[mid]
     target = out / "movies" / f"{mid}.mkv"
     measure(tool, source, w, h, count)
@@ -80,7 +91,7 @@ def build(tool, source, out, mid):
     lead = {0: 2, 1: 2, 2: 8}.get(mid, 0)
     guard = Fraction(1, 8) if mid != 2 else 0
     total = max(count + lead, math.ceil((Fraction(len(audio), 4*37800) + guard)*rate))
-    vf = filters(mid) + f",tpad=start_mode=clone:start={lead}:stop_mode=clone:stop={total-count-lead}"
+    vf = filters(mid, smooth=smooth) + f",tpad=start_mode=clone:start={lead}:stop_mode=clone:stop={total-count-lead}"
     ff(tool, "-loglevel", "error", "-filter_threads", "4", "-r:v", str(rate), "-i", source,
        "-map", "0:v:0", "-map", "0:a:0", "-vf", vf, "-fps_mode", "passthrough",
        "-enc_time_base:v", "filter", "-c:v", "libx264", "-threads", "6", "-preset", "fast",
@@ -103,13 +114,16 @@ def build(tool, source, out, mid):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("masters", type=Path, help="directory containing the seven STR files")
+    parser.add_argument("masters", type=Path, help="directory containing the requested STR files")
     parser.add_argument("output", type=Path, help="new directory outside the game")
     parser.add_argument("--ffmpeg", default="ffmpeg")
+    parser.add_argument("--smooth", action="store_true",
+                        help="reduce block edges and temporal noise without sharpening")
+    parser.add_argument("--intro-only", action="store_true", help="process only the opening cinematic (2.STR)")
     parser.add_argument("--compare", action="store_true", help="create a silent 4 second intro comparison")
     args = parser.parse_args()
     sources = {}
-    for mid in CLIPS:
+    for mid in ((2,) if args.intro_only else CLIPS):
         paths = [p for p in args.masters.iterdir() if p.name.lower() == f"{mid}.str"]
         if len(paths) != 1:
             parser.error(f"Expected one {mid}.STR in {args.masters}")
@@ -118,7 +132,7 @@ def main():
     version = ff(tool, "-version").stdout.decode(errors="replace").splitlines()[0]
     args.output.mkdir()
     (args.output/"movies").mkdir()
-    clips = [build(tool, sources[mid], args.output, mid) for mid in CLIPS]
+    clips = [build(tool, path, args.output, mid, smooth=args.smooth) for mid, path in sources.items()]
     (args.output/"checks.json").write_text(json.dumps(dict(ffmpeg=version, clips=clips), indent=2)+"\n",
                                            encoding="utf-8")
     if args.compare:

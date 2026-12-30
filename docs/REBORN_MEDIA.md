@@ -64,6 +64,23 @@ without synthesizing intermediate motion. Long silent XA padding in 2.STR
 must not dictate the rate. The game displays a loading picture while still
 in RGB24, so external playback of that clip ends just after the sound.
 
+For a smaller trial, process only the opening cinematic with traditional
+filters and no sharpening. This requires only `2.STR` in the source folder
+and FFmpeg with `atadenoise` and `bilateral` in addition to deblock,
+zscale and libx264.
+
+```sh
+python tools/prepare_fmv.py my-local-str my-intro --intro-only --smooth --compare
+```
+
+`--smooth` reduces block boundaries, averages similar pixels over five
+frames, and smooths low-contrast noise before Spline36 scaling. Title
+cards and the Autodoc skip the denoising steps. Both profiles retain
+the disc's picture cadence. Preview `my-intro/movies/2.mkv` directly.
+The tool writes to a new folder and leaves the player unchanged.
+To play from disc, keep `movies` next to the executable empty or move
+the replacement files to a backup folder while the game is closed.
+
 Use the output's movies directory next to the executable as described above.
 Preserve existing replacements separately, including MP4 files which take
 precedence. On Steam Deck the system FFmpeg works for direct Desktop Mode launches.
