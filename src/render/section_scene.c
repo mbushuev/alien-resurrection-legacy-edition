@@ -715,6 +715,206 @@ void section_prewarm(const uint8_t *ram,const uint16_t *vram) {
     }
 }
 
+// Some fixtures are only a luminous patch painted on the back of a
+// recess. There is no dynamic light in the guest list. Locate the patch
+// in MAP space and require a real perforated face between it and the
+// room. Never use screen brightness or the camera direction as evidence.
+typedef struct {
+    unsigned vertex[3], material, group;
+    float weight[3];
+    SectionLamp lamp;
+} Mount;
+enum { MAX_MOUNTS=1024 };
+static Mount mounts[MAX_MOUNTS];
+static unsigned mount_count;
+
+static float lamp_dot(const float a[3],const float b[3]) {
+    return a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
+}
+
+static void lamp_cross(float out[3],const float a[3],const float b[3]) {
+    for (int j=0;j<3;j++) out[j]=a[(j+1)%3]*b[(j+2)%3]-a[(j+2)%3]*b[(j+1)%3];
+}
+
+static bool perforated(const PanelSeed *s) {
+    // Both solid and transparent texels must occur INSIDE the face.
+    // Reject simple transparent borders, alpha decals and empty tiles.
+    unsigned rows=0;
+    uint64_t once=0,twice=0,columns=0,prev=0;
+    for (int i=5;i<59;i++) {
+        uint64_t bits=s->cut[2*i] | (uint64_t)s->cut[2*i+1]<<32;
+        // A vent can have slats along just one texture axis.
+        uint64_t change=i==5 ? 0 : (prev^bits)&UINT64_C(0x07ffffffffffffe0);
+        columns|=change&twice;
+        twice|=once&change;
+        once|=change;
+        prev=bits;
+        uint64_t edges=(bits^(bits>>1)) & UINT64_C(0x07fffffffffffff0);
+        if (edges) edges&=edges-1;
+        if (edges) edges&=edges-1;
+        if (edges && ++rows>=5) return true;
+    }
+    for (; columns; columns&=columns-1) if (++rows>=5) return true;
+    return false;
+}
+
+static bool pierces(const Mount *l,const float a[3],const float ab[3],const float ac[3]) {
+    float p[3],q[3],d[3];
+    lamp_cross(p,l->lamp.normal,ac);
+    float det=lamp_dot(ab,p);
+    if (fabsf(det)<1.e-3f) return false;
+    for (int j=0;j<3;j++) d[j]=l->lamp.pos[j]-a[j];
+    lamp_cross(q,d,ab);
+    float u=lamp_dot(p,d)/det, v=lamp_dot(q,l->lamp.normal)/det;
+    float t=lamp_dot(q,ac)/det;
+    return t>3.f && t<l->lamp.radius*.52f && u>=-.001f && v>=-.001f && u+v<=1.001f;
+}
+
+static void find_lamps(const uint8_t *ram,const Material *materials) {
+    mount_count=0;
+    unsigned map=addr(ram+0xa4758),atlas=0xb94c8+16*word(ram+0xa474c);
+    if (!valid(map,1,64) || !valid(atlas,MATERIALS,16)) return;
+    const uint8_t *h=ram+map;
+    unsigned vt=addr(h),tri=addr(h+4),quad=addr(h+8),nv=word(h+40),nt=word(h+42),nq=word(h+44);
+    if (vt!=map+64 || !valid(vt,nv,12) || !valid(tri,nt,20) || !valid(quad,nq,12) ||
+        tri!=vt+nv*12 || quad!=tri+nt*20 || nt+2*nq>SECTION_LIMIT) return;
+    bool screen[MATERIALS]={0}, found[MAX_MOUNTS]={0};
+    for (unsigned j=0;j<MATERIALS;j++)
+        if (materials[j].w) screen[j]=perforated(&materials[j].seed);
+    // Two linear passes at section admission. First recover bright cores
+    // from the original UVs. Then intersect their outward axes with the
+    // screens. Actual per-pixel visibility still uses *all* scene geometry.
+    for (int pass=0;pass<2;pass++) for (unsigned i=0;i<nt+nq;i++) {
+        bool four=i>=nt;
+        const uint8_t *poly=ram+(four ? quad+12*(i-nt) : tri+20*i);
+        unsigned id=word(poly+(four ? 8 : 6)), flags=word(poly+(four ? 10 : 18));
+        if ((id&15) || id/16>=MATERIALS || (flags&0x200)) continue;
+        const Material *m=materials+id/16;
+        const PanelSeed *s=&m->seed;
+        if (pass ? !screen[id/16] : (screen[id/16] || s->texels<8 || !word(ram+atlas+id+12))) continue;
+        const uint8_t *uv=four ? ram+atlas+id : poly+8;
+        for (unsigned half=0;half<=(unsigned)four;half++) {
+            float xyz[3][3],st[3][2];
+            unsigned at[3],k;
+            for (k=0;k<3;k++) {
+                unsigned corner=k+half,v=word(poly+corner*2);
+                if (v%3 || v/3>=nv) break;
+                at[k]=vt+4*v;
+                const uint8_t *texel=uv+(corner==3 ? 10 : 4*corner);
+                for (int j=0;j<3;j++)
+                    xyz[k][j]=(int16_t)word(ram+at[k]+2*j)-(k ? xyz[0][j] : 0);
+                for (int j=0;j<2;j++) st[k][j]=texel[j]+.5f-(k ? st[0][j] : 0);
+            }
+            if (k!=3) continue;
+            if (pass) {
+                for (unsigned n=0;n<mount_count;n++)
+                    if (!found[n] && pierces(mounts+n,xyz[0],xyz[1],xyz[2])) found[n]=true;
+                continue;
+            }
+            float det=st[1][0]*st[2][1]-st[1][1]*st[2][0];
+            if (fabsf(det)<.5f || mount_count==MAX_MOUNTS) continue;
+            float du=s->u-st[0][0],dv=s->v-st[0][1];
+            float a=(du*st[2][1]-dv*st[2][0])/det,b=(dv*st[1][0]-du*st[1][1])/det;
+            if (a<-.001f || b<-.001f || a+b>1.001f) continue;
+            Mount *l=mounts+mount_count;
+            lamp_cross(l->lamp.normal,xyz[1],xyz[2]);
+            float area=sqrtf(lamp_dot(l->lamp.normal,l->lamp.normal));
+            float width=sqrtf(s->texels*area/fabsf(det));
+            if (width<9.f || width>120.f) continue;
+            float sign=(((flags&0x4000)==0)^half) ? -1.f : 1.f;
+            for (int j=0;j<3;j++) {
+                l->lamp.normal[j]*=sign/area;
+                l->lamp.pos[j]=xyz[0][j]+a*xyz[1][j]+b*xyz[2][j]+1.5f*l->lamp.normal[j];
+                l->lamp.color[j]=s->rgb[j];
+            }
+            l->material=id;
+            l->lamp.radius=fminf(420.f,180.f+4.f*width);
+            memcpy(l->vertex,at,sizeof at);
+            l->weight[0]=1-a-b; l->weight[1]=a; l->weight[2]=b;
+            ++mount_count;
+        }
+    }
+    unsigned out=0;
+    for (unsigned i=0;i<mount_count;i++) if (found[i]) {
+        unsigned j=0;
+        for (;j<out;j++) {
+            float d[3];
+            for (int k=0;k<3;k++) d[k]=mounts[i].lamp.pos[k]-mounts[j].lamp.pos[k];
+            if (lamp_dot(d,d)<16.f) break;
+        }
+        if (j!=out) continue;
+        // Mirrored quarters of a single housing share a projector. Test
+        // against the first patch, not its neighbours, so a long row of
+        // individual lamps never collapses into one.
+        Mount *l=mounts+out;
+        *l=mounts[i];
+        l->group=out++;
+        for (unsigned k=0;k<l->group;k++) {
+            const Mount *a=mounts+k;
+            if (a->group!=k || a->material!=l->material ||
+                lamp_dot(a->lamp.normal,l->lamp.normal)<.995f) continue;
+            float d[3];
+            for (int b=0;b<3;b++) d[b]=a->lamp.pos[b]-l->lamp.pos[b];
+            if (fabsf(lamp_dot(d,l->lamp.normal))<2.f && lamp_dot(d,d)<108*108) {
+                l->group=k;
+                break;
+            }
+        }
+    }
+    mount_count=out;
+    // Put each group in a contiguous run once, outside the frame loop.
+    for (unsigned i=1;i<out;i++) {
+        Mount l=mounts[i];
+        unsigned j=i;
+        while (j && mounts[j-1].group>l.group) { mounts[j]=mounts[j-1]; --j; }
+        mounts[j]=l;
+    }
+}
+
+void section_raster_lamps(const uint8_t *ram,const uint16_t *vram) {
+    preview.used=0;
+    section_prewarm(ram,vram);
+    mount_count=0;
+    if (preview.used) find_lamps(ram,preview.entry);
+}
+
+unsigned section_lamps(const uint8_t *ram,const LightRooms *rooms,const float eye[3],
+                       SectionLamp *out,unsigned limit) {
+    unsigned count=0;
+    for (unsigned end=0;end<mount_count;) {
+        unsigned i=end++;
+        while (end<mount_count && mounts[end].group==mounts[i].group) ++end;
+        SectionLamp l=mounts[i].lamp;
+        float d[3],peak=0;
+        for (int j=0;j<3;j++) {
+            float v=0,p=0;
+            for (unsigned n=i;n<end;n++) {
+                const Mount *m=mounts+n;
+                p+=m->lamp.pos[j];
+                for (int k=0;k<3;k++)
+                    v+=m->lamp.color[j]*m->weight[k]*ram[m->vertex[k]+8+j];
+            }
+            l.pos[j]=p/(end-i);
+            d[j]=l.pos[j]-eye[j];
+            l.color[j]=v/(128.f*(end-i));
+            peak=fmaxf(peak,l.color[j]);
+        }
+        float dist=lamp_dot(d,d);
+        if (dist>=1280*1280 || !section_light_reachable(rooms,l.pos)) continue;
+        if (peak<=.18f) continue;
+        float fade=fminf(1.f,(1280.f-sqrtf(dist))/380.f);
+        l.power=fminf(1.f,(peak-.18f)*3.2f)*fade*fade*(3-2*fade);
+        l.score=l.power/(dist+128*128);
+        unsigned j=0;
+        while (j<count && out[j].score>=l.score) ++j;
+        if (j>=limit) continue;
+        if (count<limit) ++count;
+        for (unsigned k=count-1;k>j;k--) out[k]=out[k-1];
+        out[j]=l;
+    }
+    return count;
+}
+
 // Only one MAP is loaded, like the thin-layer cache below. Keep atlas
 // indices, never pointers into decoded cache entries or guest memory.
 typedef struct {
@@ -878,6 +1078,7 @@ SectionTree *section_build(const uint8_t *ram, const uint16_t *vram,
 
 SectionTree *section_rebuild(SectionScratch *scratch, const uint8_t *ram, const uint16_t *vram,
                              SectionStats *s, SectionEmitter emit, bool hardware) {
+    mount_count=0;
     *s=(SectionStats){0};
     unsigned map=addr(ram+0xa4758);
     if (!valid(map,1,64)) return NULL;
@@ -994,6 +1195,7 @@ SectionTree *section_rebuild(SectionScratch *scratch, const uint8_t *ram, const 
     // flag in u.path.x. Glass and particles have a separate local BVH.
     s->nodes=hardware ? 1u : ray_scene_index(tree->node,tree->face,tree->face,count,true);
     if (!s->nodes) goto fail;
+    find_lamps(ram,mat);
     if (emit) section_lights(ram,emit);
     free(mat);
     free(raw);

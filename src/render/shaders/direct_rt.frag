@@ -122,6 +122,28 @@ void main() {
             delta+=l.axis.xyz*clamp(t,0.0,1.0);
         }
         float d2=dot(delta,delta);
+        // Five fixed points on a small emitting disk, in the housing
+        // plane. A single bit here would project two hard pinhole patterns
+        // across the room. Reuse high mask bits, with no extra attachment.
+        if (l.rgb.w<0.0 && !beam) {
+            if (d2<1. || d2>=.8*l.pos.w*l.pos.w || dot(delta,N)<=0. ||
+                dot(-delta,l.axis.xyz)<.64*sqrt(d2)) continue;
+            vec3 axis=normalize(l.axis.xyz);
+            vec3 a=normalize(cross(axis,abs(axis.y)<.94 ? vec3(0,1,0) : vec3(0,0,1)));
+            vec3 b=cross(axis,a);
+            float r=clamp(l.pos.w*.009,1.25,3.2);
+            a*=r;
+            b*=r;
+            uint open=0u;
+            for (int j=0;j<5;j++) {
+                vec3 v=delta;
+                if (j<4) v+=((j&1)==0 ? a : -a)+((j&2)==0 ? b : -b);
+                float len=length(v);
+                if (blocker(start,v/len,len-.55)<=0.) open++;
+            }
+            mask.z|=open<<(10u+3u*(uint(-l.rgb.w)-1u));
+            continue;
+        }
         // A missing bit means visible. Test the extra glossy annulus
         // too, or a wall beyond the diffuse radius becomes transparent.
         if(d2<1.0 || d2>=(beam ? 1.0 : u.grid.z)*l.pos.w*l.pos.w || dot(delta,N)<0.0) continue;

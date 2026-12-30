@@ -1552,7 +1552,10 @@ static void prepare_section(const Stage6FrameState *s) {
     H.direct_count=H.path_count=H.probe_phase=0;
     ray_scene_reset();
     H.retry_frame=g_gpu_flip_counter+60;
-    if (!want) return;
+    if (!want) {
+        if (usa) section_raster_lamps(g_ram,g_vram);
+        return;
+    }
     uint64_t start=SDL_GetTicksNS();
     SectionStats *st=&H.section_stats;
     SectionTree *tree=section_rebuild(&H.section_scratch,g_ram,g_vram,st,section_emitter,g_rt_hardware);
@@ -1706,7 +1709,6 @@ static void collect_panels(int page) {
     }
     bool advance=H.panel_frame!=g_gpu_flip_counter;
     H.panel_frame=g_gpu_flip_counter;
-    prepare_section(s);
     uint32_t rooms=stage6_connected_rooms();
     bool opened=(rooms & H.panel_rooms) && (rooms & ~H.panel_rooms);
     if (advance) H.panel_rooms=rooms;
@@ -3189,8 +3191,11 @@ static void flush_draws(void) {
                 else has_weapon = true;
             }
         }
-        if (use_s6_any)
+        if (use_s6_any) {
+            if (g_contrast_lighting && !g_disable_room_relight)
+                prepare_section(stage6_get_frame());
             stage6_sync_camera_lights();
+        }
     }
     // Only the blended pass owns these vertex ranges. The solid part
     // of a mixed PS1 sprite shares them. Tint once, after saving the

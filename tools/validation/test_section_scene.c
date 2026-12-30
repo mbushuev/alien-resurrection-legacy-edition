@@ -146,6 +146,101 @@ static void pointer32(uint8_t *p,unsigned v) {
     write16(p+2,0x8000|(v>>16));
 }
 
+// Two quads in a synthetic alcove. A luminous patch straddles the
+// diagonal, so the two triangles must contribute exactly one source.
+static void test_recess(void) {
+    enum { MAP=0x10000,V=MAP+64,Q=V+8*12,SPLIT=V+12*12 };
+    uint8_t *m=calloc(1,1<<21);
+    assert(m);
+    pointer32(m+0xa4758,MAP);
+    pointer32(m+MAP,V);
+    pointer32(m+MAP+4,Q);
+    pointer32(m+MAP+8,Q);
+    pointer32(m+MAP+32,SPLIT+36);
+    write16(m+MAP+40,8);
+    write16(m+MAP+44,2);
+    write16(m+MAP+50,1);
+    for (unsigned face=0;face<2;face++) {
+        uint8_t *q=m+Q+12*face,*uv=m+0xb94c8+16*face;
+        write16(q+8,16*face);
+        write16(q+10,0x4000);
+        write16(uv+6,256);
+        write16(uv+12,1);
+        for (unsigned j=0;j<4;j++) {
+            unsigned vertex=face*4+j;
+            uint8_t *p=m+V+vertex*12,*t=uv+(j==3 ? 10 : j*4);
+            write16(q+j*2,vertex*3);
+            write16(p,(j&1)*128);
+            write16(p+2,(j>>1)*128);
+            write16(p+4,face*32);
+            memset(p+8,90,3);
+            t[0]=face*64+(j&1)*63;
+            t[1]=(j>>1)*63;
+        }
+    }
+    LightRooms rooms={0};
+    SectionLamp lamp;
+    float eye[3]={64,64,200};
+    for (int axis=0;axis<3;axis++) {
+        for (int y=0;y<64;y++) for (int x=0;x<64;x++) {
+            vram[1024*y+x]=x>=24 && x<40 && y>=24 && y<40 ? 0x7fff : 0x8421;
+            vram[1024*y+64+x]=(axis==2 || ((axis ? y : x)&4)) ? 0x8421 : 0;
+        }
+        section_raster_lamps(m,vram);
+        unsigned want=axis==2 ? 0 : 1;
+        assert(section_lamps(m,&rooms,eye,&lamp,1)==want);
+        SectionStats st;
+        SectionTree *tree=section_build(m,vram,&st,NULL,true);
+        assert(tree);
+        free(tree);
+        SectionLamp pair[2];
+        assert(section_lamps(m,&rooms,eye,pair,2)==want);
+        if (!want) continue;
+        assert(fabsf(lamp.pos[0]-64)<.01f && fabsf(lamp.pos[1]-64)<.01f);
+        assert(lamp.normal[2]>.99f && lamp.pos[2]>0 && lamp.pos[2]<3);
+        assert(!section_lamps(m,&rooms,eye,&lamp,0));
+        for (int j=0;j<4;j++) memset(m+V+12*j+8,0,3);
+        assert(!section_lamps(m,&rooms,eye,&lamp,1));
+        for (int j=0;j<4;j++) memset(m+V+12*j+8,90,3);
+        write16(m+Q+10,0);
+        section_raster_lamps(m,vram);
+        assert(!section_lamps(m,&rooms,eye,&lamp,1));
+        write16(m+Q+10,0x4000);
+
+        // Split this one fixture into two neighbouring identical
+        // panels. They must share a single light at the housing centre.
+        write16(m+MAP+44,3);
+        write16(m+MAP+40,12);
+        pointer32(m+MAP+4,SPLIT);
+        pointer32(m+MAP+8,SPLIT);
+        memcpy(m+SPLIT,m+Q,24);
+        memcpy(m+SPLIT+24,m+Q,12);
+        for (unsigned j=0;j<4;j++) {
+            uint8_t *p=m+V+12*j;
+            memcpy(m+V+96+12*j,p,12);
+            write16(p,(j&1)*64);
+            write16(m+V+96+12*j,64+(j&1)*64);
+            write16(m+SPLIT+24+2*j,3*(j+8));
+        }
+        section_raster_lamps(m,vram);
+        assert(section_lamps(m,&rooms,eye,pair,2)==1);
+        assert(fabsf(pair[0].pos[0]-64)<.01f);
+        tree=section_build(m,vram,&st,NULL,true);
+        assert(tree);
+        free(tree);
+        assert(section_lamps(m,&rooms,eye,pair,2)==1);
+        assert(fabsf(pair[0].pos[0]-64)<.01f);
+        for (unsigned j=0;j<4;j++) write16(m+V+12*j,(j&1)*128);
+        memcpy(m+Q,m+SPLIT,24);
+        write16(m+MAP+44,2);
+        write16(m+MAP+40,8);
+        pointer32(m+MAP+4,Q);
+        pointer32(m+MAP+8,Q);
+    }
+    free(m);
+    memset(vram,0,sizeof vram);
+}
+
 // Small rigid triangle with interleaved signed positions and normals.
 // Exercise matching independently of a disc image or a live renderer.
 static void test_skin(void) {
@@ -597,6 +692,7 @@ int main(int argc, char **argv) {
     PanelSeed seed=texcache_proxy(grille,64,64,0,0);
     for (unsigned i=0;i<64*64;i++)
         assert(((seed.cut[i/32]>>(i%32))&1u)==(i/64!=i%64));
+    test_recess();
     test_skin();
     test_water();
     test_openings();

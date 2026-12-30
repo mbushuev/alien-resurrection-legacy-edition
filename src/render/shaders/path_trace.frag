@@ -30,6 +30,9 @@ vec3 direct_sample(vec3 x,vec3 n,float r,vec3 wo,vec3 pigment,bool character) {
     float total=0.0, distance_to_light=0.0;
     for (int i=0;i<int(u.reuse.x);i++) {
         Emitter l=u.source[i];
+        // Baked fixtures redistribute existing irradiance in the world
+        // pass. Do not add a second, unbounded point light to the bounce.
+        if (l.rgb.w<0.) continue;
         vec3 delta=l.pos.xyz-x;
         bool beam=l.axis.w>0.0;
         if (l.axis.w<0.0)

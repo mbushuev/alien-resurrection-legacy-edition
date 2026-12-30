@@ -72,6 +72,7 @@ layout(std140, set = 3, binding = 0) uniform Stage6FragUni {
 #include "world_texel.glsl"
 
 const uint LIGHT_ACTIVE      = 1u;
+const uint LIGHT_RECESS     = 32u;
 const uint LIGHT_EFFECT      = 16u;
 const uint LIGHT_SEGMENT     = 8u;
 const uint LIGHT_CAST_SHADOW = 4u;
@@ -305,7 +306,7 @@ float source_visibility(VisibilityGroup g, uint id) {
     return 1.0-dot(g.weights,bits)/max(g.sum,0.001);
 }
 
-float room_visibility(vec3 ray, vec3 N, float radius, uint slot) {
+float room_visibility(vec3 ray, vec3 N, float radius, uint slot, float spread) {
     mat3 basis = transpose(mat3(u.cube_axis[0].xyz, u.cube_axis[1].xyz, u.cube_axis[2].xyz));
     ray = basis * ray;
     // Inverse transpose of the scaled rotation in the room pass.
@@ -336,7 +337,7 @@ float room_visibility(vec3 ray, vec3 N, float radius, uint slot) {
     if ((LIGHT_FLAGS & F_CONTRAST) == 0u) return visibility;
     // Keep room-light filtering in the same cubemap face.
     for (int i=0; i<4; ++i) {
-        vec2 off = vec2((i&1)!=0 ? 0.73 : -0.73, (i&2)!=0 ? 0.73 : -0.73);
+        vec2 off = vec2((i&1)!=0 ? spread : -spread, (i&2)!=0 ? spread : -spread);
         vec2 p = clamp(st + off,vec2(0.0),vec2(size-1.001));
         vec4 z4 = textureGather(room_map,(origin + floor(p) + 1.0)/atlas);
         visibility += filtered_visibility(blockers(z4,st,p-st,receiver,slope),p);

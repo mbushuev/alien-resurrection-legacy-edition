@@ -32,6 +32,34 @@ bool beam = (L.flags & LIGHT_CAST_SHADOW) != 0u;
 bool projected = beam && (!contrast || weapon);
 vec3 incident = projected ? to_light : to_light * metric;
 float d2 = dot(incident, incident);
+// A recessed fixture has its diffuse pool painted into the vertices.
+// Redistribute only that pool, preserving the indirect light in the
+// bars. Its normal is the housing axis, not the camera or mirror ray.
+if ((L.flags & LIGHT_RECESS) != 0u) {
+    if (weapon || semi || d2<1e-6 || d2>=L.radius*L.radius || (!traced && L.shadow_slot==0u)) continue;
+    vec3 wi=incident*inversesqrt(d2);
+    float facing=dot(-wi,normalize(L.dir*metric));
+    float incidence=dot(surface_n,wi);
+    if (facing<.64 || incidence<=0.) continue;
+    float vis;
+    if (traced) {
+        if (group_index!=2u) {
+            group_index=2u;
+            group=gather_group(screen,pos.z,dz,rejectMask,group_index);
+        }
+        if (group.sum<=.001) continue;
+        uint shift=10u+3u*(uint(-L.cos_inner)-1u);
+        vis=dot(group.weights,vec4((group.masks>>shift)&7u))*(.2/group.sum);
+    } else vis=room_visibility(-to_light,Ng,L.radius,L.shadow_slot,2.25);
+    float cone=smoothstep(.64,.995,facing);
+    float range=1.-smoothstep(.06,.80,d2/(L.radius*L.radius));
+    float gain=L.intensity*cone*range*smoothstep(.025,.22,incidence)*(1.-self_lit);
+    vec3 hue=L.color/max(.25,max(L.color.r,max(L.color.g,L.color.b)));
+    vec3 pool=room_base*gain;
+    lit_diff+=pool*(.38*vis*mix(vec3(1),hue,.6));
+    blocked_room+=pool*(.29*(1.-vis));
+    continue;
+}
 bool area_light = contrast && (LIGHT_FLAGS & F_REFLECTIONS) != 0u &&
                   !beam && !weapon && !organic && textured && !semi && !marking && finish>.055;
 if (d2 >= (area_light ? 4.0 : 1.0)*L.radius*L.radius || d2 < 1e-6) continue;
@@ -143,7 +171,7 @@ if (beam) {
             // Missing plane coverage is unknown, not a clear path. Fade
             // only the extra pulse on silhouettes and newly exposed seams.
             if (effect) vis*=smoothstep(0.0,0.22,group.sum);
-        } else vis=room_visibility(-to_light, Ng, L.radius, L.shadow_slot);
+        } else vis=room_visibility(-to_light, Ng, L.radius, L.shadow_slot,0.73);
         // The guest already mixed the diffuse light into the
         // vertices. Remove only a bounded estimate in the
         // source's colour channels. Never darken the torch.

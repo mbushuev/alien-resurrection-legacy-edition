@@ -679,6 +679,7 @@ uint32_t stage6_smoke_rgb(unsigned page,unsigned clut,const float pos[3],
             v[j]=(p[j]-l->pos[j])*m;
             axis[j]=l->dir[j]*m;
         }
+        if (l->flags&STAGE6_LIGHT_RECESS) continue;
         if (l->flags&STAGE6_LIGHT_SEGMENT) {
             float t=fminf(1,fmaxf(0,vec3_dot(axis,v)/fmaxf(.001f,vec3_dot(axis,axis))));
             for (int j=0;j<3;j++) v[j]-=axis[j]*t;
@@ -699,6 +700,49 @@ uint32_t stage6_smoke_rgb(unsigned page,unsigned clut,const float pos[3],
         result|=(uint32_t)fminf(255,.5f+base*(1+.34f*sum[j]/(1+sum[j])))<<(8*j);
     }
     return result;
+}
+
+// Reconstruct only the missing direct term. Prefer live guest lamps
+// (including tube endpoints) and leave the beam and effects in their slots.
+static void collect_recessed_lamps(void) {
+    // The final twelve bits of mask.z carry four 3-bit coverage counts
+    // instead of binary flags. Never steal a bit from a native light.
+    if (S6.light_count>50) return;
+    SectionLamp lamps[STAGE6_ROOM_SHADOWS];
+    float eye[3];
+    for (int j=0;j<3;j++) eye[j]=S6.view_to_world[j][3]+S6.eye_z*S6.view_to_world[j][2];
+    unsigned count=section_lamps(g_ram,&light_rooms,eye,lamps,STAGE6_ROOM_SHADOWS);
+    for (unsigned i=0;i<count && S6.light_count<STAGE6_MAX_LIGHTS;i++) {
+        SectionLamp *f=lamps+i;
+        bool duplicate=false;
+        for (unsigned k=0;k<g_raw_light_count;k++) {
+            const RawWorldLight *r=g_raw_lights+k;
+            float v[3];
+            for (int j=0;j<3;j++) v[j]=f->pos[j]-r->pos[j];
+            if (r->segment) {
+                float t=vec3_dot(v,r->span)/fmaxf(1.f,vec3_dot(r->span,r->span));
+                for (int j=0;j<3;j++) v[j]-=r->span[j]*fminf(1.f,fmaxf(0.f,t));
+            }
+            if (vec3_dot(v,v)<48*48) { duplicate=true; break; }
+        }
+        if (duplicate) continue;
+        Stage6GpuLight l={0};
+        for (int j=0;j<3;j++) {
+            l.pos[j]=vec3_dot(g_camera.view[j],f->pos)+g_camera.view[j][3];
+            l.color[j]=f->color[j];
+            l.dir[j]=vec3_dot(g_camera.view[j],f->normal);
+        }
+        l.radius=f->radius*S6.world_to_gte_scale;
+        if (l.pos[2]<-l.radius) continue;
+        l.flags=STAGE6_LIGHT_ACTIVE|STAGE6_LIGHT_RECESS;
+        // Negative inner cosine marks an area sample group on point
+        // emitters. The outer cone field is unused on point lights.
+        l.cos_inner=-(float)(i+1);
+        l.intensity=f->power;
+        S6.lights[S6.light_count++]=l;
+        if (g_trace_lighting) LOGI("recess","%u %.1f %.1f %.1f %.3f %.3f %.3f %.3f",
+            (unsigned)g_gpu_flip_counter,f->pos[0],f->pos[1],f->pos[2],l.color[0],l.color[1],l.color[2],l.intensity);
+    }
 }
 
 void stage6_sync_camera_lights(void) {
@@ -829,6 +873,9 @@ void stage6_sync_camera_lights(void) {
                 !auriga_reference && !g_disable_room_relight;
     if (light_smoke && g_dynamic_shadows && !g_disable_room_shadows) collect_effect_lights();
     else last_count=0;
+    if (valid && g_region==REGION_USA && g_contrast_lighting && !auriga_reference &&
+        !g_disable_room_relight && g_dynamic_shadows && !g_disable_room_shadows)
+        collect_recessed_lamps();
     select_room_shadows();
     if (g_trace_lighting)
         LOGI("light", "%u %u %u %u %u", (unsigned)g_gpu_flip_counter,
