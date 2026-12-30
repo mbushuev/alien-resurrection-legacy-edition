@@ -30,7 +30,13 @@ vec3 interface_waves(vec2 p,float seconds) {
     vec2 c=cos(phase);
     float chop=smoothstep(-.56,.76,wave.z);
     wave.xy*=1.10+.33*chop;
+    // Break up parallel highlights on the long swells. Reuse the same
+    // phase in the ray, reflection, surface and refraction passes.
+    vec2 cap=sin(p.x*vec2(.051,-.069)+p.y*vec2(.087,.034)
+                 +seconds*vec2(1.36,-1.01)+wave.z*2.8);
     wave.xy+=mat2(.026,.013,-.011,.022)*c*(.32+.68*chop);
+    wave.xy+=mat2(.018,.031,-.025,.012)*cap;
+    wave.z+=.16*cap.x+.12*cap.y;
     return wave;
 }
 
@@ -39,17 +45,17 @@ vec3 interface_waves(vec2 p,float seconds) {
 // leaves the actual geometry on the far side visible in both directions.
 vec4 pool_surface(vec3 baked) {
     vec3 metric=vec3(1,max(.5,u.metric_y),1);
-    vec3 V=normalize((vec3(0,0,u.eye_z)-v_view_pos.xyz)*metric);
+    vec3 V=normalize(-v_view_pos.xyz*metric);
     mat3 basis=mat3(u.cube_axis[0].xyz,u.cube_axis[1].xyz,u.cube_axis[2].xyz);
     vec3 ripple=interface_waves(v_world_pos.xz,u.fluid.x);
     vec3 N=normalize((basis*vec3(ripple.x,1,ripple.y))/metric);
     if(dot(N,V)<0.) N=-N;
     float nv=clamp(dot(V,N),0.,1.);
-    float under=u.fluid.y;
+    float under=(u.flags&F_WATER_PLANE)!=0u ? smoothstep(-4.,4.,u.fluid.y) : float(u.fluid.y>0.);
     float fresnel=.021+.979*pow(1.-nv,5.);
     // Critical cone for water to air. Keep the return soft at the
     // limit of the low-poly mesh, without blacking out the ceiling.
-    float internal=under*(1.-smoothstep(.56,.75,nv));
+    float internal=under*(1.-smoothstep(.59,.74,nv));
     vec3 source=vec3(0);
     uint mask=u.cell_count>0u ? room_light_set(v_world_pos) : 0xffffffffu;
     for(uint i=0u;i<min(64u,u.light_count);++i) {
@@ -79,9 +85,17 @@ vec4 pool_surface(vec3 baked) {
     // enough to see the actual submerged structure through the sheet.
     float crest=smoothstep(.14,.86,ripple.z);
     float slope=smoothstep(.028,.125,length(ripple.xy));
-    vec3 film=vec3(.63,.88,.96)*sqrt(fill)*(.081+.23*angle)
-             *(.66+.29*ripple.z+.74*crest+1.16*crest*slope);
-    float opacity=clamp(.11+.57*fresnel+.23*internal,.08,.68);
-    return vec4(film+source/(1.+1.6*source),opacity);
+    float clear=under-internal;
+    float glint=smoothstep(.062,.143,length(ripple.xy))*crest;
+    vec3 film=vec3(.63,.88,.96)*sqrt(fill)*(.065+.20*angle)
+             *(.61+.32*ripple.z+.66*crest+1.03*crest*slope+.84*glint);
+    float separation=(u.flags&F_WATER_PLANE)!=0u ? smoothstep(0.,32.,abs(u.fluid.y)) : 1.;
+    // A crest directly on the lens must not turn into a screen-sized flare.
+    film*=(1.-.58*clear)*mix(.14,1.,separation);
+    float opacity=clamp(.087+.52*fresnel+.18*internal-.056*clear,.03,.61);
+    // At the crossing the clipped sheet can occupy nearly the entire
+    // lens with one wave sample. Keep its distant edge, fade the near cap.
+    float edge=smoothstep(1.,28.,length(v_view_pos.xyz*metric)*u.fluid.z);
+    return edge*vec4(film+source/(1.+1.6*source)*mix(.40,1.,separation),opacity);
 }
 #endif

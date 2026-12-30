@@ -12,6 +12,8 @@ enum {
     COAT_ORGANIC = 0x1a00u
 };
 void section_coatings(const uint8_t *ram);
+// Nearest validated liquid sheet covering the projection origin in XZ.
+bool section_water_level(const float eye[3],float *height);
 bool section_skin_face(unsigned page,unsigned palette,const uint16_t uv[3],
                        const float edges[3],float pos[3][3],float normals[3][3],unsigned *zone);
 unsigned section_coating(unsigned page,unsigned palette,unsigned rect);

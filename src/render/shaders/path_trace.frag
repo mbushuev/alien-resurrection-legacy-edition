@@ -209,8 +209,8 @@ void main() {
     float weight=coat*(mix(.023,.117,polish)+mix(.038,.225,polish)*pow(1.0-nv,5.0));
     if (pool) {
         float f=.021+.979*pow(1.-nv,5.);
-        float tir=(1.-smoothstep(.56,.75,nv))*u.liquid.y;
-        weight=.052+.54*f+.22*tir;
+        float tir=(1.-smoothstep(.59,.74,nv))*u.liquid.y;
+        weight=(.052+.54*f+.22*tir-.035*(u.liquid.y-tir))*smoothstep(1.,28.,length(pos-pivot()));
     }
     // Fresnel of a clear fluid on dark tissue. Share the existing
     // glossy path, including occluders outside the view.

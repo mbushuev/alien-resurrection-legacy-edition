@@ -18,6 +18,7 @@ layout(set = 3, binding = 0) uniform DUni {
     vec4 levels; // peak nits, paper white nits, knee, near black multiplier
     vec4 gain;   // manual linear exposure, normalized camera matte
     vec4 warp[32]; // original underwater offsets at four-line intervals
+    vec4 water_ray; // page-space ray Y coefficients, signed camera depth
 } u;
 #include "common.glsl"
 
@@ -233,6 +234,14 @@ vec2 underwater_uv(vec2 uv) {
     vec2 shift=mix(p,q,fract(line));
     vec2 border=min(uv,1.-uv);
     float fade=smoothstep(.0,.034,min(border.x,border.y));
+    // Only the short column in front of the lens contributes to
+    // camera wobble. Dry rays through the sheet keep their own refraction.
+    if (u.water_ray.w>0.) {
+        vec2 page=vec2(mod(u.rect.x,384.),u.rect.y)+uv*u.rect.zw;
+        float rise=dot(u.water_ray.xyz,vec3(page,1.));
+        float wet=u.water_ray.w/max(.001,rise);
+        fade*=smoothstep(0.,24.,u.water_ray.w)*smoothstep(0.,72.,wet);
+    }
     vec2 sample_uv=uv-.68*shift*fade/u.rect.zw;
     if ((u.fx&2u)!=0u) {
         vec2 origin=vec2(mod(u.rect.x,384.),u.rect.y);

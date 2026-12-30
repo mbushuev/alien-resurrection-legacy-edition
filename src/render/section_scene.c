@@ -163,6 +163,31 @@ static struct {
     struct Tile { unsigned page, palette, lo, hi, next, kind; } tile[512];
 } coatings;
 
+// Keep separate footprints. Two pools using the same moving atlas cell
+// can have different heights or a dry corridor between them.
+static struct {
+    unsigned count;
+    uint8_t hits[MATERIALS];
+    struct WaterTile { int16_t x0,z0,x1,z1,y; uint16_t material; } tiles[2048];
+} pools;
+
+bool section_water_level(const float eye[3],float *height) {
+    float best=1e9f;
+    bool found=false;
+    for (unsigned i=0;i<pools.count;i++) {
+        const struct WaterTile *t=pools.tiles+i;
+        if (pools.hits[t->material]<4 ||
+            eye[0]<t->x0-1 || eye[0]>t->x1+1 || eye[2]<t->z0-1 || eye[2]>t->z1+1) continue;
+        float distance=fabsf(eye[1]-t->y);
+        if (distance<best) {
+            best=distance;
+            *height=t->y;
+            found=true;
+        }
+    }
+    return found;
+}
+
 static void add_coating(const uint8_t *uv,unsigned kind) {
     unsigned page=word(uv+6)&0x19f, palette=word(uv+2)&0x7fff;
     if (coatings.count>=512 || page>=256) return;
@@ -360,6 +385,8 @@ void section_coatings(const uint8_t *ram) {
     coatings.models=0;
     memset(coatings.head,0,sizeof coatings.head);
     coatings.count=0;
+    pools.count=0;
+    memset(pools.hits,0,sizeof pools.hits);
     unsigned first_map=word(ram+0xa474c);
     if (first_map>MATERIALS) return;
     unsigned seen=0;
@@ -388,23 +415,31 @@ void section_coatings(const uint8_t *ram) {
     unsigned nv=word(ram+map+40),nq=word(ram+map+44);
     unsigned v=addr(ram+map),q=addr(ram+map+8);
     if (v!=map+64 || !valid(v,nv,12) || !valid(q,nq,12)) return;
-    unsigned char count[MATERIALS]={0};
     for (unsigned i=0;i<nq;i++) {
         const uint8_t *f=ram+q+i*12;
         if (word(f+10)!=0x4200) continue;
         unsigned id=word(f+8);
-        if ((id&15) || id/16>=MATERIALS || count[id/16]>=4) continue;
+        if ((id&15) || id/16>=MATERIALS) continue;
         const uint8_t *uv=ram+0xb94c8+first_map*16+id;
         if (word(uv+12) || (word(uv+6)&96)!=32) continue;
-        unsigned k,y=0;
+        unsigned k;
+        struct WaterTile tile={INT16_MAX,INT16_MAX,INT16_MIN,INT16_MIN,0,id/16};
         for (k=0;k<4;k++) {
             unsigned corner=word(f+2*k);
             if (corner%3 || corner/3>=nv) break;
-            unsigned h=word(ram+v+corner*4+2);
-            if (k && h!=y) break;
-            y=h;
+            const uint8_t *point=ram+v+corner*4;
+            int16_t x=word(point),y=word(point+2),z=word(point+4);
+            if (k && y!=tile.y) break;
+            tile.y=y;
+            if (tile.x0>x) tile.x0=x;
+            if (tile.x1<x) tile.x1=x;
+            if (tile.z0>z) tile.z0=z;
+            if (tile.z1<z) tile.z1=z;
         }
-        if (k==4 && ++count[id/16]==4) add_coating(uv,COAT_WATER);
+        if (k!=4 || tile.x0==tile.x1 || tile.z0==tile.z1) continue;
+        if (pools.hits[id/16]<4 && ++pools.hits[id/16]==4) add_coating(uv,COAT_WATER);
+        if (pools.count<sizeof pools.tiles/sizeof pools.tiles[0])
+            pools.tiles[pools.count++]=tile;
     }
 }
 

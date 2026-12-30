@@ -13,7 +13,7 @@ layout(set = 3, binding = 0, std140) uniform Lens {
     vec4 cam;
     vec4 enable; // inverse room fade distance (zero disables geometry), lens, pixel aspect correction, bounce
     vec4 world[3];
-    vec4 fluid;
+    vec4 fluid; // time, depth below surface in MAP units, lamp intensity, surface present
 } u;
 
 float edge(vec2 p) {
@@ -143,7 +143,9 @@ float water_slope() {
     vec2 page=u.rect.xy+u.rect.zw*v_uv;
     vec4 p=vec4(vec3((page-u.cam.xy)/u.cam.zw,1.)*r.w,1.);
     vec2 xz=vec2(dot(u.world[0],p),dot(u.world[2],p));
-    vec2 slope=interface_waves(xz,u.fluid.x).xy;
+    float farSheet=smoothstep(1.,28.,length(vec3(dot(u.world[0].xyz,p.xyz),
+        dot(u.world[1].xyz,p.xyz),dot(u.world[2].xyz,p.xyz))));
+    vec2 slope=interface_waves(xz,u.fluid.x).xy*farSheet;
     vec2 across=normalize(vec2(u.world[0].x,u.world[2].x)+vec2(.00001,0));
     vec2 offset=vec2(dot(across,slope),dot(vec2(-across.y,across.x),slope));
     vec2 code=round(clamp(offset*99.+15.,0.,30.));
@@ -187,12 +189,16 @@ vec3 bubbles() {
     vec3 eye=vec3(u.world[0].w,u.world[1].w,u.world[2].w);
     float limit=length(world);
     vec3 dir=world/max(.001,limit);
+    // A receiver may be on the other side of the sheet, or its
+    // near-clipped water quad may be absent. Never spawn air above it.
+    if (dir.y>0.) limit=min(limit,u.fluid.y/dir.y);
+    if (limit<=5.) return vec3(0.);
     vec3 right=normalize(vec3(dir.z,0,-dir.x)+vec3(.00001,0,0));
     vec3 up=cross(dir,right);
     vec3 inv=1./mix(dir,vec3(.00001),lessThan(abs(dir),vec3(.00001)));
     float total=0.;
     for(int k=0;k<2;k++) {
-        float cell=k==0 ? 28. : 48.;
+        float cell=k==0 ? 24. : 43.;
         float farT=cell*3.9;
         vec3 current=k==0 ? vec3(1.7,14.,-2.4) : vec3(3.2,26.,-.8);
         vec3 org=eye-current*u.fluid.x+float(k)*115.4;
@@ -208,13 +214,16 @@ vec3 bubbles() {
                 vec2 drift=sin(seed.xy*32.+u.fluid.x*(vec2(1.45,1.1)+seed.zy*.92));
                 delta.xz+=.046*cell*drift;
                 delta.y+=.024*cell*drift.y;
-                float radius=cell*mix(.0054,.013,seed.x*seed.x);
+                // Let rising pockets alternate with relatively quiet gaps.
+                // Vary the number of beads without growing their angular cap.
+                float plume=.5+.5*sin(.82*id.x+.59*id.z+.24*id.y);
+                float radius=cell*mix(.0057,.014,seed.x*seed.x);
                 total+=bubble(delta,dir,right,up,radius,limit,farT);
-                if(seed.y>=.45) {
+                if(seed.y>=.62-.52*plume) {
                     vec3 tail=vec3((seed.z-.5)*.16,-.08-.059*seed.x,(seed.y-.5)*.14);
                     tail.xz-=.032*drift;
                     total+=bubble(delta+cell*tail,dir,right,up,radius*.67,limit,farT);
-                    if(seed.z>.39) {
+                    if(seed.z>.62-.46*plume) {
                         tail.xz=-tail.zx;
                         tail.y*=.53+.14*drift.x;
                         total+=bubble(delta+cell*tail,dir,right,up,radius*.59,limit,farT);
@@ -230,9 +239,9 @@ vec3 bubbles() {
     }
     float beam=1.-smoothstep(.03,.47,length((v_uv-.5)*vec2(1.6,1)));
     vec3 sky=textureLod(world_color,page/vec2(384,240),0).rgb;
-    vec3 light=vec3(.097,.15,.16)+min(.43,.39*u.fluid.z)*beam*vec3(.81,.94,1.)
+    vec3 light=vec3(.125,.185,.20)+min(.43,.39*u.fluid.z)*beam*vec3(.81,.94,1.)
                +.31*min(sky,vec3(.71));
-    return light*total/(1.+.29*total);
+    return light*total/(1.+.29*total)*smoothstep(0.,6.,u.fluid.y);
 }
 
 void main() {

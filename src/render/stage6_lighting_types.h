@@ -36,6 +36,8 @@ extern "C" {
 #define STAGE6_F_CONTRAST        (1u << 6)
 #define STAGE6_F_ENABLE_BOUNCE   (1u << 5)
 #define STAGE6_F_DITHER_PS1      (1u << 4)
+#define STAGE6_F_WATER_PLANE     (1u << 10)
+#define STAGE6_F_WATER_TINT      (1u << 11)
 
 /* Vertex Uniform Buffer (set = 1, binding = 0) — 192 bytes, std140 */
 typedef struct Stage6VertUniform {
@@ -78,7 +80,7 @@ typedef struct Stage6FragUniform {
     uint32_t cell_count;      /* +0x48 */
     float lamp_tan_half;      /* +0x4C */
     float cube_axis[3][4];    /* +0x50: view to local shadow axes */
-    float fluid[4];          /* phase, immersed, view to world scale, reserved */
+    float fluid[4];          /* phase, signed depth, view scale, water level (gun pass uses Z/W for pivot and lamp count) */
 } Stage6FragUniform;
 
 #define STAGE6_LAMP_NEAR 2.0f

@@ -62,7 +62,7 @@ layout(std140, set = 3, binding = 0) uniform Stage6FragUni {
     uint cell_count;
     float lamp_tan_half;
     vec4 cube_axis[3];
-    vec4 fluid;
+    vec4 fluid; // time, signed camera depth (+ underwater), inverse scale, sheet Y
 #ifndef TRACED_WORLD
     vec4 lamps[20]; // five PanelLight rectangles, count in fluid.w
 #endif
@@ -81,6 +81,8 @@ const uint F_ENABLE_SHADOWS  = 2u;
 const uint F_ENABLE_SPECULAR = 4u;
 const uint F_ENABLE_FOG      = 8u;
 const uint F_CONTRAST = 64u;
+const uint F_WATER_PLANE = 1024u; // read u.flags even on specialized traced pipelines
+const uint F_WATER_TINT = 2048u;
 const uint F_REFLECTIONS = 128u;
 const uint F_ENABLE_BOUNCE = 32u;
 const uint F_DITHER_PS1      = 16u;
@@ -709,6 +711,26 @@ void main() {
         vec3 material_n = N/metric;
         material_n /= max(length(material_n),1e-6);
         if (organic) filmN=normalize(filmN/metric);
+        // Clip the lens-to-receiver segment to the water half-space. The
+        // lens may be dry while the floor is wet, or vice versa. Project
+        // from the optical origin, not the rotating weapon pivot.
+        bool sheet=(u.flags&F_WATER_PLANE)!=0u;
+        bool waterColumn=(sheet || u.fluid.y>0.) && !weapon && !semi;
+        float waterPath=0.,receiverDepth=u.fluid.y;
+        if (waterColumn && sheet) {
+            receiverDepth=u.fluid.w-v_world_pos.y;
+            float fraction=clamp(max(receiverDepth,u.fluid.y)/
+                max(.001,abs(receiverDepth-u.fluid.y)),0.,1.);
+            waterPath=length(pos*metric)*u.fluid.z*fraction;
+            // Neutral MAP vertices lose up to three red codes to integer
+            // truncation. Reapply the cast to baked light along the wet
+            // segment only. The flashlight has separate transmission.
+            if ((u.flags&F_WATER_TINT)!=0u) {
+                float r=4.*baked.r;
+                baked.r=min(2.,abs(r-baked.g)<.027 && abs(baked.b-baked.g)<.004 ? baked.g : r);
+            }
+            baked.r*=1.-.75*smoothstep(0.,172.,waterPath)*smoothstep(-88.,92.,u.fluid.y);
+        }
         vec3 lit_diff = max(baked, u.ambient_rgb);
         // Preserve the artist's coloured ambient floor and bright signs.
         // Leave headroom for local light instead of brightening every wall.
@@ -822,10 +844,8 @@ void main() {
             lit_spec*=fluidGloss;
             lit_diff*=.96-.125*coatWet*min(fluidGloss,1.);
         }
-        if (u.fluid.y>0. && !weapon && !semi) {
-            // Transport through the water column in game-world units.
-            // Modulate existing incident light, never the black floor.
-            float path=eye_range*u.fluid.z;
+        if (waterColumn) {
+            float path=sheet ? waterPath : eye_range*u.fluid.z;
             vec2 floorPos=v_world_pos.xz+vec2(.56,-.28)*v_world_pos.y;
             vec3 wave=pool_waves(floorPos,u.fluid.x);
             // Cross the same refracted fronts with the opposing ripple.
@@ -837,7 +857,9 @@ void main() {
             vec2 band=1.-smoothstep(vec2(.008),vec2(.126,.094)+fwidth(line),line);
             float energy=dot(lit_diff,vec3(.24,.57,.19));
             float flash=dot(band*band,vec2(.49,.32))+.19*band.x*band.y;
-            float focus=1.+(flash-.048)*smoothstep(.025,.49,energy);
+            // Surface light belongs only on submerged receivers. The
+            // short transition also covers the BSP probe's half-unit inset.
+            float focus=1.+(flash-.048)*smoothstep(.025,.49,energy)*smoothstep(0.,2.,receiverDepth);
             vec3 transmission=exp(-path*vec3(.00095,.00031,.00024));
             lit_diff*=transmission*focus;
             lit_spec*=transmission;

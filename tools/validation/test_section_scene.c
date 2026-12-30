@@ -268,6 +268,52 @@ static void test_skin(void) {
     free(m);
 }
 
+// Two disjoint pools share an animated texture. A third sheet is
+// directly above one of them. No game data required.
+static void test_water(void) {
+    enum { MAP=0x10000, VERT=MAP+64, QUADS=VERT+48*12 };
+    uint8_t *m=calloc(1,1<<21);
+    assert(m);
+    pointer32(m+0xa4758,MAP);
+    pointer32(m+MAP,VERT);
+    pointer32(m+MAP+8,QUADS);
+    write16(m+MAP+40,48);
+    write16(m+0xb94c8+6,32);
+    write16(m+0xb94c8+10,0x1f1f);
+    for (int i=0;i<12;i++) {
+        uint8_t *q=m+QUADS+12*i;
+        write16(q+10,0x4200);
+        for(int j=0;j<4;j++) {
+            uint8_t *v=m+VERT+12*(4*i+j);
+            write16(q+2*j,3*(4*i+j));
+            write16(v,(i/4==1 ? 100 : -100)+16*(i%4+(j&1)));
+            write16(v+2,i<4 ? -12 : i<8 ? 70 : 160);
+            write16(v+4,16*(j>>1));
+        }
+    }
+    float y,eye[3]={-78,-8,8};
+    write16(m+MAP+44,3);
+    section_coatings(m);
+    assert(!section_water_level(eye,&y));
+    write16(m+MAP+44,12);
+    section_coatings(m);
+    assert(section_water_level(eye,&y) && y==-12);
+    eye[1]=149;
+    assert(section_water_level(eye,&y) && y==160);
+    eye[0]=0;
+    assert(!section_water_level(eye,&y));
+    eye[0]=153;
+    assert(section_water_level(eye,&y) && y==70);
+    write16(m+QUADS+7*12,65535);
+    section_coatings(m);
+    assert(!section_water_level(eye,&y));
+    write16(m+0xb94c8+12,1);
+    section_coatings(m);
+    eye[0]=-78;
+    assert(!section_water_level(eye,&y));
+    free(m);
+}
+
 // Three disjoint boxes. Two portal records for the first door, then
 // a separate shut opening to the third room. No disc data needed.
 static void test_openings(void) {
@@ -455,6 +501,7 @@ int main(int argc, char **argv) {
     for (unsigned i=0;i<64*64;i++)
         assert(((seed.cut[i/32]>>(i%32))&1u)==(i/64!=i%64));
     test_skin();
+    test_water();
     test_openings();
     test_cached_door();
     if (argc==1) return 0;
