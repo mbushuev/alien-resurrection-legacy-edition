@@ -39,6 +39,9 @@ extern "C" {
 #define STAGE6_F_DITHER_PS1      (1u << 4)
 #define STAGE6_F_WATER_PLANE     (1u << 10)
 #define STAGE6_F_WATER_TINT      (1u << 11)
+#define STAGE6_F_SHAFTS          (1u << 12)
+#define STAGE6_F_SHAFTS_HIGH     (1u << 13)
+#define STAGE6_F_MATERIALS       (1u << 14)
 
 /* Vertex Uniform Buffer (set = 1, binding = 0) — 192 bytes, std140 */
 typedef struct Stage6VertUniform {
@@ -64,7 +67,7 @@ typedef struct Stage6GpuLight {
     uint32_t shadow_slot;  /* +0x3C: one-based room cubemap, 0 = none */
 } Stage6GpuLight;
 
-/* Fragment Uniform Buffer (set = 3, binding = 0) — 128 bytes, std140 */
+/* Fragment Uniform Buffer (set = 3, binding = 0) — 176 bytes, std140 */
 typedef struct Stage6FragUniform {
     float metric_y, eye_z, pad0; /* +0x00: lighting space and view pivot */
     float scale;              /* +0x0C: internal resolution scale */
@@ -82,6 +85,8 @@ typedef struct Stage6FragUniform {
     float lamp_tan_half;      /* +0x4C */
     float cube_axis[3][4];    /* +0x50: view to local shadow axes */
     float fluid[4];          /* phase, signed depth, view scale, water level (gun pass uses Z/W for pivot and lamp count) */
+    float fog_box[4];         /* +0x90: local centre and half extent */
+    float medium[4];          /* +0xa0: density, absorption, scatter gain, anisotropy */
 } Stage6FragUniform;
 
 #define STAGE6_LAMP_NEAR 2.0f

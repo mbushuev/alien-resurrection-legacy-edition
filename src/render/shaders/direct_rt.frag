@@ -148,7 +148,7 @@ void main() {
         }
         // A missing bit means visible. Test the extra glossy annulus
         // too, or a wall beyond the diffuse radius becomes transparent.
-        if(d2<1.0 || d2>=(beam ? 1.0 : u.grid.z)*l.pos.w*l.pos.w || dot(delta,N)<0.0) continue;
+        if(d2<1.0 || d2>=(beam ? 1.0 : abs(u.grid.z))*l.pos.w*l.pos.w || dot(delta,N)<0.0) continue;
         if(beam && dot(-delta,l.axis.xyz)<l.axis.w*sqrt(d2)) continue;
         // A newly exposed point has no blocker from which to compute
         // travel. Still reject old occlusion when the lens has shifted
@@ -176,7 +176,7 @@ void main() {
                 // Keep subpixel penumbrae sharp. The actual coverage still
                 // comes from the disk rays, even across a floor/wall seam.
                 float projection=(1.5*u.cam.w)*gap/(range*(d-gap));
-                contact=contact || lensRadius*projection<1.0;
+                if (u.grid.z>0.) contact=contact || lensRadius*projection<1.0;
                 // Component transverse to the ray, projected past this
                 // blocker onto the actual receiver. Units are shadow texels.
                 vec3 ray=v/d;

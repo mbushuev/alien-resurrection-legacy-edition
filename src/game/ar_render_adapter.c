@@ -49,10 +49,15 @@ bool ar_water_warp(float warp[64][2]) {
     return true;
 }
 
-bool ar_local_fog(RebornFogVolume *fog) {
+bool ar_local_medium(bool enable_fog, RebornFogVolume *fog) {
     if (!auriga_shot || !auriga_study || auriga_reference) return false;
-    *fog=(RebornFogVolume){.centre={5380,1360,4300},.extent=340,
-        .seconds=auriga_ticks/60.f,.density=1,.scatter_intensity=1};
+    // The lamp on the moving rig remains visible in clear air.
+    *fog=(RebornFogVolume){.centre={5380,1360,4300},.seconds=auriga_ticks/60.f};
+    if (enable_fog) {
+        fog->extent=340.f;
+        fog->density=.0105f;
+        fog->absorption=fog->scatter_intensity=1.f;
+    }
     return true;
 }
 
@@ -131,7 +136,7 @@ void ar_section_lights(SectionEmitter emit) {
 }
 
 void ar_section_coatings(void) {
-    section_coatings(g_ram);
+    section_coatings(g_ram, g_effects.enhanced_materials, g_effects.water_effects);
 }
 
 void ar_section_water_tick(unsigned section, uint64_t tick, RebornWake *out) {

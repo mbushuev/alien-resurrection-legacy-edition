@@ -4,7 +4,16 @@
 
 #include "../render/reborn_scene.h"
 
-void section_coatings(const uint8_t *ram);
+// Map game texture families to renderer material properties.
+#define COAT_ADULT COAT_RIDGED_SHELL
+#define COAT_EGG COAT_MEMBRANE
+#define COAT_HUGGER COAT_FLEXIBLE_SHELL
+#define COAT_BURSTER COAT_SOFT_LARVAL
+#define COAT_QUEEN COAT_HEAVY_SHELL
+#define COAT_NEWBORN COAT_PALE_TISSUE
+#define COAT_CLONE COAT_SOFT_TISSUE
+
+void section_coatings(const uint8_t *ram, bool skins, bool water);
 // Nearest validated liquid sheet covering the projection origin in XZ.
 bool section_water_level(const float eye[3],float *height);
 bool section_water_shot(const float a[3],const float b[3],unsigned section,uint64_t tick);

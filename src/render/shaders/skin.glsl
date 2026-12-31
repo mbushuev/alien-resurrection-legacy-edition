@@ -1,20 +1,20 @@
 // Material codes use bits 9, 11 and 12. Preserve water (bit 10),
 // TPAGE and the cached alpha / panel classification in the same word.
-// See section_scene.h and creature_coat().
+// Match the semantic tags in reborn_scene.h.
 const uint TISSUE_MASK=0x1a00u;
-const uint ADULT=0x0200u, EGG=0x0800u, HUGGER=0x0a00u, BURSTER=0x1000u;
-const uint QUEEN=0x1200u, NEWBORN=0x1800u, CLONE=0x1a00u;
+const uint RIDGED_SHELL=0x0200u, MEMBRANE=0x0800u, FLEXIBLE_SHELL=0x0a00u, SOFT_LARVAL=0x1000u;
+const uint HEAVY_SHELL=0x1200u, PALE_TISSUE=0x1800u, SOFT_TISSUE=0x1a00u;
 
 // Gloss of the outer fluid, independent of direct light and exposure.
 // Less coherent images on soft tissue. Egg lips and raised tendons
 // retain more fluid than the surrounding dry membrane.
 float skin_gloss(uint tissue,float ridge) {
-    if (tissue==EGG) return mix(.66,1.04,ridge);
-    if (tissue==HUGGER) return mix(.87,1.12,ridge);
-    if (tissue==BURSTER) return 1.11;
-    if (tissue==QUEEN) return 1.08;
-    if (tissue==NEWBORN) return mix(.78,.52,ridge);
-    if (tissue==CLONE) return mix(.72,.60,ridge);
+    if (tissue==MEMBRANE) return mix(.66,1.04,ridge);
+    if (tissue==FLEXIBLE_SHELL) return mix(.87,1.12,ridge);
+    if (tissue==SOFT_LARVAL) return 1.11;
+    if (tissue==HEAVY_SHELL) return 1.08;
+    if (tissue==PALE_TISSUE) return mix(.78,.52,ridge);
+    if (tissue==SOFT_TISSUE) return mix(.72,.60,ridge);
     return 1.;
 }
 

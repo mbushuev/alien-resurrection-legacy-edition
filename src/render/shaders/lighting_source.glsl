@@ -72,7 +72,7 @@ if ((L.flags & LIGHT_RECESS) != 0u) {
 bool area_light = contrast && (LIGHT_FLAGS & F_REFLECTIONS) != 0u &&
                   !beam && !weapon && !organic && textured && !semi && !marking && finish>.055;
 if (d2 >= (area_light ? 4.0 : 1.0)*L.radius*L.radius || d2 < 1e-6) continue;
-if (beam && contrast && !weapon && !marking) {
+if ((u.flags & F_SHAFTS)!=0u && beam && contrast && !weapon && !marking) {
     // In map mode beam_air tests the light depth along the shaft.
     // With PT the bound texture is visibility, not light depth.
     // Limit the far part of the haze at an occluded endpoint,
@@ -310,7 +310,7 @@ if ((LIGHT_FLAGS & F_ENABLE_SPECULAR) != 0u && atten > 0.0) {
         float grazing=1.-clamp(dot(material_n,eye_dir),0.,1.);
         float gain=1.+4.2*grazing*grazing*grazing*grazing;
         response=coatWet*(.079*response+cover*cover*(beam ? .24 : 1.)*gain*(bulb+scatter));
-        if (tissue==ADULT || tissue==QUEEN || tissue==HUGGER || tissue==EGG) {
+        if (tissue==RIDGED_SHELL || tissue==HEAVY_SHELL || tissue==FLEXIBLE_SHELL || tissue==MEMBRANE) {
             // A broader, weaker return from the cuticle below the
             // liquid. Transmission falls on both passes at grazing.
             float pass=1.-pow(grazing,5.);

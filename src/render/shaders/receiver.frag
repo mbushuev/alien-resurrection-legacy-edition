@@ -70,7 +70,7 @@ void main() {
     uint tissue=v_info.x&TISSUE_MASK;
     if (tissue!=0u && dot(v_normal,v_normal)>1e-6) {
         float gloss=skin_gloss(tissue,smoothstep(.065,.39,pigment));
-        if (tissue==ADULT) gloss*=shell_gloss(v_zone);
+        if (tissue==RIDGED_SHELL) gloss*=shell_gloss(v_zone);
         o_col=vec4(skin_finish(gloss)*normalize(v_normal),v_depth);
         return;
     }

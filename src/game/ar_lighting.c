@@ -14,7 +14,7 @@
 #include <string.h>
 
 _Static_assert(sizeof(Stage6VertUniform) == 192, "light projection layout");
-_Static_assert(sizeof(Stage6FragUniform) == 144, "light parameter layout");
+_Static_assert(sizeof(Stage6FragUniform) == 176, "light parameter layout");
 _Static_assert(sizeof(Stage6GpuLight) == 64, "light storage stride");
 
 bool g_modern_lighting = false;
@@ -881,13 +881,14 @@ void stage6_sync_camera_lights(void) {
         enable_fx=getenv("REBORN_NO_PARTICLE_LIGHTING")==NULL;
         audit_fx=getenv("REBORN_LIGHT_AUDIT")!=NULL;
     }
-    light_smoke=valid && enable_fx && g_region==REGION_USA && g_contrast_lighting &&
+    light_smoke=valid && g_effects.particle_lighting && enable_fx && g_region==REGION_USA && g_contrast_lighting &&
                 !auriga_reference && !g_disable_room_relight;
     if (light_smoke && g_dynamic_shadows && !g_disable_room_shadows) collect_effect_lights();
     else last_count=0;
-    if (valid && g_region==REGION_USA && g_contrast_lighting && !auriga_reference &&
-        !g_disable_room_relight && g_dynamic_shadows && !g_disable_room_shadows)
+    if (g_effects.recessed_grilles && valid && g_region==REGION_USA && g_contrast_lighting &&
+        !auriga_reference && !g_disable_room_relight && g_dynamic_shadows && !g_disable_room_shadows)
         collect_recessed_lamps();
+    else projectors.count=0;
     select_room_shadows();
     if (g_trace_lighting)
         LOGI("light", "%u %u %u %u %u", (unsigned)g_gpu_flip_counter,

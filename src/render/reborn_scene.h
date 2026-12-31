@@ -28,10 +28,10 @@ typedef struct {
 // Free bits between TPAGE and cached alpha. The water bit must stay
 // independent. Match the material codes in shaders/skin.glsl.
 typedef enum {
-    COAT_ADULT   = 0x0200u, COAT_WATER   = 0x0400u,
-    COAT_EGG     = 0x0800u, COAT_HUGGER  = 0x0a00u,
-    COAT_BURSTER = 0x1000u, COAT_QUEEN   = 0x1200u,
-    COAT_NEWBORN = 0x1800u, COAT_CLONE   = 0x1a00u,
+    COAT_RIDGED_SHELL   = 0x0200u, COAT_WATER   = 0x0400u,
+    COAT_MEMBRANE     = 0x0800u, COAT_FLEXIBLE_SHELL  = 0x0a00u,
+    COAT_SOFT_LARVAL = 0x1000u, COAT_HEAVY_SHELL   = 0x1200u,
+    COAT_PALE_TISSUE = 0x1800u, COAT_SOFT_TISSUE   = 0x1a00u,
     COAT_ORGANIC = 0x1a00u
 } RebornMaterialTag;
 

@@ -10,11 +10,14 @@
 #include <stdint.h>
 
 #include "reborn_scene.h"
+#include "effects.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
+extern RebornEffects g_effects;
+void render_set_effects(RebornEffects next);
 extern bool g_modern_lighting;
 extern bool g_dynamic_shadows;
 extern bool g_contrast_lighting;

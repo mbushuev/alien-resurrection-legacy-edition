@@ -9,6 +9,7 @@
 
 #include "../runtime/enemy_damage.h"
 #include "../render/video_options.h"
+#include "../render/effects.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -85,6 +86,7 @@ typedef struct Settings {
     bool path_tracing;
     bool dynamic_shadows;    /* both flashlight and room lights, independent of tracing */
     bool path_shadows;       /* remembered preference, effective only with section PT */
+    RebornEffects effects;
     bool lens_flares;        /* blue anamorphic camera streaks */
     bool contrast_lighting;  /* stronger local lighting and material maps */
     bool modern_lighting;    /* per-pixel lighting + 2048x2048 flashlight shadow map */
@@ -116,6 +118,7 @@ typedef struct Settings {
     bool rt_software;       /* Pin section tracing to the portable shader path. */
 } Settings;
 
+bool settings_effect(Settings *s, const char *override_value);
 void settings_defaults(Settings *s);
 enum { PRESET_VANILLA, PRESET_LEGACY, PRESET_CUSTOM };
 void settings_preset(Settings *s, int preset);

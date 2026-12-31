@@ -616,7 +616,7 @@ static void coat_model(const uint8_t *ram,unsigned type,unsigned first_map,unsig
     for (unsigned k=0;k<n;k++) add_coating(ram+0xb94c8+16*(first+k),coat);
 }
 
-void section_coatings(const uint8_t *ram) {
+void section_coatings(const uint8_t *ram, bool skins, bool water) {
     skin_index.ready=false;
     coatings.ram=ram;
     coatings.models=0;
@@ -626,24 +626,27 @@ void section_coatings(const uint8_t *ram) {
     memset(pools.hits,0,sizeof pools.hits);
     unsigned first_map=word(ram+0xa474c);
     if (first_map>MATERIALS) return;
-    unsigned seen=0;
-    for (unsigned i=0;i<96;i++) {
-        const uint8_t *o=ram+0x10d1d0+388*i;
-        unsigned type=word(o+322);
-        if (!o[384]) continue;
-        unsigned coat=creature_coat(type);
-        if (!coat) continue;
-        unsigned bit=1u<<(type-18);
-        if (seen&bit) continue;
-        seen|=bit;
-        coat_model(ram,type,first_map,coat);
+    if (skins) {
+        unsigned seen=0;
+        for (unsigned i=0;i<96;i++) {
+            const uint8_t *o=ram+0x10d1d0+388*i;
+            unsigned type=word(o+322);
+            if (!o[384]) continue;
+            unsigned coat=creature_coat(type);
+            if (!coat) continue;
+            unsigned bit=1u<<(type-18);
+            if (seen&bit) continue;
+            seen|=bit;
+            coat_model(ram,type,first_map,coat);
+        }
+        // The grab retires object 19 and renders a separate mesh in the
+        // weapon layer. Only accept that mesh while the victim is held.
+        unsigned player=addr(ram+0xa49e8);
+        if (valid(player,1,388) && ram[player+0x171]==9) {
+            coat_model(ram,228,first_map,COAT_HUGGER|VIEW_TILE);
+        }
     }
-    // The grab retires object 19 and renders a separate mesh in the
-    // weapon layer. Only accept that mesh while the victim is held.
-    unsigned player=addr(ram+0xa49e8);
-    if (valid(player,1,388) && ram[player+0x171]==9) {
-        coat_model(ram,228,first_map,COAT_HUGGER|VIEW_TILE);
-    }
+    if (!water) return;
     // A liquid sheet consists of multiple horizontal,
     // two-sided blended MAP quads with a scrolling texture. Re-read
     // atlas origins each flip. A one-off decal or pane is not a pool.

@@ -742,6 +742,7 @@ void ALIEN_8005ECBC(CPU *c) {
 // routines reuse their scratch vectors. Each shotgun pellet has its own end.
 // A discarded casing (actor 240) or a dry trigger is not a shot.
 static void ballistic_contact(uint32_t shooter,uint32_t end) {
+    if (!g_effects.water_effects) return;
     if (g_region!=REGION_USA || !g_modern_lighting || !g_contrast_lighting) return;
     shooter &= 0x1fffffffu;
     end &= 0x1fffffffu;

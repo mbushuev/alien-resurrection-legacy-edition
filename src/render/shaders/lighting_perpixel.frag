@@ -63,6 +63,7 @@ layout(std140, set = 3, binding = 0) uniform Stage6FragUni {
     float lamp_tan_half;
     vec4 cube_axis[3];
     vec4 fluid; // time, signed camera depth (+ underwater), inverse scale, sheet Y
+    vec4 fog_box, medium;
 #ifndef TRACED_WORLD
     vec4 lamps[20]; // five PanelLight rectangles, count in fluid.w
 #endif
@@ -84,6 +85,9 @@ const uint F_ENABLE_FOG      = 8u;
 const uint F_CONTRAST = 64u;
 const uint F_WATER_PLANE = 1024u; // read u.flags even on specialized traced pipelines
 const uint F_WATER_TINT = 2048u;
+const uint F_SHAFTS = 4096u;
+const uint F_SHAFTS_HIGH = 8192u;
+const uint F_MATERIALS = 16384u;
 const uint F_REFLECTIONS = 128u;
 const uint F_ENABLE_BOUNCE = 32u;
 const uint F_DITHER_PS1      = 16u;
@@ -148,8 +152,11 @@ vec4 jinc2(vec2 pos, ivec2 size) {
 float beam_air(vec4 end, float path) {
     if (path < 0.008) return 0.0;
     float sum = 0.0;
-    for (int i=0; i<5; ++i) {
-        vec4 sc = mix(v_lamp_eye, end, (float(i)+0.5)*0.20);
+    bool high=(u.flags&F_SHAFTS_HIGH)!=0u;
+    int taps=high ? 5 : 3;
+    float stepLen=high ? .2 : 1./3.;
+    for (int i=0; i<taps; ++i) {
+        vec4 sc = mix(v_lamp_eye, end, (float(i)+0.5)*stepLen);
         if (sc.w <= 0.0) continue;
         vec3 p = sc.xyz/sc.w;
         float falloff = 1.0 - smoothstep(0.01,0.42,dot(p.xy,p.xy));
@@ -161,7 +168,7 @@ float beam_air(vec4 end, float path) {
         }
         sum += falloff;
     }
-    return sum * 0.2 * (1.0-exp2(-6.0*path));
+    return sum * stepLen * (1.0-exp2(-6.0*path));
 }
 
 #ifndef TRACED_WORLD
@@ -503,7 +510,7 @@ void main() {
     // zero inside the face patch, never sampling an adjacent UV island.
     vec2 sampleUV=v_uv, jaw=vec2(0.);
     float gape=0.;
-    int zone=contrast && (v_info.x&TISSUE_MASK)==ADULT ? int(v_view_pos.w+.5) : 1;
+    int zone=contrast && (v_info.x&TISSUE_MASK)==RIDGED_SHELL ? int(v_view_pos.w+.5) : 1;
     if (zone==6 || zone==7) {
         vec2 local=mod(v_uv,64.);
         jaw=zone==6 ? vec2(local.y-36.,local.x) : vec2(local.x,local.y-1.);
@@ -612,7 +619,7 @@ void main() {
         // The original atlas has no metal IDs. Estimate exposed steel
         // from neutral midtones and the material cache. Keep dark grips,
         // skin and coloured paint rough, including at texture boundaries.
-        bool gun=contrast && weapon && textured && !semi && !organic;
+        bool gun=(u.flags&F_MATERIALS)!=0u && contrast && weapon && textured && !semi && !organic;
         if (gun) {
             float steel=neutral*smoothstep(.068,.32,luma)*(1.-smoothstep(.69,.96,luma));
             finish=steel*(.76+.24*finish);
@@ -656,11 +663,11 @@ void main() {
             float ridge=smoothstep(.012,.18,luma);
             float crest=smoothstep(.065,.39,luma);
             fluidGloss=skin_gloss(tissue,crest)*shell_gloss(float(zone));
-            bool softTissue=tissue==NEWBORN || tissue==CLONE || tissue==BURSTER;
+            bool softTissue=tissue==PALE_TISSUE || tissue==SOFT_TISSUE || tissue==SOFT_LARVAL;
             // Compact folds on the larva, wide channels across the crown.
             // Scale the derivatives too so distant droplets stay filtered.
-            float detail=tissue==HUGGER ? .72 : tissue==BURSTER ? .80 :
-                         tissue==EGG ? 1.24 : tissue==QUEEN ? .82 : 1.;
+            float detail=tissue==FLEXIBLE_SHELL ? .72 : tissue==SOFT_LARVAL ? .80 :
+                         tissue==MEMBRANE ? 1.24 : tissue==HEAVY_SHELL ? .82 : 1.;
             vec2 atlas=v_uv*detail;
             footprint=min(.16,length(fwidth(smoothN)));
             float spread=smoothstep(.015,.19,footprint);
@@ -696,7 +703,7 @@ void main() {
             // Ambient moisture follows the narrow grooves of the shell.
             float fold=max(1.-cavity,(1.-ridge)*smoothstep(.004,.035,luma));
             float well=fold*(zone>=6 ? 1. : zone==2 ? .91 : zone==5 ? .18 : .54);
-            float volume=softTissue ? .52 : tissue==HUGGER ? .78 : 1.;
+            float volume=softTissue ? .52 : tissue==FLEXIBLE_SHELL ? .78 : 1.;
             // Let fluid pool between plates. The dome carries a smooth
             // specular reflection interrupted only by thin flow lines.
             float supply=volume*(zone==5 ? .13 : zone>=6 ? .53 : .53+.47*well);
@@ -732,13 +739,13 @@ void main() {
             // Dark cuticle absorbs diffuse light under a clear layer.
             // Keep the pale teeth and flesh, and the colour of incident light.
             float shell=1.-smoothstep(.18,.53,luma);
-            if (tissue==ADULT || tissue==QUEEN) {
+            if (tissue==RIDGED_SHELL || tissue==HEAVY_SHELL) {
                 albedo=mix(albedo,mix(albedo,vec3(luma),.61)*vec3(.71,.79,.86),shell);
-                if (tissue==QUEEN) albedo*=mix(vec3(.92,.86,.82),vec3(1.),crest);
+                if (tissue==HEAVY_SHELL) albedo*=mix(vec3(.92,.86,.82),vec3(1.),crest);
             } else {
                 // Keep the authored warm bones and membrane colours.
                 // Absorption in thick folds, less in translucent ridges.
-                float dense=tissue==EGG ? .69 : tissue==HUGGER ? .78 : .86;
+                float dense=tissue==MEMBRANE ? .69 : tissue==FLEXIBLE_SHELL ? .78 : .86;
                 albedo*=mix(dense,1.,crest);
                 if (softTissue) {
                     float thin=crest*(1.-smoothstep(.50,.90,luma));
@@ -961,39 +968,48 @@ void main() {
         if (u.pad0>0.0) {
             float t=u.pad0;
             vec3 eye=vec3(u.cube_axis[0].w,u.cube_axis[1].w,u.cube_axis[2].w);
-            vec3 centre=vec3(5380.,1360.,4300.);
+            vec3 centre=u.fog_box.xyz;
             vec3 dir=v_world_pos-eye;
             float dist=max(.001,length(dir));
             dir/=dist;
-            float mid=dot(centre-eye,dir);
-            float start=max(0.,mid-340.);
-            float stepLen=max(0.,min(dist,mid+340.)-start)/14.;
             float theta=t*(6.2831853*60./565.);
             float radius=152.+45.*sin(theta*.78);
             vec3 source=vec3(radius*cos(theta),105.+49.*sin(.74*theta),radius*sin(theta));
             float trans=1., sum=0.;
-            for(int k=0;k<14;k++){
-                vec3 p=eye-centre+dir*(start+(float(k)+.5)*stepLen);
-                float rho=0.;
-                for(int j=0;j<2;j++){
-                    float side=j==0?1.:-1.;
-                    float travel=221.+side*p.x;
-                    vec3 q=p*.026;
-                    q.x-=side*t*1.62;
-                    q.y-=t*.48;
-                    q.z+=.9*side;
-                    vec3 warp=sin(q.yzx*1.32+cos(q.zxy*1.61));
-                    float plume=.66+.34*sin(q.x+warp.y+sin(q.z+warp.x));
-                    float width=clamp(29.+.24*travel,18.,106.);
-                    vec2 offset=(p.yz-vec2(.13*travel+24.,side*43.)+warp.xz*22.)/width;
-                    rho+=plume*exp(-dot(offset,offset))*smoothstep(0.,76.,travel)*
-                         (1.-smoothstep(230.,464.,travel));
+            // Disabling the local volume skips integration, not the emitter.
+            if (u.medium.x>0.) {
+                float mid=dot(centre-eye,dir);
+                float start=max(0.,mid-u.fog_box.w);
+                float stepLen=max(0.,min(dist,mid+u.fog_box.w)-start)/14.;
+                for(int k=0;k<14;k++){
+                    vec3 p=eye-centre+dir*(start+(float(k)+.5)*stepLen);
+                    float rho=0.;
+                    for(int j=0;j<2;j++){
+                        float side=j==0?1.:-1.;
+                        float travel=221.+side*p.x;
+                        vec3 q=p*.026;
+                        q.x-=side*t*1.62;
+                        q.y-=t*.48;
+                        q.z+=.9*side;
+                        vec3 warp=sin(q.yzx*1.32+cos(q.zxy*1.61));
+                        float plume=.66+.34*sin(q.x+warp.y+sin(q.z+warp.x));
+                        float width=clamp(29.+.24*travel,18.,106.);
+                        vec2 offset=(p.yz-vec2(.13*travel+24.,side*43.)+warp.xz*22.)/width;
+                        rho+=plume*exp(-dot(offset,offset))*smoothstep(0.,76.,travel)*
+                             (1.-smoothstep(230.,464.,travel));
+                    }
+                    vec3 d=source-p;
+                    float lit=9400./(4700.+dot(d,d));
+                    float coverage=1.-exp(-rho*stepLen*u.medium.x*u.medium.y);
+                    float phase=1.;
+                    if (u.medium.w!=0.) {
+                        float g=clamp(u.medium.w,-.9,.9);
+                        float mu=dot(dir,d)*inversesqrt(max(.001,dot(d,d)));
+                        phase=(1.-g*g)*pow(max(.01,1.+g*g-2.*g*mu),-1.5);
+                    }
+                    sum+=trans*coverage*(.064+.48*lit)*u.medium.z*phase;
+                    trans*=1.-coverage;
                 }
-                vec3 d=source-p;
-                float lit=9400./(4700.+dot(d,d));
-                float coverage=1.-exp(-rho*stepLen*.0105);
-                sum+=trans*coverage*(.064+.48*lit);
-                trans*=1.-coverage;
             }
             vec3 toLight=centre+source-eye;
             float along=dot(dir,toLight);

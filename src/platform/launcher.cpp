@@ -1444,6 +1444,30 @@ void draw_settings(ImDrawList *dl) {
                "Enables indirect lighting options, reflections and color grading. Blue lens flares can be switched independently."))
         mark(&c->contrast_lighting);
     begin_children(c->contrast_lighting);
+    static const char *const volume_quality[] = {"Off", "Low", "High"};
+    if (choice("Volumetric lighting", &c->effects.volumetric_lighting, volume_quality, 3,
+               "Light scattered in the flashlight beam. High samples the beam more densely."))
+        mark(&c->effects.volumetric_lighting);
+    if (toggle("Volumetric fog", &c->effects.volumetric_fog,
+               "Draw local volumes of mist where the scene defines them."))
+        mark(&c->effects.volumetric_fog);
+    if (toggle("Contact shadows", &c->effects.contact_shadows,
+               "Ground objects with short shadows. Tracing uses its own visibility to avoid double shading."))
+        mark(&c->effects.contact_shadows);
+    if (toggle("Particle lighting", &c->effects.particle_lighting,
+               "Light smoke and steam. With dynamic shadows, sparks and explosions also illuminate nearby surfaces."))
+        mark(&c->effects.particle_lighting);
+    if (toggle("Water effects", &c->effects.water_effects,
+               "Waves, wakes, impacts, refraction, underwater caustics and bubbles."))
+        mark(&c->effects.water_effects);
+    if (toggle("Enhanced materials", &c->effects.enhanced_materials,
+               "Wet surfaces on creatures, droplets and highlights on weapon edges."))
+        mark(&c->effects.enhanced_materials);
+    ImGui::BeginDisabled(!c->dynamic_shadows);
+    if (toggle("Lights behind grilles", &c->effects.recessed_grilles,
+               "Project light through openings in front of recessed lamps. Requires dynamic shadows."))
+        mark(&c->effects.recessed_grilles);
+    ImGui::EndDisabled();
     if (toggle("Color grading and contrast", &c->color_grading,
                "Apply the OLED tone curve, shadow tint, grain and vignette without changing room lighting."))
         mark(&c->color_grading);

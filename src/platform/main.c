@@ -1050,6 +1050,9 @@ static void apply_legacy_features(const Settings *c, bool live) {
     g_ray_tracing = advanced && (c->ray_tracing || c->path_tracing);
     g_lens_flares = want_lighting && c->lens_flares;
     g_contrast_lighting = want_lighting && c->contrast_lighting;
+    RebornEffects effects = advanced ? c->effects : reborn_effects(false);
+    effects.recessed_grilles &= g_dynamic_shadows;
+    render_set_effects(effects);
     if (!want_hd_text && !want_hud)
         hd_text_clear_all();
 
@@ -1096,6 +1099,7 @@ static void apply_live(void) {
         c->modern_hud != a->modern_hud || c->crosshair != a->crosshair || c->pgxp != a->pgxp || c->modern_lighting != a->modern_lighting ||
         c->reflections != a->reflections || c->traced_reflections != a->traced_reflections || c->color_grading != a->color_grading || c->ray_tracing != a->ray_tracing ||
         c->path_tracing != a->path_tracing || c->dynamic_shadows != a->dynamic_shadows || c->path_shadows != a->path_shadows ||
+        !same_effects(c->effects, a->effects) ||
         c->contrast_lighting != a->contrast_lighting || c->lens_flares != a->lens_flares) {
         apply_legacy_features(c, true);
         LOGI("overlay", "Reborn features: hd_text=%d lang=%s prompts=%d controls=%d hud=%d lighting=%d contrast=%d flares=%d",
@@ -2139,6 +2143,7 @@ static void parse_args(int argc, char **argv) {
                    "  --sharp         nearest-neighbour scaling to the window\n"
                    "  --no-vsync      present immediately (may tear, lowest latency)\n"
                    "  --crosshair 0..5      PS1, aperture, dot, ring, cross, hidden (HD HUD)\n"
+                   "  --effect KEY=LEVEL   override one lighting effect (0 or 1, shafts also 2)\n"
                    "  --profile vanilla|legacy|reborn  original, Stage 3 or current Reborn preset\n"
                    "  --loc en|ru|de|es|fr|it    HD text with local presentation assets\n"
                    "  --prompt-style pc|ps|xbox|switch  action icons\n"
@@ -2569,6 +2574,12 @@ static void parse_args(int argc, char **argv) {
             g_test_shadow_phase = true;
         } else if (!strcmp(a, "--dynamic-shadows") || !strcmp(a, "--no-dynamic-shadows")) {
             g_cfg.dynamic_shadows = !strcmp(a, "--dynamic-shadows");
+        } else if (!strcmp(a, "--effect") && v) {
+            if (!settings_effect(&g_cfg, v)) {
+                fprintf(stderr,"invalid --effect key=level: %s\n",v);
+                exit(1);
+            }
+            ++i;
         } else if (!strcmp(a, "--path-shadows")) {
             g_cfg.path_shadows = true;
         } else if (!strcmp(a, "--no-path-shadows")) {

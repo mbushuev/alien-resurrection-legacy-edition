@@ -133,6 +133,20 @@ int main(int argc, char **argv) {
     assert(s.modern_lighting && s.contrast_lighting && s.lens_flares && s.crosshair == 4);
     assert(s.reflections && s.color_grading && s.ray_tracing && s.path_tracing && !s.rt_software);
     assert(s.dynamic_shadows && s.path_shadows);
+    assert(same_effects(s.effects,reborn_effects(true)));
+    Settings vanilla=s;
+    settings_preset(&vanilla,PRESET_VANILLA);
+    assert(same_effects(vanilla.effects,reborn_effects(false)));
+    assert(!settings_effect(&vanilla,"water_effects=2"));
+    assert(!settings_effect(&vanilla,"unknown=1"));
+    for (int mode=0;mode<3;mode++) for (int bits=0;bits<64;bits++) {
+        Settings r=s;
+        r.effects=(RebornEffects){mode,bits&1,bits&2,bits&4,bits&8,bits&16,bits&32};
+        assert(settings_profile(&r)==(bits==63 && mode==2 ? PRESET_LEGACY : PRESET_CUSTOM));
+        assert(settings_save(&r,argv[1]));
+        settings_defaults(&t);
+        assert(settings_load(&t,argv[1]) && same_effects(t.effects,r.effects));
+    }
     for (int bits=0;bits<128;bits++) {
         Settings r=s;
         r.rt_software=(bits&1)!=0;

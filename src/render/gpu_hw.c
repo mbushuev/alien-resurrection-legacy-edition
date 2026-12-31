@@ -2043,6 +2043,9 @@ static bool direct_rays(int page) {
     p.cur.reuse[3]=!g_disable_lamp_shadows;
     // The analytical highlight reaches twice the diffuse radius.
     p.cur.grid[2]=!g_disable_reflections && !g_disable_light_specular ? 4.0f : 1.0f;
+    // Direct pass only. Magnitude is the highlight radius squared.
+    // The sign controls extra near-blocker support in both shaders.
+    if (!g_effects.contact_shadows) p.cur.grid[2]=-p.cur.grid[2];
     memcpy(p.source,H.receivers[page].source,H.receivers[page].light_count*sizeof(PathLight));
     // The direct pass does not use the reflection crop. Reuse its
     // uniform slot for lens displacement, in world units. A stationary
@@ -2887,7 +2890,7 @@ typedef struct {
     Stage6FragUniform base;
     PanelLight lights[GUN_LIGHTS];
 } ForwardLights;
-_Static_assert(sizeof(ForwardLights)==144+64*GUN_LIGHTS,"forward light layout");
+_Static_assert(sizeof(ForwardLights)==sizeof(Stage6FragUniform)+64*GUN_LIGHTS,"forward light layout");
 
 static int gun_lights(int page,const Stage6FrameState *s,PanelLight *out) {
     if ((unsigned)page>=2 || !H.receivers[page].valid ||
@@ -2928,6 +2931,27 @@ static int gun_lights(int page,const Stage6FrameState *s,PanelLight *out) {
 static RebornWake water_events;
 _Static_assert(sizeof(RebornWake)==20*16,"match wake[20] in water shaders");
 static uint64_t coating_frame=UINT64_MAX;
+RebornEffects g_effects;
+
+void render_set_effects(RebornEffects next) {
+    if (same_effects(next,g_effects)) return;
+    // Never apply the preceding material tags or temporal light history
+    // after an overlay edit. Static acceleration structures stay resident.
+    if (next.water_effects!=g_effects.water_effects) {
+        section_water_reset();
+        water_events=(RebornWake){0};
+        for (int page=0;page<2;page++) {
+            H.world[page].water=(RebornWaterSurface){0};
+            H.receivers[page].liquid=false;
+        }
+    }
+    if (next.enhanced_materials!=g_effects.enhanced_materials)
+        memset(&drips,0,sizeof drips);
+    coating_frame=UINT64_MAX;
+    H.direct_count=H.path_count=H.probe_phase=0;
+    H.receivers[0].valid=H.receivers[1].valid=false;
+    g_effects=next;
+}
 
 // The same continuous wave at every shared vertex, independent of tile,
 // camera and submission order. A displaced vertex is also a depth sample
@@ -3170,7 +3194,7 @@ static void flush_draws(void) {
     // unmodified scene for repeats, before writing the transfer buffer.
     drips.count=0;
     if (g_contrast_lighting && (has_skin || (has_water && g_trace_lighting))) skin_normals();
-    if (has_world_3d && g_contrast_lighting) {
+    if (has_world_3d && g_effects.particle_lighting) {
         for (unsigned i=0;i<H.ndraws;i++) {
             const DrawCmd *d=H.draws+i;
             if (d->layer!=LAYER_TRANSPARENT_3D || d->pass!=2 || d->blend!=1) continue;
@@ -3192,7 +3216,7 @@ static void flush_draws(void) {
             }
         }
     }
-    if (has_weapon && g_contrast_lighting) weapon_creases();
+    if (has_weapon && g_effects.enhanced_materials) weapon_creases();
     // Finish tagging the CPU copy after remember_scene. The upload
     // buffer may be write-combined, so never read it back to OR in flags.
     if (has_world_3d && g_contrast_lighting && g_path_tracing)
@@ -3217,7 +3241,7 @@ static void flush_draws(void) {
         swell_mesh(stage6_get_frame());
         spray=water_spray(stage6_get_frame());
     }
-    if (has_world_3d && world_pages && g_contrast_lighting && ar_supported())
+    if (has_world_3d && world_pages && g_effects.enhanced_materials && ar_supported())
         drip_draw(stage6_get_frame());
     uint32_t bytes = H.nverts * (uint32_t)sizeof(HwVertex), at;
     bool cycle;
@@ -3247,7 +3271,7 @@ static void flush_draws(void) {
     const Stage6FrameState *s6 = stage6_get_frame();
     RebornWaterSurface water={0};
     if (has_world_3d) {
-        water=water_view(s6);
+        if (g_effects.water_effects) water=water_view(s6);
         for (int i=0;i<2;i++) if (world_pages&(1u<<i)) H.world[i].water=water;
         if (g_trace_lighting && has_water)
             LOGI("water","%u plane=%d y=%.1f depth=%.3f immersion=%.3f swim=%d tint=%d",
@@ -3433,7 +3457,7 @@ static void flush_draws(void) {
             cur_pass = 99;
         }
         int blend=d->blend;
-        if (packed && ar_supported() && blend==1 && d->pass==2 &&
+        if (g_effects.particle_lighting && packed && ar_supported() && blend==1 && d->pass==2 &&
             d->layer==LAYER_TRANSPARENT_3D && ar_smoke(H.verts[d->first].info[0],H.verts[d->first].info[1]))
             blend=BLEND_MIST;
         if (blend != cur_blend || d->depth != cur_depth) {
@@ -3478,8 +3502,14 @@ static void flush_draws(void) {
                 sfu.shadow_near_ratio = STAGE6_LAMP_NEAR / (STAGE6_LAMP_RANGE - STAGE6_LAMP_NEAR);
                 memcpy(sfu.cube_axis, s6->cube_axis, sizeof sfu.cube_axis);
                 RebornFogVolume fog;
-                if (ar_local_fog(&fog)) {
+                if (g_contrast_lighting && ar_local_medium(g_effects.volumetric_fog,&fog)) {
                     sfu.pad0=fog.seconds;
+                    memcpy(sfu.fog_box,fog.centre,sizeof fog.centre);
+                    sfu.fog_box[3]=fog.extent;
+                    sfu.medium[0]=fog.density;
+                    sfu.medium[1]=fog.absorption;
+                    sfu.medium[2]=fog.scatter_intensity;
+                    sfu.medium[3]=fog.anisotropy;
                     for(int j=0;j<3;j++)sfu.cube_axis[j][3]=s6->view_to_world[j][3];
                 }
                 sfu.lamp_tan_half = tanf(STAGE6_LAMP_FOV * 0.5f);
@@ -3494,6 +3524,9 @@ static void flush_draws(void) {
                         s6->view_to_world[j][3]+s6->eye_z*s6->view_to_world[j][2];
                 }
                 sfu.flags = STAGE6_F_ENABLE_LIGHTING;
+                if (g_effects.enhanced_materials) sfu.flags|=STAGE6_F_MATERIALS;
+                if (g_effects.volumetric_lighting) sfu.flags|=STAGE6_F_SHAFTS;
+                if (g_effects.volumetric_lighting==2) sfu.flags|=STAGE6_F_SHAFTS_HIGH;
                 if (packed && want_s6==1)
                     sfu.flags|=512u;
                 if (g_contrast_lighting) sfu.flags |= STAGE6_F_CONTRAST;
@@ -3526,7 +3559,7 @@ static void flush_draws(void) {
                 } else if (traced_world) {
                     SDL_PushGPUFragmentUniformData(H.cmd,0,&sfu,sizeof sfu);
                 } else {
-                    if (want_s6==2 && g_contrast_lighting && (sfu.flags&STAGE6_F_REFLECTIONS)) {
+                    if (want_s6==2 && g_effects.enhanced_materials && (sfu.flags&STAGE6_F_REFLECTIONS)) {
                         int page=d->sx/384;
                         if (lamp_page!=page) {
                             lamp_page=page;
@@ -3636,7 +3669,7 @@ static void push_draw(SDL_GPUTexture *cached, SDL_GPUTexture *material, RenderLa
         DrawCmd *l = &H.draws[H.ndraws - 1];
         if (!l->image && l->cached == cached && l->material == material && l->layer == layer && l->depth == depth && l->blend == blend && l->pass == pass && l->sx == sx && l->sy == sy &&
             l->sw == sw && l->sh == sh && l->first + l->count == first &&
-            (blend!=1 || pass!=2 || layer!=LAYER_TRANSPARENT_3D ||
+            (!g_effects.particle_lighting || blend!=1 || pass!=2 || layer!=LAYER_TRANSPARENT_3D ||
              ar_smoke(H.verts[first].info[0],H.verts[first].info[1])==
              ar_smoke(H.verts[l->first].info[0],H.verts[l->first].info[1]))) {
             l->count += count;
@@ -3762,13 +3795,14 @@ static void emit(const HwVertex *v, int n, uint32_t flags, uint16_t tpage,
             face_normal(H.verts + first + t);
     }
     RebornMaterialTag coating=0;
-    if (g_contrast_lighting && g_modern_lighting && ar_supported() &&
+    if ((g_effects.enhanced_materials || g_effects.water_effects) &&
+        g_contrast_lighting && g_modern_lighting && ar_supported() &&
         (flags&PRIM_TEXTURED) && !(flags&PRIM_WS_SPRITE) &&
         (layer==LAYER_WORLD_3D || layer==LAYER_TRANSPARENT_3D ||
          layer==LAYER_VIEWMODEL_3D) && v->view_pos[3]>.5f) {
         if (coating_frame!=g_gpu_flip_counter) {
             ar_section_coatings();
-            ar_section_water_tick(ar_section(),g_gpu_flip_counter,&water_events);
+            if (g_effects.water_effects) ar_section_water_tick(ar_section(),g_gpu_flip_counter,&water_events);
             if (g_trace_lighting && water_events.v[0][0]) {
                 unsigned n=(unsigned)water_events.v[0][0];
                 const float *p=water_events.v[n];
@@ -4921,9 +4955,11 @@ static SDL_GPUTexture *trace_section(int page, const TraceView *v) {
     p.path[0]=(float)H.section_stats.nodes;
     p.path[1]=(float)((H.path_count+(g_test_pt_phase ? 8u : 0u))%64);
     p.path[2]=fminf(0.977f,(float)H.path_count/(1+H.path_count));
-    p.wake=water_events;
-    p.liquid[0]=water_seconds();
-    p.liquid[1]=H.world[page].water.immersion;
+    if (g_effects.water_effects) {
+        p.wake=water_events;
+        p.liquid[0]=water_seconds();
+        p.liquid[1]=H.world[page].water.immersion;
+    }
     p.path[3]=g_disable_path_rear ? -131072 : 131072;
     unsigned next=H.path_count&1;
     SDL_GPUColorTargetInfo target={.texture=H.path_samples,.cycle=true,
@@ -5115,7 +5151,7 @@ static bool prepare_glow(const DisplayInfo *d, SDL_GPUTexture **coverage,
                         0, 0, 0, 0, surface && g_contrast_lighting ? H.receivers[page].inv_fade : 0, (float)g_lens_flares,
                         surface ? H.receivers[page].panels.metric_y : 1, (float)!g_disable_light_bounce};
     if (surface) memcpy(params + 4, H.receivers[page].cam, 4 * sizeof(float));
-    if (surface && g_contrast_lighting && ar_supported() &&
+    if (surface && g_effects.water_effects && ar_supported() &&
         (H.receivers[page].liquid || H.world[page].water.depth>0.f)) {
         const Stage6FrameState *s=stage6_get_frame();
         memcpy(params+12,s->view_to_world,sizeof s->view_to_world);
@@ -5126,7 +5162,7 @@ static bool prepare_glow(const DisplayInfo *d, SDL_GPUTexture **coverage,
         if (s->light_count && (s->lights[0].flags&4)) params[26]=s->lights[0].intensity;
     }
     float fade=params[8];
-    if (g_ray_tracing && surface && H.receivers[page].traced)
+    if (!g_effects.contact_shadows || (g_ray_tracing && surface && H.receivers[page].traced))
         params[8]=0; // world AO and diffuse tracing replace screen contact
     // Mirror optics.frag main. A dry, traced frame with no diffraction
     // has zero RGB and no displacement. Do not write or read the old
@@ -5162,7 +5198,7 @@ static bool prepare_glow(const DisplayInfo *d, SDL_GPUTexture **coverage,
         // Section paths have already had a temporal and spatial resolve.
         panels->traced=traced ? (traced==H.radiance ? 1.0f : 2.0f) : 0.0f;
         panels->reserved[0]=wide_frame() ? 1.0f : 0.0f;
-        panels->wake=water_events;
+        if (params[27]) panels->wake=water_events;
         panels->reserved[1]=params[24];
         if (params[27]) memcpy(panels->world,params+12,sizeof panels->world);
         panels->specular=!g_disable_reflections && !g_disable_light_specular;
@@ -5335,7 +5371,7 @@ static void display_pass(SDL_GPUTexture *target, SDL_GPUGraphicsPipeline *pipe,
         if(optics && reflection && d.x/384<2 && H.receivers[d.x/384].liquid) u.fx|=65536u;
         // Sample the game's own per-line water displacement, using
         // pairs of offsets per vec4. No procedural second camera wave.
-        if (glow && g_contrast_lighting && g_modern_lighting && g_pgxp_world &&
+        if (glow && g_effects.water_effects && g_pgxp_world &&
             g_pgxp_cpu && ar_supported() && !d.rgb24 && !ar_title_background()) {
             const RebornWaterSurface *w=(unsigned)d.x<768 && g_gpu_flip_counter-H.world[d.x/384].flip<=2 ?
                 &H.world[d.x/384].water : NULL;

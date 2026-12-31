@@ -212,6 +212,7 @@ void settings_defaults(Settings *s) {
     s->dynamic_shadows = true;
     s->path_shadows = true;
     s->lens_flares = true;
+    s->effects = reborn_effects(true);
     settings_default_bindings(s);
 }
 
@@ -251,6 +252,7 @@ void settings_preset(Settings *s, int preset) {
     s->audio_mode = (preset == PRESET_LEGACY);
     s->modern_hud = (preset == PRESET_LEGACY);
     s->modern_lighting = (preset == PRESET_LEGACY);
+    s->effects = reborn_effects(preset == PRESET_LEGACY);
     s->contrast_lighting = true;
     s->reflections = true;
     s->traced_reflections = true;
@@ -283,6 +285,7 @@ int settings_profile(const Settings *s) {
         (s->widescreen && (s->aspect_w != 16 || s->aspect_h != 9)) ||
         s->legacy_60 != expected.legacy_60 || s->legacy_balance ||
         s->hd_text != expected.hd_text || s->modern_controls != expected.modern_controls ||
+        (s->modern_lighting && !same_effects(s->effects,expected.effects)) ||
         (s->modern_lighting && (!s->dynamic_shadows || !s->contrast_lighting || !s->lens_flares ||
                                 !s->reflections || !s->traced_reflections || !s->color_grading || !s->ray_tracing || !s->path_tracing || !s->path_shadows)) ||
         s->modern_hud != expected.modern_hud || s->modern_lighting != expected.modern_lighting ||
@@ -447,6 +450,34 @@ static bool parse_bool(const char *v) {
            !SDL_strcasecmp(v, "yes") || !strcmp(v, "1");
 }
 
+static bool *effect_toggle(RebornEffects *e, const char *key) {
+    if (!strcmp(key,"volumetric_fog")) return &e->volumetric_fog;
+    if (!strcmp(key,"contact_shadows")) return &e->contact_shadows;
+    if (!strcmp(key,"particle_lighting")) return &e->particle_lighting;
+    if (!strcmp(key,"water_effects")) return &e->water_effects;
+    if (!strcmp(key,"enhanced_materials")) return &e->enhanced_materials;
+    if (!strcmp(key,"recessed_grilles")) return &e->recessed_grilles;
+    return NULL;
+}
+
+bool settings_effect(Settings *s, const char *override_value) {
+    char key[32];
+    const char *eq = strchr(override_value, '=');
+    if (!eq || eq[1] < '0' || eq[1] > '2' || eq[2]) return false;
+    size_t len = (size_t)(eq - override_value);
+    if (!len || len >= sizeof key) return false;
+    memcpy(key, override_value, len);
+    key[len] = 0;
+    int value = eq[1] - '0';
+    if (!strcmp(key,"volumetric_lighting")) s->effects.volumetric_lighting = value;
+    else {
+        bool *flag = effect_toggle(&s->effects, key);
+        if (!flag || value > 1) return false;
+        *flag = value != 0;
+    }
+    return true;
+}
+
 static int clampi(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
 
 static void trim(char *s) {
@@ -544,6 +575,7 @@ bool settings_load(Settings *s, const char *path) {
                      (!strcmp(v, "auto") || !strcmp(v, "vulkan") || !strcmp(v, "direct3d12")))
                 snprintf(s->gpu_driver, sizeof s->gpu_driver, "%s", v);
         } else if (!strcmp(sect, "legacy")) {
+            bool *effect = effect_toggle(&s->effects,k);
             if (!strcmp(k, "hd_text")) s->hd_text = parse_bool(v);
             else if (!strcmp(k, "loc_lang")) {
                 if (!strcmp(v, "en") || !strcmp(v, "ru") || !strcmp(v, "de") ||
@@ -571,6 +603,8 @@ bool settings_load(Settings *s, const char *path) {
             else if (!strcmp(k, "path_tracing")) s->path_tracing = parse_bool(v);
             else if (!strcmp(k, "dynamic_shadows")) s->dynamic_shadows = parse_bool(v);
             else if (!strcmp(k, "path_shadows")) s->path_shadows = parse_bool(v);
+            else if (!strcmp(k, "volumetric_lighting")) s->effects.volumetric_lighting = clampi(atoi(v),0,2);
+            else if (effect) *effect = parse_bool(v);
             else if (!strcmp(k, "lens_flares")) s->lens_flares = parse_bool(v);
             else if (!strcmp(k, "contrast_lighting")) s->contrast_lighting = parse_bool(v);
             else if (!strcmp(k, "modern_lighting")) s->modern_lighting = parse_bool(v);
@@ -684,10 +718,15 @@ bool settings_save(const Settings *s, const char *path) {
     int ps = (s->prompt_style >= 0 && s->prompt_style < 4) ? s->prompt_style : 0;
     fprintf(f, "[legacy]\nhd_text = %s\nloc_lang = %s\nprompt_style = %s\n"
                "audio_mode = %d\nmodern_controls = %s\nmodern_hud = %s\ncrosshair = %d\nmodern_lighting = %s\ncontrast_lighting = %s\nlens_flares = %s\n"
-               "reflections = %s\ntraced_reflections = %s\ncolor_grading = %s\nray_tracing = %s\npath_tracing = %s\ndynamic_shadows = %s\npath_shadows = %s\n\n",
+               "reflections = %s\ntraced_reflections = %s\ncolor_grading = %s\nray_tracing = %s\npath_tracing = %s\ndynamic_shadows = %s\npath_shadows = %s\n",
             tf[s->hd_text], s->loc_lang[0] ? s->loc_lang : "en", prompt_names[ps],
             s->audio_mode, tf[s->modern_controls], tf[s->modern_hud], s->crosshair, tf[s->modern_lighting], tf[s->contrast_lighting], tf[s->lens_flares],
             tf[s->reflections], tf[s->traced_reflections], tf[s->color_grading], tf[s->ray_tracing], tf[s->path_tracing], tf[s->dynamic_shadows], tf[s->path_shadows]);
+    const RebornEffects *e = &s->effects;
+    fprintf(f, "volumetric_lighting = %d\nvolumetric_fog = %s\ncontact_shadows = %s\n"
+               "particle_lighting = %s\nwater_effects = %s\nenhanced_materials = %s\nrecessed_grilles = %s\n\n",
+            e->volumetric_lighting, tf[e->volumetric_fog], tf[e->contact_shadows],
+            tf[e->particle_lighting], tf[e->water_effects], tf[e->enhanced_materials], tf[e->recessed_grilles]);
     fprintf(f, "[gameplay]\nquick_save = %s\nlegacy_60 = %s\nlegacy_balance = %s\n\n",
             tf[s->quick_save], tf[s->legacy_60], tf[s->legacy_balance]);
     fprintf(f, "# Noncanonical upstream modifiers can affect stability and balance.\n"

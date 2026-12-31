@@ -1,0 +1,62 @@
+"""Validate embedded binaries and the SDL graphics binding conventions."""
+import re
+import struct
+import subprocess
+from pathlib import Path
+
+
+def bindings(code):
+    # OpDecorate Binding and DescriptorSet. Avoid temporary output files.
+    words = struct.unpack("<%dI" % (len(code) // 4), code)
+    slots, sets = {}, {}
+    i = 5
+    while i < len(words):
+        count = words[i] >> 16
+        if not count:
+            raise ValueError("Invalid instruction length")
+        if words[i] & 0xffff == 71 and count == 4:
+            target, decoration, value = words[i + 1:i + 4]
+            if decoration == 33:
+                slots[target] = value
+            if decoration == 34:
+                sets[target] = value
+        i += count
+    return sorted((sets[target], n) for target, n in slots.items())
+
+
+def main():
+    header = Path(__file__).resolve().parents[2] / "src/render/shaders_gen.h"
+    blobs = header.read_text(encoding="utf-8").split("static const unsigned char k_")[1:]
+    if not blobs:
+        raise ValueError("No shader blobs")
+    crossed = 0
+    for blob in blobs:
+        name, _, body = blob.partition("_spirv[] = {")
+        data, _, text = body.partition("};")
+        code = bytes.fromhex("".join(re.findall(r"0x([0-9a-fA-F]{2})", data)))
+        env = "vulkan1.2" if name.startswith("rq_") else "vulkan1.0"
+        subprocess.run(["spirv-val", "--target-env", env, "-"], input=code, check=True)
+        if name.startswith("rq_") or name == "lighting_reflect_frag":
+            continue  # Vulkan-only variants
+        crossed += 1
+        hlsl = re.findall(r"register\(([bst])(\d+), space(\d+)\)", text)
+        metal = re.findall(r"\[\[(texture|buffer|sampler)\((\d+)\)\]\]", text)
+        space = 2 if name.endswith("_frag") else 0
+        for kind, slot, group in hlsl:
+            if int(group) != space + (kind == "b"):
+                raise ValueError((name, kind, slot, group))
+        expected = sorted((int(g), int(n)) for k, n, g in hlsl if k != "s")
+        if expected != bindings(code):
+            raise ValueError((name, expected, bindings(code)))
+        samplers = sorted(int(n) for k, n, _ in hlsl if k == "s")
+        buffers = len(expected) - len(samplers)
+        expected_msl = sorted([(k, n) for k in ("sampler", "texture") for n in samplers]
+                              + [("buffer", n) for n in range(buffers)])
+        actual = sorted((k, int(n)) for k, n in metal)
+        if expected_msl != actual:
+            raise ValueError((name, expected_msl, actual))
+    print(f"{len(blobs)} valid SPIR-V modules, {crossed} HLSL and Metal binding tables matched")
+
+
+if __name__ == "__main__":
+    main()
