@@ -19,8 +19,13 @@ layout(set=3,binding=0,std140) uniform TraceView {
     vec4 path; // section node count, sequence index, history weight, range
     Emitter source[64];
     uvec4 tlas;
+#ifdef AIR_PATH
+    vec4 medium;
+    vec4 puffs[16];
+#else
     vec4 liquid;
     vec4 wake[20];
+#endif
 #endif
 } u;
 

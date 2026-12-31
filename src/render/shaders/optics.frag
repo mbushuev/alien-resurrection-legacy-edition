@@ -85,6 +85,9 @@ vec3 contact(vec3 eye, vec3 n, float z, vec2 focal) {
     // Do not crush black trim. Occlusion removes a share of the
     // underlying illumination and can never subtract a constant grey.
     vec3 occlusion = min(ambient*0.60,vec3(0.22)) * min(1.0,blocked*0.56*LAB_AO);
+    // Vertex-lit dark recesses already contain baked shading. Fade the
+    // contact term there, without changing the additive diffuse transport.
+    occlusion*=smoothstep(.032,.20,max(ambient.r,max(ambient.g,ambient.b)));
     vec3 pedestal = ambient + 0.04;
     vec3 bounced = (0.30*pigment) * transfer / (1.0+transfer);
     return sqrt(pedestal*pedestal+bounced) - pedestal - occlusion;

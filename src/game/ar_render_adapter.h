@@ -1,5 +1,6 @@
 #pragma once
 #include "ar_section_scene.h"
+#include "../render/air.h"
 
 // Read live only at the original capture sites. The guest can swap maps
 // between draw and present, so a process-global cached snapshot is unsafe.
@@ -20,7 +21,8 @@ struct EffectLights;
 void ar_particle_triangle(struct EffectLights *fx,unsigned page,unsigned palette,
                           const float *a,const float *b,const float *c,unsigned brightness);
 bool ar_smoke(unsigned page,unsigned palette);
-bool ar_local_medium(bool enable_fog, RebornFogVolume *fog);
+bool ar_rig_emitter(float centre[3]);
+void ar_air_frame(AirField *field,bool fog);
 typedef enum { TILE_OTHER, TILE_SIGN, TILE_RAIL, TILE_RAIL_SIDE } DepthTile;
 DepthTile ar_depth_tile(uint16_t page,uint32_t rect);
 

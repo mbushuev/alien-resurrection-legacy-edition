@@ -22,7 +22,7 @@ SRC = os.path.join(ROOT, 'src', 'render', 'shaders')
 OUT = os.path.join(ROOT, 'src', 'render', 'shaders_gen.h')
 SHADERS = ['draw.vert', 'draw.frag', 'blit.vert', 'blit.frag', 'disp.vert', 'disp.frag', 'output.frag', 'region.frag', 'glow.frag', 'hd.frag',
            'receiver.vert', 'receiver.frag', 'coverage.frag', 'optics.frag',
-           'room_shadow.vert', 'room_shadow.frag', 'path_trace.frag', 'path_resolve.frag', 'direct_rt.frag', 'visibility_filter.frag', 'section_shadow.vert', 'section_shadow.frag', 'room_probe.frag', 'room_trace.frag',
+           'room_shadow.vert', 'room_shadow.frag', 'air.frag', 'air_filter.frag', 'path_trace.frag', 'path_resolve.frag', 'direct_rt.frag', 'visibility_filter.frag', 'section_shadow.vert', 'section_shadow.frag', 'room_probe.frag', 'room_trace.frag',
            'reflection.frag', 'reflection_filter.frag', 'panel_shadow.vert',
            'flashlight_shadow.vert', 'flashlight_shadow.frag', 'flashlight_flux.frag',
            'opaque_depth.frag', 'lighting_perpixel.vert', 'lighting_perpixel.frag']
@@ -106,7 +106,7 @@ def main():
                 % (ident, ident, ident), '']
         # Ray Query is an optional Vulkan-only variant. Keep the software
         # binaries for all graphics APIs regardless of SDK at runtime.
-        for name in ('path_trace.frag', 'direct_rt.frag'):
+        for name in ('path_trace.frag', 'direct_rt.frag', 'air.frag'):
             spv = os.path.join(tmp, name + '.rq.spv')
             run('glslangValidator', '-V', '--target-env', 'vulkan1.2', '--glsl-version', '460',
                 '-I' + SRC, '-DUSE_RQ', '-o', spv, os.path.join(SRC, name))

@@ -86,8 +86,6 @@ const uint F_ENABLE_FOG      = 8u;
 const uint F_CONTRAST = 64u;
 const uint F_WATER_PLANE = 1024u; // read u.flags even on specialized traced pipelines
 const uint F_WATER_TINT = 2048u;
-const uint F_SHAFTS = 4096u;
-const uint F_SHAFTS_HIGH = 8192u;
 const uint F_MATERIALS = 16384u;
 const uint F_REFLECTIONS = 128u;
 const uint F_ENABLE_BOUNCE = 32u;
@@ -146,31 +144,6 @@ vec4 jinc2(vec2 pos, ivec2 size) {
 }
 
 #include "lamp_filter.glsl"
-
-// Integrate an optically thin medium over the visible part of the ray.
-// Interpolate in homogeneous light space, before the perspective divide.
-// Use the same light depth as the receiver, so a grille can cut the beam.
-float beam_air(vec4 end, float path) {
-    if (path < 0.008) return 0.0;
-    float sum = 0.0;
-    bool high=(u.flags&F_SHAFTS_HIGH)!=0u;
-    int taps=high ? 5 : 3;
-    float stepLen=high ? .2 : 1./3.;
-    for (int i=0; i<taps; ++i) {
-        vec4 sc = mix(v_lamp_eye, end, (float(i)+0.5)*stepLen);
-        if (sc.w <= 0.0) continue;
-        vec3 p = sc.xyz/sc.w;
-        float falloff = 1.0 - smoothstep(0.01,0.42,dot(p.xy,p.xy));
-        if (falloff <= 0.0 || p.z <= 0.0 || p.z >= 1.0) continue;
-        vec2 uv = vec2(0.5) + p.xy * vec2(0.5,-0.5);
-        if ((LIGHT_FLAGS & F_ENABLE_SHADOWS) != 0u) {
-            float depth = textureLod(shadow_map,uv,0.0).r;
-            falloff *= 1.0 - smoothstep(0.0,0.035,(depth-p.z)/(p.z+u.shadow_near_ratio));
-        }
-        sum += falloff;
-    }
-    return sum * stepLen * (1.0-exp2(-6.0*path));
-}
 
 #ifndef TRACED_WORLD
 // Sample a small reflective shadow map around the receiver. Reconstruct
@@ -964,65 +937,19 @@ void main() {
         float cam_dist = length(v_view_pos.xyz);
         float fog_f = clamp((cam_dist - u.fog_start) / (u.fog_end - u.fog_start), 0.0, 0.78);
         rgb = mix(rgb, u.fog_rgb, fog_f * fog_f);
-        // Optional stage only. Integrate two crossing plumes up to the
-        // first visible surface so the actor can pass through the mist.
-        if (u.pad0>0.0) {
-            float t=u.pad0;
+        if (u.pad0>0.) {
+            // Only the physical rig emitter. Its mist is integrated with
+            // the rest of the scene in the depth-limited volume pass.
             vec3 eye=vec3(u.cube_axis[0].w,u.cube_axis[1].w,u.cube_axis[2].w);
-            vec3 centre=u.fog_box.xyz;
-            vec3 dir=v_world_pos-eye;
-            float dist=max(.001,length(dir));
-            dir/=dist;
-            float theta=t*(6.2831853*60./565.);
-            float radius=152.+45.*sin(theta*.78);
-            vec3 source=vec3(radius*cos(theta),105.+49.*sin(.74*theta),radius*sin(theta));
-            float trans=1., sum=0.;
-            // Disabling the local volume skips integration, not the emitter.
-            if (u.medium.x>0.) {
-                float mid=dot(centre-eye,dir);
-                float start=max(0.,mid-u.fog_box.w);
-                float stepLen=max(0.,min(dist,mid+u.fog_box.w)-start)/14.;
-                // Pixels in front of the local volume have no path in it.
-                for(int k=0;k<14 && stepLen>0.;k++){
-                    vec3 p=eye-centre+dir*(start+(float(k)+.5)*stepLen);
-                    float rho=0.;
-                    for(int j=0;j<2;j++){
-                        float side=j==0?1.:-1.;
-                        float travel=221.+side*p.x;
-                        // Outside the exact support of the two smoothsteps
-                        // the plume contributes zero, including its warp.
-                        if (travel<=0. || travel>=464.) continue;
-                        vec3 q=p*.026;
-                        q.x-=side*t*1.62;
-                        q.y-=t*.48;
-                        q.z+=.9*side;
-                        vec3 warp=sin(q.yzx*1.32+cos(q.zxy*1.61));
-                        float plume=.66+.34*sin(q.x+warp.y+sin(q.z+warp.x));
-                        float width=clamp(29.+.24*travel,18.,106.);
-                        vec2 offset=(p.yz-vec2(.13*travel+24.,side*43.)+warp.xz*22.)/width;
-                        rho+=plume*exp(-dot(offset,offset))*smoothstep(0.,76.,travel)*
-                             (1.-smoothstep(230.,464.,travel));
-                    }
-                    vec3 d=source-p;
-                    float lit=9400./(4700.+dot(d,d));
-                    float coverage=1.-exp(-rho*stepLen*u.medium.x*u.medium.y);
-                    float phase=1.;
-                    if (u.medium.w!=0.) {
-                        float g=clamp(u.medium.w,-.9,.9);
-                        float mu=dot(dir,d)*inversesqrt(max(.001,dot(d,d)));
-                        phase=(1.-g*g)*pow(max(.01,1.+g*g-2.*g*mu),-1.5);
-                    }
-                    sum+=trans*coverage*(.064+.48*lit)*u.medium.z*phase;
-                    trans*=1.-coverage;
-                }
-            }
-            vec3 toLight=centre+source-eye;
-            float along=dot(dir,toLight);
-            vec3 offset=toLight-dir*along;
+            vec3 delta=v_world_pos-eye;
+            float distance=max(.001,length(delta));
+            vec3 ray=delta/distance;
+            vec3 toLight=u.fog_box.xyz-eye;
+            float along=dot(ray,toLight);
+            vec3 offset=toLight-ray*along;
             float d2=dot(offset,offset);
-            float glint=(along>0. && along<dist) ?
-                (1.6*exp(-d2*.051)+.31*exp(-d2*.0037)) : 0.;
-            rgb=rgb*trans+sum*vec3(.97,.96,.93)+glint*vec3(1.,.92,.76);
+            if (along>0. && along<distance)
+                rgb+=(1.6*exp(-d2*.051)+.31*exp(-d2*.0037))*vec3(1.,.92,.76);
         }
     }
 

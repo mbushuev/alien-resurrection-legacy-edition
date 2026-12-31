@@ -595,11 +595,19 @@ static void practical(float x,float y,float z,float radius,
 }
 
 // An isolated lighting study. The campaign route never calls this.
-static void study_lamp(void) {
+bool ar_rig_emitter(float centre[3]) {
+    if (!auriga_shot || !auriga_study || auriga_reference) return false;
     float a=auriga_ticks*(6.2831853f/565.f);
     float r=152.f+45.f*sinf(a*.78f);
-    practical(5380+r*cosf(a),1465+49*sinf(.74f*a),4300+r*sinf(a),
-              462,.98f,.94f,.85f,.87f);
+    centre[0]=5380+r*cosf(a);
+    centre[1]=1465+49*sinf(.74f*a);
+    centre[2]=4300+r*sinf(a);
+    return true;
+}
+
+static void study_lamp(void) {
+    float p[3];
+    if (ar_rig_emitter(p)) practical(p[0],p[1],p[2],462,.98f,.94f,.85f,.87f);
 }
 
 // Reserve the head of the SSBO for game lights. Never evict a lamp or

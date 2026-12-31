@@ -49,16 +49,35 @@ bool ar_water_warp(float warp[64][2]) {
     return true;
 }
 
-bool ar_local_medium(bool enable_fog, RebornFogVolume *fog) {
-    if (!auriga_shot || !auriga_study || auriga_reference) return false;
-    // The lamp on the moving rig remains visible in clear air.
-    *fog=(RebornFogVolume){.centre={5380,1360,4300},.seconds=auriga_ticks/60.f};
-    if (enable_fog) {
-        fog->extent=340.f;
-        fog->density=.0105f;
-        fog->absorption=fog->scatter_intensity=1.f;
+void ar_air_frame(AirField *field,bool fog) {
+    // Optically thin dust needs an incident source. No ambient pedestal.
+    field->profile=(AirProfile){fog ? .000012f : .000009f,.84f,1.f,.26f};
+    if (!fog || !ar_supported()) return;
+    field->seconds=(float)(g_gpu_flip_counter%65536)/60.f;
+    if (auriga_shot && auriga_study && !auriga_reference) {
+        // The study rig feeds the same local medium list as live steam.
+        field->seconds=auriga_ticks/60.f;
+        for (int j=-1;j<=1;j+=2) {
+            float p[3]={5380+j*121,1410,4300-j*43};
+            air_puff(field,p,184,.94f);
+        }
     }
-    return true;
+    for (unsigned i=0;i<8;i++) {
+        uint32_t bits=fx_dword(g_ram+0xa9018+4*i);
+        for (unsigned j=0;bits;j++,bits>>=1) {
+            if (!(bits&1)) continue;
+            const uint8_t *p=g_ram+0xa9038+140*(32*i+j);
+            unsigned addr=fx_dword(p+68)&0x1fffffff;
+            if (addr<0x10000 || addr>0x200000-12) continue;
+            const uint8_t *t=g_ram+addr;
+            if (!fx_smoke(fx_word(t),fx_word(t+2))) continue;
+            float size=fmaxf(t[8]*fx_word(p+84),t[9]*fx_word(p+86))/4096.f;
+            float power=fmaxf(p[72],fmaxf(p[73],p[74]))/128.f;
+            if (size<4 || power<.04f) continue;
+            float v[3]={fx_world(p),fx_world(p+4),fx_world(p+8)};
+            air_puff(field,v,fminf(215,36+.84f*size),fminf(1,power*.65f));
+        }
+    }
 }
 
 // The menu fly-throughs are real MAPs but have no player HUD. Never

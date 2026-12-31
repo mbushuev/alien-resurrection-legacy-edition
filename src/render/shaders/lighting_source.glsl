@@ -75,15 +75,6 @@ if ((L.flags & LIGHT_RECESS) != 0u) {
 bool area_light = contrast && (LIGHT_FLAGS & F_REFLECTIONS) != 0u &&
                   !beam && !weapon && !organic && textured && !semi && !marking && finish>.055;
 if (d2 >= (area_light ? 4.0 : 1.0)*L.radius*L.radius || d2 < 1e-6) continue;
-if ((u.flags & F_SHAFTS)!=0u && beam && contrast && !weapon && !marking) {
-    // In map mode beam_air tests the light depth along the shaft.
-    // With PT the bound texture is visibility, not light depth.
-    // Limit the far part of the haze at an occluded endpoint,
-    // retaining the illuminated air between the eye and blocker.
-    float transmittance = traced ? mix(0.35,1.0,soft.x) : 1.0;
-    air += L.color * (0.070 * LAB_SHAFTS * L.intensity * transmittance *
-                     beam_air(v_shadow_coord, cam_dist / L.radius));
-}
 vec3 ldir = incident * inversesqrt(d2);
 float face_cos = clamp(dot(organic ? material_n : (projected ? Ng : surface_n), ldir), 0.0, 1.0);
 if (face_cos <= 0.0) continue;
@@ -191,23 +182,6 @@ if (beam) {
     }
     vec3 direct = tint * (L.intensity * atten);
     if (contrast && !weapon) {
-        // Integrate a quadratic density kernel along the visible segment
-        // from the surface to the eye, in units of the source radius.
-        // For rho(t) = h² - (t-a)², h is the half-chord. The midpoint
-        // form is exact even for a short, grazing segment. Bound the
-        // estimate by the native room support and the same shadow ray.
-        if ((u.flags & F_SHAFTS)!=0u && !semi && !marking && atten > 0.0) {
-            float a = dot(incident, eye_dir)/L.radius;
-            float h2 = max(0.0,1.0-r2+a*a);
-            float h = sqrt(h2);
-            float lo = max(0.0,a-h), hi = min(eye_range/L.radius,a+h);
-            float span = max(0.0,hi-lo);
-            float mid = 0.5*(hi+lo)-a;
-            float column = span * max(0.0,h2-mid*mid-span*span/12.0);
-            // Light in front of the eye scatters more towards the lens.
-            float phase = 1.0+0.36*max(0.0,a);
-            air += direct * (0.265 * LAB_SHAFTS * column * phase);
-        }
         if (effect) lit_diff += direct * (ndotl * cavity * (1.0 - self_lit));
         else lit_diff += min(direct * (1.17 * ndotl), baked * 1.90);
     } else {

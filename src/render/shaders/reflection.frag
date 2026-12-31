@@ -109,68 +109,6 @@ float visibility(int id, vec3 xyz, vec3 N, vec2 diameter) {
     return 0.28*vis + 0.18*ring;
 }
 
-// Two equal-energy intervals, each with its own angle, extinction
-// and shadow. A single median visibility made an entire beam pop as
-// a pipe crossed the ray. No frame-dependent jitter or history here.
-float air_tap(int id, vec3 delta, vec3 T, vec3 B, vec3 D, float width, float travel, float along) {
-    float h = dot(delta,D);
-    float front = smoothstep(0.0,0.42,h/width);
-    if (front < 0.001) return 0.0;
-    float visible = 1.0;
-    if (u.shadow_near>0 && h>u.shadow_near) {
-        vec2 p = vec2(dot(delta,T),dot(delta,B))/(u.tan_half*h);
-        float rim = max(abs(p.x),abs(p.y));
-        if (rim>=1.0) return 0.0;
-        vec2 st = (p*0.5+0.5)*u.tile_size-0.5;
-        float ignored;
-        float lit = footprint(tile_origin(id),st,vec2(0),u.shadow_near/h,vec2(0),
-                              vec2(textureSize(panel_depth,0)),ignored);
-        visible = lit*(1.0-smoothstep(0.80,1.0,rim));
-    }
-    float mu = along * inversesqrt(max(1e-6,dot(delta,delta)));
-    float phase = 0.96/(1.0-0.28*clamp(mu,-1.0,1.0));
-    return front*visible*phase*exp2(-0.105*travel*u.inv_fade);
-}
-
-// Clip to the visible portion of the finite haze volume.
-float scattering(Panel light, int id, vec3 view, float path, vec3 eye) {
-    vec3 to_light = (light.center_size.xyz-eye)*vec3(1.0,u.metric_y,1.0);
-    float t = dot(to_light,view);
-    float extent = light.center_size.w;
-    if (t <= 0.0 || t > path+extent*6.0) return 0.0;
-    vec3 offset = view*t - to_light;
-    float d2 = dot(offset,offset);
-    float a = extent*extent;
-    if (d2>36.0*a) return 0.0;
-    vec3 T=light.axis_u.xyz, B=light.axis_v.xyz, D=cross(T,B);
-    // Clip the view segment to the finite haze volume and the emitting
-    // side of the panel. Integrating both sides painted a bright ring
-    // behind wall lamps. The closest point alone misses head-on light.
-    float limit = sqrt(max(0.0,36.0*a-d2));
-    float lo = max(0.0,t-limit);
-    float hi = min(path,t+limit);
-    float slope = dot(view,D);
-    float origin_h = dot(to_light,D);
-    if (slope > 0.0001) lo = max(lo,origin_h/slope);
-    if (slope < -0.0001) hi = min(hi,origin_h/slope);
-    if (lo >= hi) return 0.0;
-    float width = sqrt(d2+a);
-    // Signed angle between (width,lo-t) and (width,hi-t). Computing
-    // atan2(cross,dot) once also avoids subtracting two close angles.
-    float arc=atan((hi-lo)*width,width*width+(lo-t)*(hi-t));
-    float integral=arc*extent/width;
-    // In angle space the inverse-square integral is uniform.
-    // Bisect normalised endpoint vectors to get the quarter angles
-    // without evaluating two additional tangent functions.
-    vec2 a0=normalize(vec2(width,lo-t)), a1=normalize(vec2(width,hi-t));
-    vec2 mid=normalize(a0+a1);
-    vec2 sample_t=t+width*(vec2(a0.y,a1.y)+mid.y)/(vec2(a0.x,a1.x)+mid.x);
-    sample_t=clamp(sample_t,lo,hi);
-    float first=air_tap(id,view*sample_t.x-to_light,T,B,D,width,sample_t.x,t-sample_t.x);
-    float second=air_tap(id,view*sample_t.y-to_light,T,B,D,width,sample_t.y,t-sample_t.y);
-    return 0.5*(first+second)*integral*(1.0-smoothstep(4.0,36.0,d2/a));
-}
-
 // Resolve the lower-resolution radiance with depth-aware weights.
 // Avoid bleeding background radiance onto a foreground object.
 vec3 environment_light(float z, float coat, vec2 slope) {
@@ -252,7 +190,6 @@ void main() {
     vec3 incoming = (pos-vec3(0,0,u.eye_z))*metric;
     float path = max(length(incoming),1e-5);
     incoming /= path;
-    vec3 air = vec3(0);
     // Reconstruct the physical receiver first. Only the optical normal
     // follows the waves, never the shadow lookup or the depth plane.
     vec3 optical=n;
@@ -279,7 +216,6 @@ void main() {
     float fresnel = 0.16 + 0.84 * (1.0-nv) * (1.0-nv);
     for (int i = 0; i < int(u.count); ++i) {
         Panel light = u.lamps[i];
-        if ((int(u.reserved.x)&2)!=0) air += light.color_age.rgb * (light.color_age.w * scattering(light,i,incoming,path,vec3(0,0,u.eye_z)));
         vec3 delta = (light.center_size.xyz - pos)*metric;
         float facing = dot(n,delta);
         float extent = light.center_size.w;
@@ -422,7 +358,7 @@ void main() {
     // shoulder. Preserve the black floor and clamp near-field peaks.
     vec3 pedestal = base + 0.040;
     vec3 fill = sqrt(pedestal*pedestal + .67*diffuse*direct) - pedestal;
-    sum = valid*(sum + fill) + (0.080 * LAB_SHAFTS)*air/(1.0+0.35*air);
+    sum = valid*(sum + fill);
     if (u.traced>0.0) sum+=valid*environment_light(z,coat,plane_slope);
     // Mark temporally resolved section samples for the final filter.
     // Preserve highlight headroom in the FP16 branch.

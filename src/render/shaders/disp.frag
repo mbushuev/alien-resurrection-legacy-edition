@@ -11,6 +11,7 @@ layout(set = 2, binding = 2) uniform sampler2D glow_wide;
 layout(set = 2, binding = 3) uniform sampler2D optics;
 layout(set = 2, binding = 4) uniform sampler2D weapon_mask;
 layout(set = 2, binding = 5) uniform sampler2D reflections;
+layout(set = 2, binding = 6) uniform sampler2D atmosphere;
 layout(set = 3, binding = 0) uniform DUni {
     vec4 rect;
     float scale; uint rgb24; uint filter_id; uint downsample;
@@ -175,10 +176,18 @@ vec3 grade_scene(vec3 c, vec2 uv) {
 // PSX codes carry a compact highlight shoulder. Keep the existing OLED
 // toe for diffuse detail. The scene-linear path has its own highlight
 // branch and receives radiance before any SDR display clipping.
+// RGB is scene-linear single scattering and alpha is the extinguished
+// fraction of the original path. Exclude weapon coverage after filtering.
+vec3 in_air(vec3 radiance,vec2 uv,float visible) {
+    vec4 a=textureLod(atmosphere,uv,0.)*visible;
+    return radiance*(1.-a.a)+a.rgb;
+}
+
 vec3 hdr_scene(vec3 code,vec2 uv) {
+    float visible=1.;
     vec3 lighting=vec3(0),reflected=vec3(0);
     if ((u.fx&1u)!=0u) {
-        float visible=1.;
+
         if ((u.fx&2u)!=0u) {
             vec2 xy=vec2(mod(u.rect.x,384.0),u.rect.y)+uv*u.rect.zw;
             visible-=smoothstep(0.0,0.78,texture(weapon_mask,xy/vec2(384,240)).r);
@@ -196,12 +205,13 @@ vec3 hdr_scene(vec3 code,vec2 uv) {
     // another. Limit saturated indirect energy on matt dark surfaces.
     float room=1.-max3(code);
     vec3 base=linear_srgb(code);
-    vec3 halo=max(linear_srgb(code+lighting*room)-base,vec3(0));
+    vec3 halo=linear_srgb(max(vec3(0),code+lighting*room))-base;
     // Favour faint returns. Bright panels retain their existing limit.
     float energy=max3(reflected);
     float response=1.10-.14*smoothstep(.08,.30,energy);
     vec3 spec=linear_srgb(code+reflected*(response*room/(room+max(.23,energy))))-base;
     vec3 ambient=sane(base+halo+spec);
+    if ((u.fx&524288u)!=0u) ambient=in_air(ambient,uv,visible);
     vec3 low=ambient;
     if((u.fx&8u)!=0u) {
         // The SDR artwork is authored for a dark viewing surround.
@@ -215,6 +225,7 @@ vec3 hdr_scene(vec3 code,vec2 uv) {
         low*=target/max(1e-7,max3(low));
     }
     vec3 hot=linear_srgb(unpack_light(code))+halo+max(vec3(0),spec);
+    if ((u.fx&524288u)!=0u) hot=in_air(hot,uv,visible);
     // Blend by radiance rather than one saturated channel. Blue and red
     // paint should not trigger white emitter expansion in the shadows.
     float lum=dot(base,vec3(.2126,.7152,.0722));
@@ -303,6 +314,8 @@ void main() {
         float room = max(0.0, 1.0 - max(o_col.r, max(o_col.g, o_col.b)));
         float energy = max(reflection.r, max(reflection.g, reflection.b));
         o_col.rgb += visible * reflection * (0.96 * room / (room + max(0.23,energy)));
+        if ((u.fx&524288u)!=0u)
+            o_col.rgb=encode_srgb(min(vec3(1),in_air(linear_srgb(o_col.rgb),v_uv,visible)));
         if ((u.fx & 8u) != 0u) {
             o_col.rgb = grade_scene(o_col.rgb, v_uv);
         }
