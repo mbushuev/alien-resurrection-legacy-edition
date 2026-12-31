@@ -1212,6 +1212,18 @@ static unsigned trace_strips(RayFace *out, unsigned room, int page, const Stage6
     return used;
 }
 
+// Submit live geometry only when requested by the scene adapter.
+static void particle_geometry(struct EffectLights *fx) {
+    for (unsigned i=0;i<H.ndraws;i++) {
+        const DrawCmd *d=H.draws+i;
+        if (d->layer!=LAYER_TRANSPARENT_3D || d->pass!=2 || d->blend!=1) continue;
+        const HwVertex *v=H.verts+d->first;
+        for (unsigned j=0;j+2<d->count;j+=3,v+=3)
+            ar_particle_triangle(fx,v->info[0],v->info[1],v->view_pos,
+                                 v[1].view_pos,v[2].view_pos,v->r);
+    }
+}
+
 // Match FaceBlock in room_mesh.glsl. Most probes reject the face
 // without touching UV2, coverage or colour. Keep adjacent triangles
 // adjacent in GPU cache, including in the live object tree.
@@ -1361,7 +1373,8 @@ static void build_room(RoomBatch *batch) {
         unsigned strips=room>reserved && !g_disable_traced_reflections &&
                         !(g_disable_dynamic_rear & (16u|128u)) ?
             trace_strips(H.tree->face+live.total,room-reserved,page,s) : 0;
-        LayerStats layer=section_layers(H.tree,nodes,live.total,H.section_stats.translucent,strips,stage6_smoke_rgb);
+        LayerStats layer=section_layers(H.tree,nodes,live.total,H.section_stats.translucent,strips,
+                                        g_effects.particle_lighting ? stage6_smoke_rgb : NULL);
         extra=layer.glass+layer.sprites+strips+layer.sparks;
         if (g_trace_lighting && layer.sparks)
             LOGI("sparks","%u %u",(unsigned)g_gpu_flip_counter,layer.sparks);
@@ -3186,7 +3199,7 @@ static void flush_draws(void) {
         if (use_s6_any) {
             if (g_contrast_lighting && !g_disable_room_relight)
                 prepare_section(stage6_get_frame());
-            stage6_sync_camera_lights();
+            stage6_sync_camera_lights(particle_geometry);
         }
     }
     // Only the blended pass owns these vertex ranges. The solid part

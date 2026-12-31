@@ -3,6 +3,7 @@
  */
 #include "../render/stage6_gpu.h"
 #include "ar_particles.h"
+#include "ar_render_adapter.h"
 #include "../render/light_cell.h"
 #include <stdlib.h>
 #include "ar_section_scene.h"
@@ -243,14 +244,13 @@ typedef struct {
 
 static LightPulse pulses[32];
 static uint16_t pulse_section;
-static EffectLight last_fx[FX_BUDGET];
-static unsigned last_count;
+static EffectHistory fx_history;
 static int enable_fx=-1, audit_fx;
 static SectionLampHistory projectors;
 
 void stage6_reset_history(void) {
     projectors=(SectionLampHistory){0};
-    last_count=0;
+    fx_history.count=0;
     memset(pulses, 0, sizeof pulses);
     pulse_section = mem_r16(rg(0x800A4612u));
     lamp_ready = false;
@@ -605,54 +605,93 @@ static void study_lamp(void) {
 // Reserve the head of the SSBO for game lights. Never evict a lamp or
 // allocate a separate cube map or visibility pass for every line.
 static bool light_smoke;
-static void collect_effect_lights(void) {
+// Dynamic ribbon geometry and first-person flashes are not in the
+// sprite allocator. Only accept known additive effects, never HUD art.
+void ar_particle_triangle(EffectLights *fx,unsigned page,unsigned palette,
+                          const float *a,const float *b,const float *c,unsigned brightness) {
+    page&=511;
+    bool muzzle=page==0x3f && palette==0x7bfc;
+    bool laser=page==0x2d && palette==0x7afc;
+    if ((!muzzle && !laser) || brightness<8 || a[2]<=0 || b[2]<=0 || c[2]<=0) return;
+    float dz=fmaxf(a[2],fmaxf(b[2],c[2]))-fminf(a[2],fminf(b[2],c[2]));
+    if (laser && dz<.5f) return; // flat sight and idle muzzle use this page too
+    const float *v[3]={a,b,c};
+    float p[3][3];
+    for (int i=0;i<3;i++)
+        for (int k=0;k<3;k++) {
+            const float *row=S6.view_to_world[k];
+            p[i][k]=vec3_dot(row,v[i])+row[3];
+        }
+    float gain=fminf(1,brightness/96.f);
+    if (muzzle) {
+        float centre[3],tint[3]={1,.68f,.32f};
+        for (int k=0;k<3;k++) centre[k]=(p[0][k]+p[1][k]+p[2][k])/3;
+        if (fx_distance2(centre,fx->eye)<180*180)
+            fx_add(fx,FX_MUZZLE,centre,tint,365,.48f*gain);
+        return;
+    }
+    // The short edge crosses the beam. Submit its midpoint and the
+    // opposite vertex. The complementary triangle shares both caps.
+    int j=0;
+    for (int i=1;i<3;i++)
+        if (fx_distance2(p[i],p[(i+1)%3])<fx_distance2(p[j],p[(j+1)%3])) j=i;
+    float centre[3],tint[3]={1,.075f,.038f};
+    for (int k=0;k<3;k++) centre[k]=(p[j][k]+p[(j+1)%3][k])*.5f;
+    float *end=p[(j+2)%3];
+    if (fx_distance2(centre,end)>240*240) return;
+    fx_sample(fx,FX_LASER,centre,tint,165,.21f*gain,end);
+}
+
+static void collect_effect_lights(ParticleGeometry geometry) {
     EffectLights fx={0};
+    for (int k=0;k<3;k++) fx.eye[k]=S6.view_to_world[k][3]+S6.eye_z*S6.view_to_world[k][2];
+    if (geometry) geometry(&fx);
     fx_sprites(&fx,g_ram);
     fx_lines(&fx,g_ram);
-    float score[FX_MAX]={0},eye[3];
-    for (int k=0;k<3;k++) eye[k]=S6.view_to_world[k][3]+S6.eye_z*S6.view_to_world[k][2];
     for (unsigned i=0;i<fx.count;i++) {
-        const EffectLight *f=&fx.group[i];
-        float d2=fx_distance2(f->pos,eye),r2=f->radius*f->radius;
-        if (d2>4096.f*4096 || !stage6_light_reachable(f->pos)) continue;
-        float importance=fx_power(f)*r2/(r2+d2);
-        // Prefer the previous burst on a tie, but never resurrect a dead sprite.
-        for (unsigned j=0;j<last_count;j++) {
-            if (last_fx[j].kind==f->kind && fx_distance2(last_fx[j].pos,f->pos)<128*128) {
-                importance*=1.20f;
-                break;
-            }
+        EffectLight *f=&fx.group[i];
+        bool strip=fx_linear(f->kind);
+        if (!stage6_light_reachable(f->pos) &&
+            !(strip && (stage6_light_reachable(f->a) || stage6_light_reachable(f->b)))) {
+            f->peak=0;
+            continue;
         }
-        score[i]=importance;
-    }
-    last_count=0;
-    while (last_count<FX_BUDGET && S6.light_count<STAGE6_MAX_LIGHTS) {
-        unsigned i=0;
-        for (unsigned j=1;j<fx.count;j++) if (score[j]>score[i]) i=j;
-        if (score[i]<=0.0003f) break;
-        score[i]=0;
-        const EffectLight *f=&fx.group[i];
-        float power=fx_power(f);
-        // Shots can already own a live game light. Only supplement the
-        // part of the pulse that is missing at its world-space origin.
+        // Existing pulses can supply part of a point source. Never
+        // subtract an unrelated fixture from an entire beam or jet.
+        if (strip || f->kind==FX_MUZZLE) continue;
+        float power=fx_power(f),missing=power;
         for (unsigned j=0;j<g_raw_light_count;j++) {
             const RawWorldLight *raw=g_raw_lights+j;
             float d=fx_distance2(f->pos,raw->pos);
             if (!raw->segment && d<96*96)
-                power=fminf(power,fx_power(f)-raw->intensity*(1-d/(96*96)));
+                missing=fminf(missing,power-raw->intensity*(1-d/(96*96)));
         }
-        if (power<.002f) continue;
-        last_fx[last_count++]=*f;
+        f->peak=f->weight=missing<.002f ? 0 : missing;
+    }
+    fx_select(&fx,&fx_history,STAGE6_MAX_LIGHTS-S6.light_count);
+    if (audit_fx && fx.samples)
+        LOGI("cluster","%u %u %u %u",(unsigned)g_gpu_flip_counter,fx.samples,fx.count,fx_history.count);
+    for (unsigned i=0;i<fx_history.count;i++) {
+        const EffectLight *f=&fx_history.active[i];
+        bool strip=fx_linear(f->kind) && fx_distance2(f->a,f->b)>1;
+        const float *start=strip ? f->a : f->pos;
         Stage6GpuLight *l=S6.lights+S6.light_count++;
         memset(l,0,sizeof *l);
-        for (int k=0;k<3;k++)
-            l->pos[k]=vec3_dot(g_camera.view[k],f->pos)+g_camera.view[k][3];
+        float span[3];
+        for (int k=0;k<3;k++) span[k]=f->b[k]-f->a[k];
+        for (int k=0;k<3;k++) {
+            l->pos[k]=vec3_dot(g_camera.view[k],start)+g_camera.view[k][3];
+            if (strip) l->dir[k]=vec3_dot(g_camera.view[k],span);
+        }
         memcpy(l->color,f->rgb,sizeof f->rgb);
         l->radius=f->radius*S6.world_to_gte_scale;
-        l->intensity=power;
+        l->intensity=f->peak;
         l->flags=STAGE6_LIGHT_ACTIVE|STAGE6_LIGHT_EFFECT;
-        if (audit_fx) LOGI("fx","%u %u %.1f %.1f %.1f %.2f %.2f",
-            (unsigned)g_gpu_flip_counter,f->kind,f->pos[0],f->pos[1],f->pos[2],f->radius,power);
+        if (strip) l->flags|=STAGE6_LIGHT_SEGMENT;
+        if (f->kind==FX_MUZZLE) l->flags|=STAGE6_LIGHT_MUZZLE;
+        if (audit_fx) LOGI("fx","%u %u %.1f %.1f %.1f %.2f %.2f %.2f",
+            (unsigned)g_gpu_flip_counter,f->kind,start[0],start[1],start[2],
+            f->radius,l->intensity,strip ? sqrtf(vec3_dot(span,span)) : 0.f);
     }
 }
 
@@ -757,7 +796,7 @@ static void collect_recessed_lamps(void) {
     }
 }
 
-void stage6_sync_camera_lights(void) {
+void stage6_sync_camera_lights(ParticleGeometry geometry) {
     light_rooms.reachable=0;
     float charge = g_stage6_force_flashlight ? 1.0f : lamp_level;
     float wscale = detect_world_scale();
@@ -883,8 +922,8 @@ void stage6_sync_camera_lights(void) {
     }
     light_smoke=valid && g_effects.particle_lighting && enable_fx && g_region==REGION_USA && g_contrast_lighting &&
                 !auriga_reference && !g_disable_room_relight;
-    if (light_smoke && g_dynamic_shadows && !g_disable_room_shadows) collect_effect_lights();
-    else last_count=0;
+    if (light_smoke) collect_effect_lights(geometry);
+    else fx_history.count=0;
     if (g_effects.recessed_grilles && valid && g_region==REGION_USA && g_contrast_lighting &&
         !auriga_reference && !g_disable_room_relight && g_dynamic_shadows && !g_disable_room_shadows)
         collect_recessed_lamps();

@@ -16,6 +16,9 @@ bool ar_lighting_scene(void);
 bool ar_swimming(void);
 bool ar_water_tinted(void);
 bool ar_water_warp(float warp[64][2]);
+struct EffectLights;
+void ar_particle_triangle(struct EffectLights *fx,unsigned page,unsigned palette,
+                          const float *a,const float *b,const float *c,unsigned brightness);
 bool ar_smoke(unsigned page,unsigned palette);
 bool ar_local_medium(bool enable_fog, RebornFogVolume *fog);
 typedef enum { TILE_OTHER, TILE_SIGN, TILE_RAIL, TILE_RAIL_SIDE } DepthTile;

@@ -67,7 +67,9 @@ void stage6_extract_frame_lights(void);
 
 /* Called right before 3D GPU flush when g_camera.view is fresh for the current frame,
  * transforming world-space lights into exact current camera space (zero 1-frame lag). */
-void stage6_sync_camera_lights(void);
+struct EffectLights;
+typedef void (*ParticleGeometry)(struct EffectLights *);
+void stage6_sync_camera_lights(ParticleGeometry geometry);
 uint32_t stage6_smoke_rgb(unsigned page,unsigned clut,const float pos[3],
                           uint32_t rgb,bool world);
 

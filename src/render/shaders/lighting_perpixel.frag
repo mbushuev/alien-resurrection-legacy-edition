@@ -74,6 +74,7 @@ layout(std140, set = 3, binding = 0) uniform Stage6FragUni {
 
 const uint LIGHT_ACTIVE      = 1u;
 const uint LIGHT_RECESS     = 32u;
+const uint LIGHT_MUZZLE      = 64u;
 const uint LIGHT_EFFECT      = 16u;
 const uint LIGHT_SEGMENT     = 8u;
 const uint LIGHT_CAST_SHADOW = 4u;

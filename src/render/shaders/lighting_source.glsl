@@ -7,12 +7,15 @@ if ((L.flags & LIGHT_ACTIVE) == 0u)
 // A particle pulse has no guest vertex light or room mask. Require a
 // visibility test even for the wide glossy lobe outside its diffuse pool.
 bool effect = (L.flags & LIGHT_EFFECT) != 0u;
-if (effect && (weapon || (!traced && L.shadow_slot == 0u))) continue;
+// Only the player's local muzzle can light the viewmodel without
+// sampling room visibility at the depth of the wall behind it.
+bool muzzle = weapon && (L.flags & LIGHT_MUZZLE) != 0u;
+if (effect && !muzzle && (weapon || (!traced && L.shadow_slot == 0u))) continue;
 vec3 to_light = L.pos - pos;
 #ifndef TRACED_WORLD
 // The viewmodel projection starts at the pivot rather than the
 // guest projection origin. Lamps and panels need the same offset.
-if (gun) to_light.z-=u.fluid.z;
+if (gun || muzzle) to_light.z-=u.fluid.z;
 #endif
 #if defined(TRACED_WORLD) && defined(VULKAN_VISIBILITY_FAST)
 if (!beam && (L.flags & LIGHT_SEGMENT) != 0u) {
@@ -167,7 +170,7 @@ if (beam) {
         if (!effect) atten *= smoothstep(0.006, 0.135, support);
         reflectance *= 1.15;
     } else {
-        atten *= gun ? smoothstep(.003,.091,support) : smoothstep(0.008, 0.18, support);
+        if (!muzzle) atten *= gun ? smoothstep(.003,.091,support) : smoothstep(0.008, 0.18, support);
     }
     if (!weapon && (traced || L.shadow_slot != 0u)) {
         float vis;
@@ -208,7 +211,8 @@ if (beam) {
         if (effect) lit_diff += direct * (ndotl * cavity * (1.0 - self_lit));
         else lit_diff += min(direct * (1.17 * ndotl), baked * 1.90);
     } else {
-        if (gun) lit_diff+=min(direct*(.32*ndotl*cavity*(1.-F0)),baked*.41);
+        if (muzzle) lit_diff+=direct*(.38*ndotl*cavity*(1.-F0));
+        else if (gun) lit_diff+=min(direct*(.32*ndotl*cavity*(1.-F0)),baked*.41);
         else lit_diff += min(direct * (0.16 * ndotl), baked * 0.18);
     }
     if ((L.flags & LIGHT_SEGMENT) != 0u) reflectance *= 0.78;
