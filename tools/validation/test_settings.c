@@ -71,7 +71,20 @@ static void test_tuning(void) {
     a.aspect_h = 10;
     a.mouse_sens = 17;
     for (int i=0; i<GRAPHICS_COUNT; ++i) {
+        Settings probe = a;
+        probe.effects = reborn_effects(false);
+        a.effects = reborn_effects(true);
+        graphics_apply(&probe,i,graphics_tiers[i].msaa);
         graphics_apply(&a,i,graphics_tiers[i].msaa);
+        assert(same_effects(probe.effects,a.effects));
+        assert(a.effects.volumetric_lighting == (i < 2 ? 0 : i < 4 ? 1 : 2));
+        assert(a.effects.volumetric_fog == (i >= 3));
+        assert(a.effects.particle_lighting == (i >= 2));
+        assert(a.effects.contact_shadows == (i >= 1));
+        assert(a.effects.water_effects == (i >= 1));
+        assert(a.effects.enhanced_materials == (i >= 1));
+        assert(a.effects.recessed_grilles == (i >= 1));
+        if (i >= 4) assert(same_effects(a.effects,reborn_effects(true)));
         assert(a.modern_lighting && a.reflections && a.dynamic_shadows);
         assert(!a.path_shadows || a.path_tracing);
         assert(!a.path_tracing || a.ray_tracing);

@@ -660,17 +660,36 @@ static void draw_tuning(ImDrawList *dl) {
         line(154,screen_width > 846*u ? 20*846*u/screen_width : 20,C_TEXT,screen);
         float quality_width = text_size(L.f_body,23*u,quality).x;
         line(190,quality_width > 846*u ? 23*846*u/quality_width : 23,C_HOT,quality);
-        line(226,21,C_TEXT,lights);
+        line(222,20,C_TEXT,lights);
+        const RebornEffects fx = graphics_effects(index);
+        auto setting = [](bool enabled) { return enabled ? "+" : "-"; };
+        auto details = [&](float offset, const char *text) {
+            const float width = text_size(L.f_body,18*u,text).x;
+            line(offset,width > 846*u ? 18*846*u/width : 18,C_TEXT,text);
+        };
+        char effects[512];
+        snprintf(effects,sizeof effects,"%s %s   /   %s %s   /   %s %s",
+                 tr("Volumetric lighting"),tr(fx.volumetric_lighting == 2 ? "High" :
+                     fx.volumetric_lighting == 1 ? "Low" : "Off"),
+                 setting(fx.volumetric_fog),tr("Volumetric fog"),
+                 setting(fx.particle_lighting),tr("Particle lighting"));
+        details(250,effects);
+        snprintf(effects,sizeof effects,"%s %s   /   %s %s   /   %s %s   /   %s %s",
+                 setting(fx.contact_shadows),tr("Contact shadows"),
+                 setting(fx.water_effects),tr("Water effects"),
+                 setting(fx.enhanced_materials),tr("Enhanced materials"),
+                 setting(fx.recessed_grilles),tr("Lights behind grilles"));
+        details(275,effects);
         if (busy) {
             float end = tuning.fraction;
-            dl->AddRectFilled({x+32*u,y+285*u},{x+884*u,y+291*u},C_FAINT);
-            if (end>0) dl->AddRectFilled({x+32*u,y+285*u},{x+(32+852*end)*u,y+291*u},C_ACCENT);
-            line(321,19,C_TEXT,tr("Testing the current settings. Leave other games closed until the test finishes."));
+            dl->AddRectFilled({x+32*u,y+313*u},{x+884*u,y+319*u},C_FAINT);
+            if (end>0) dl->AddRectFilled({x+32*u,y+313*u},{x+(32+852*end)*u,y+319*u},C_ACCENT);
+            line(344,19,C_TEXT,tr("Testing the current settings. Leave other games closed until the test finishes."));
         } else {
             snprintf(timing,sizeof timing,tr("Slower scene   /   %.1f ms per frame   /   p95 %.1f ms"),
                      r.mean_us/1000.0,r.p95_us/1000.0);
-            line(282,20,C_HOT,timing);
-            line(324,19,C_TEXT,passed ? tr("Apply to save a custom profile. You can adjust graphics later in F2.") :
+            line(309,20,C_HOT,timing);
+            line(344,19,C_TEXT,passed ? tr("Apply to save a custom profile. You can adjust graphics later in F2.") :
                  tr("Even the lowest preset missed the target. You can try it or keep your settings."));
         }
     } else if (failed) {

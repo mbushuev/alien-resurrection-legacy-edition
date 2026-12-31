@@ -25,6 +25,17 @@ static const GraphicsTier graphics_tiers[] = {
 };
 enum { GRAPHICS_COUNT = sizeof graphics_tiers / sizeof *graphics_tiers };
 
+/* The isolated probe, preview and saved profile must agree even if the
+ * previous profile was Vanilla or had individual overrides. The traced
+ * family keeps the full effect set before spending on higher resolution. */
+static inline RebornEffects graphics_effects(int tier) {
+    RebornEffects e = reborn_effects(tier >= 1);
+    e.volumetric_lighting = tier < 2 ? 0 : tier < 4 ? 1 : 2;
+    e.volumetric_fog = tier >= 3;
+    e.particle_lighting = tier >= 2;
+    return e;
+}
+
 static inline void graphics_apply(Settings *s, int tier, int msaa) {
     const GraphicsTier *t = &graphics_tiers[tier];
     s->internal_scale = t->scale;
@@ -40,6 +51,7 @@ static inline void graphics_apply(Settings *s, int tier, int msaa) {
     s->ray_tracing = t->rt;
     s->path_tracing = t->pt;
     s->path_shadows = t->traced_shadows;
+    s->effects = graphics_effects(tier);
 }
 
 /* Match the viewport fit in display_pass. A scale step is 240 lines.
