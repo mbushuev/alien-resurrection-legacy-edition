@@ -43,7 +43,8 @@ def main():
         if name in panel_samplers:
             expected = [(2, n) for n in range(panel_samplers.pop(name))]
             if name != "panel_min_frag":
-                expected.append((3, 0))
+                # Read-only fixture storage directly follows the samplers.
+                expected.extend([(2, len(expected)), (3, 0)])
             if bindings(code) != expected:
                 raise ValueError((name, expected, bindings(code)))
             continue

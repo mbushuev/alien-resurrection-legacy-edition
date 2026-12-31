@@ -23,6 +23,13 @@ layout(set=2,binding=6) uniform sampler2D saved_surface;
 #ifdef PANEL_BOUNDED
 layout(set=2,binding=4) uniform sampler2D lower;
 #endif
+#if defined(PANEL_LOAD)
+#define PANEL_BINDING 7
+#elif defined(PANEL_BOUNDED)
+#define PANEL_BINDING 5
+#else
+#define PANEL_BINDING 4
+#endif
 struct Panel {
     vec4 center_size;
     vec4 color_age;
@@ -36,11 +43,13 @@ layout(set = 3, binding = 0, std140) uniform Lights {
     float inv_fade; float count; float metric_y; float eye_z;
     float shadow_near; float tan_half; float columns; float tile_size;
     float specular; float traced; vec2 reserved;
-    Panel lamps[24];
-    PanelImage image[24];
     vec4 world[3];
     vec4 wake[20];
 } u;
+layout(set=2,binding=PANEL_BINDING,std430) readonly buffer Fixtures {
+    Panel lamps[256];
+    PanelImage image[256];
+} fixtures;
 
 #define SECTION_PATH
 #define WAKE_LIST u.wake
@@ -48,14 +57,14 @@ layout(set = 3, binding = 0, std140) uniform Lights {
 
 vec3 phosphor(int i,ivec2 ij) {
     int k=ij.x+ij.y*8;
-    vec4 c=unpackUnorm4x8(u.image[i].texel[k>>2][k&3]);
+    vec4 c=unpackUnorm4x8(fixtures.image[i].texel[k>>2][k&3]);
     return c.rgb*c.a;
 }
 
 // Project the mirror ray into the same UV footprint as the light.
 // Keep the diffuse skirt smooth. Only the focused image carries detail.
 vec3 panel_image(int i,vec2 xy) {
-    vec4 rect=u.image[i].rect;
+    vec4 rect=fixtures.image[i].rect;
     vec2 st=clamp((rect.xy+xy*vec2(abs(rect.z),rect.w))*8.0-0.5,0.0,6.999);
     ivec2 k=ivec2(st);
     vec2 f=fract(st);
@@ -80,7 +89,7 @@ vec4 blocker_coverage(vec4 z, vec4 plane, float inv_span) {
     return t*t*(3.0-2.0*t);
 }
 
-float visibility(int id, vec3 xyz, vec3 N, vec2 diameter) {
+float visibility(int id, vec3 xyz, vec3 N, vec2 diameter, float ringWeight) {
     if (u.shadow_near <= 0.0 || xyz.z <= u.shadow_near) return 1.0;
     vec2 proj = xyz.xy / (xyz.z*u.tan_half);
     vec2 atlas = vec2(textureSize(panel_depth,0));
@@ -102,6 +111,7 @@ float visibility(int id, vec3 xyz, vec3 N, vec2 diameter) {
     vec4 w = vec4((1.0-f.x)*f.y,f.x*f.y,f.x*(1.0-f.y),(1.0-f.x)*(1.0-f.y));
     vec4 blocked = w*blocker_coverage(z,plane,inv_span);
     float cover = dot(blocked,vec4(1.0));
+    if (ringWeight<=0.) return 1.0-cover;
     float gap = dot(blocked,max(z-plane-eps,vec4(0)))/max(cover,0.35);
     // Tile axes follow the fixture. Each side projects its own width
     // onto the receiving plane. A strip cannot blur across its short
@@ -126,7 +136,7 @@ float visibility(int id, vec3 xyz, vec3 N, vec2 diameter) {
     vec4 bottom = mix(blocker_coverage(vec4(a.w,b.w,c.w,d.w),ref,inv_span),
                       blocker_coverage(vec4(a.z,b.z,c.z,d.z),ref+slope.x,inv_span),dx);
     float ring = 4.0-dot(mix(bottom,top,dy),vec4(1.0));
-    return 0.28*(1.0-cover) + 0.18*ring;
+    return mix(1.0-cover,0.28*(1.0-cover)+0.18*ring,ringWeight);
 }
 
 // Resolve the lower-resolution radiance with depth-aware weights.
@@ -261,10 +271,10 @@ void main() {
             panel_direct=vec4(direct,0);
         }
 #endif
-        Panel light = u.lamps[i];
+        Panel light = fixtures.lamps[i];
         vec3 delta = (light.center_size.xyz - pos)*metric;
         float facing = dot(n,delta);
-        float extent = light.center_size.w;
+        float extent = abs(light.center_size.w);
         float d2 = dot(delta,delta);
         if (facing <= 0.0 || d2 > 14.44/(u.inv_fade*u.inv_fade)) continue;
         vec3 T = light.axis_u.xyz, B = light.axis_v.xyz;
@@ -292,11 +302,22 @@ void main() {
         float receive = clamp(facing/dist,0.0,1.0);
         float weight = coverage * light.color_age.w * (1.0-smoothstep(1.4,3.8,dist*u.inv_fade));
         float area = extent*extent;
-        bool display = u.image[i].rect.z<0.0;
+        bool display = light.center_size.w<0.0;
         float irradiance = emit*receive*area/(area+0.74*d2);
         // Return the broad part of the incident light as diffuse fill on
         // dry paint, without sharpening the image of the source.
         irradiance*=display ? .24 : .58;
+        // Bound both reflection lobes before the constrained projection.
+        // A grazing mirror ray can still resolve a distant strip.
+        float alongRay=max(0.,dot(delta,ray));
+        vec3 closest=delta-ray*alongRay;
+        float span=light.axis_u.w+light.axis_v.w;
+        float skirt=extent*1.16+.26*max(facing,local.z);
+        float outer=span+.50*extent+(.17-.07*coat)*dist;
+        float tail=d2-max(local.z*local.z,facing*facing);
+        float bright=max(light.color_age.r,max(light.color_age.g,light.color_age.b))*weight;
+        bool highlight=skin || liquid || (tail<3.5*skirt*skirt || dot(closest,closest)<outer*outer);
+        if (!highlight && weight*irradiance<.00015) continue;
         // Keep the projection footprint stationary. The glossy part
         // tracks the closest point of the luminous rectangle to the
         // reflection direction, broadened by the receiver roughness.
@@ -308,7 +329,7 @@ void main() {
         // wall fixture must not project its footprint along a floor.
         float response = 0.0;
         vec3 imprint=vec3(1);
-        if (coat > 0.0 && u.specular > 0.0) {
+        if (highlight && coat > 0.0 && u.specular > 0.0) {
             float aligned = smoothstep(0.82,0.96,-dot(D,n));
             vec3 tangent = delta - n*facing;
             float reach = extent*1.16 + 0.26*mix(facing,local.z,aligned);
@@ -319,7 +340,7 @@ void main() {
             float strip = 1.0-min(half_size.x,half_size.y)/max(1.0,max(half_size.x,half_size.y));
             // Concentrate the mirror core on polished steel, preserving
             // the rough shoulder and the footprint of the actual lamp.
-            float projected = dot(delta,ray);
+            float projected = alongRay;
             float spec = 0.0;
             vec2 face_uv=vec2(0);
             // Project the specular ray onto the actual rectangular light.
@@ -370,7 +391,7 @@ void main() {
             // The old strip boost amplified both the true hit and its proxy.
             float slit=smoothstep(0.73,0.96,strip);
             spec *= (1.0+0.44*focus)*(1.0-0.31*slit);
-            if (smoothFilm>0. && spec>0.008 && slit<1.0 && u.image[i].rect.z!=0.0)
+            if (smoothFilm>0. && spec>0.008 && slit<1.0 && fixtures.image[i].rect.z!=0.0)
                 imprint=mix(imprint,panel_image(i,face_uv),smoothFilm*smoothstep(0.008,0.45,spec)*(1.0-slit));
             // Separate the image of the emitter from the much wider
             // diffuse footprint. Roughness broadens the image above.
@@ -402,8 +423,11 @@ void main() {
             response *= 1.0 + range_weight*smoothstep(0.05,0.42,spec);
         }
         if (weight*max(response,irradiance) < 0.00015) continue;
+        // Keep the central 2x2 PCF even for dim spill. Bring in the outer
+        // ring continuously, much earlier for visible mirror highlights.
+        float ringWeight=smoothstep(.0022,.0038,bright*max(response*8.,irradiance));
         vec3 local_n = vec3(dot(T,n),dot(B,n),dot(D,n));
-        float vis = visibility(i,local,local_n,2.0*vec2(light.axis_u.w,light.axis_v.w));
+        float vis = visibility(i,local,local_n,2.0*vec2(light.axis_u.w,light.axis_v.w),ringWeight);
         vec3 lamp = light.color_age.rgb * (weight*vis);
         sum += lamp * response * imprint;
         direct += lamp * irradiance;
