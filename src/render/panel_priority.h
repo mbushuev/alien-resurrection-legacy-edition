@@ -22,6 +22,29 @@ typedef struct {
 
 enum { PANEL_FADE_STEPS = 8 };
 
+// A bright fixture's image is visible well beyond its diffuse pool.
+// Match the size falloff in reflection.frag and favour its luminous side.
+// The caller takes the maximum with ordinary room priority. Offscreen
+// lamps keep their existing score even when this estimate reaches zero.
+static inline float panel_reflection_priority(const PanelLight *p,
+                                             const float delta[3], float depth, float dist2) {
+    const float *u=p->tangent,*v=p->bitangent;
+    float nx=u[1]*v[2]-u[2]*v[1], ny=u[2]*v[0]-u[0]*v[2], nz=u[0]*v[1]-u[1]*v[0];
+    float dist=sqrtf(dist2+128*128);
+    float facing=fmaxf(0,-(nx*delta[0]+ny*delta[1]+nz*delta[2])/dist);
+    float peak=fmaxf(p->rgb[0],fmaxf(p->rgb[1],p->rgb[2]));
+    float image=p->weight*peak*p->size/(p->size+0.055f*dist);
+    // Keep the centre stable through small turns. Large, bright panels
+    // shining past the eye can still light a wall in front of the viewer.
+    float front=fminf(1,fmaxf(0,depth/(0.65f*dist)));
+    // Rear fill follows projected solid angle. A bank of distant strips
+    // should not crowd out the image of a lamp on the facing wall.
+    float angular=6*p->size/dist;
+    float through=facing*facing*fminf(1,angular*angular);
+    float coverage=fmaxf(front*front*(3-2*front),through);
+    return 2.25f*image*(0.5f+facing)*coverage;
+}
+
 static inline float panel_support(const PanelLight *a, const PanelLight *b) {
     float dx=b->center[0]-a->center[0], dy=b->center[1]-a->center[1], dz=b->center[2]-a->center[2];
     float d2=dx*dx+dy*dy+dz*dz;

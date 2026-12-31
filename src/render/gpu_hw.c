@@ -1853,7 +1853,10 @@ static void collect_panels(int page) {
                 delta[k]=p[k]-s->view_to_world[k][3]-s->eye_z*s->view_to_world[k][2];
             float dist2=panel_dot(delta,delta);
             float depth=panel_dot(g_camera.view[2],delta)/scale;
-            r->score=sqrtf(r->score)*stage6_panel_priority(p)*panel_view_priority(depth,dist2);
+            float score=sqrtf(r->score);
+            if (out->specular)
+                score=fmaxf(score,panel_reflection_priority(&r->light,delta,depth,dist2));
+            r->score=score*stage6_panel_priority(p)*panel_view_priority(depth,dist2);
         }
         for (int j=0;j<total;++j) for (int k=0;k<j;++k) {
             int a=eligible[j], b=eligible[k];
