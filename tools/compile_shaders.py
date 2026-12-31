@@ -77,7 +77,7 @@ def main():
             hlsl = run('spirv-cross', spv, '--hlsl', '--shader-model', '51')
             msl = run('spirv-cross', spv, '--msl', '--msl-version', '20100')
             with open(src, encoding='utf-8') as glsl:
-                source = run('glslangValidator', '-E', '-I' + SRC, *defines, src) if 'lighting_' in name else glsl.read()
+                source = run('glslangValidator', '-E', '-I' + SRC, *defines, src) if 'lighting_' in name or name == 'reflection.frag' else glsl.read()
                 msl = metal_samplers(source, msl)
             # Keep loop hints and the direct visibility traversal specific to
             # Vulkan. Do not expand the generated HLSL or MSL filter loops.
@@ -104,6 +104,20 @@ def main():
                 c_bytes(open(spv, 'rb').read()), '};',
                 'static const ShaderBlob %s = {%s_spirv, sizeof %s_spirv, NULL, NULL};'
                 % (ident, ident, ident), '']
+        # Vulkan hardware RT only. Use one prefix length on CPU and GPU.
+        prefix = 18
+        out += ['#define PANEL_PREFIX %d' % prefix, '']
+        for mode in ('store', 'load', 'bounded', 'min'):
+            spv = os.path.join(tmp, 'panel_' + mode + '.spv')
+            run('glslangValidator', '-V', '--target-env', 'vulkan1.0', '-I' + SRC,
+                '-DPANEL_' + mode.upper(), '-DPANEL_PREFIX=%d' % prefix,
+                '-o', spv, os.path.join(SRC, 'panel_min.frag' if mode == 'min' else 'reflection.frag'))
+            run('spirv-val', '--target-env', 'vulkan1.0', spv)
+            ident = 'k_panel_' + mode + '_frag'
+            out += ['static const unsigned char %s_spirv[] = {' % ident,
+                    c_bytes(open(spv, 'rb').read()), '};',
+                    'static const ShaderBlob %s = {%s_spirv, sizeof %s_spirv, NULL, NULL};'
+                    % (ident, ident, ident), '']
         # Ray Query is an optional Vulkan-only variant. Keep the software
         # binaries for all graphics APIs regardless of SDK at runtime.
         for name in ('path_trace.frag', 'direct_rt.frag', 'air.frag'):

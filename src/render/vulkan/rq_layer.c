@@ -175,7 +175,11 @@ static Buffer record(VkCommandBuffer cmd, Scene *scene, VkAccelerationStructureG
         .type = geo->geometryType == VK_GEOMETRY_TYPE_INSTANCES_KHR
                     ? VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR
                     : VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR,
-        .flags = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR,
+        // The section is shared for its lifetime. Moving geometry is
+        // rebuilt on pose changes, often on consecutive door frames.
+        .flags = (scene == &bottom || scene == &top)
+                   ? VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR
+                   : VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_BUILD_BIT_KHR,
         .mode = VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR,
         .geometryCount = 1,
         .pGeometries = geo};

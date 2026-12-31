@@ -26,7 +26,35 @@ static int visible(const RayFace *f, const float m[16]) {
     return !outside;
 }
 
+// The minimum in panel_min.frag covers 16x16 texels for each 8x8
+// block. Every possible PCF tap, including a clipped ring at an atlas
+// seam, must be inside this region and below the early rejection bound.
+static void check_blocker_bound(void) {
+    for (int i=0;i<60000;i++) {
+        float x=i<256 ? i : 127.5f+128*random_unit();
+        float y=i<256 ? i-.5f : 127.5f+128*random_unit();
+        int bx=(int)fminf(255,fmaxf(0,x))/8*8;
+        int by=(int)fminf(255,fmaxf(0,y))/8*8;
+        float q=exp2f(-7.f+7.f*random_unit());
+        float sx=q*random_unit()*1.31f, sy=q*random_unit()*1.31f;
+        float limit=q*1.043f+4.5f*(fabsf(sx)+fabsf(sy));
+        float eps=q*(.0025f+fminf(.018f,.16f*q))+.16f*sqrtf(sx*sx+sy*sy);
+        // The actual disk offsets are inside the square of extremes.
+        for (int j=0;j<4;j++) {
+            float e=.91f*(.58f+2.65f);
+            int u=(int)fminf(254.999f,fmaxf(0,x+((j&1)?e:-e)));
+            int v=(int)fminf(254.999f,fmaxf(0,y+((j&2)?e:-e)));
+            assert(u>=bx-4 && u+1<bx+12 && v>=by-4 && v+1<by+12);
+            for (int k=0;k<4;k++) {
+                float plane=q+sx*(u+(k&1)-x)+sy*(v+(k>>1)-y);
+                assert(plane+2*eps<limit);
+            }
+        }
+    }
+}
+
 int main(void) {
+    check_blocker_bound();
     PanelBounds boxes[(RAY_LIMIT+PANEL_GROUP-1)/PANEL_GROUP]={0};
     PanelSpan spans[2];
     float m[16]={.4f,0,0,0,0,-.4f,0,0,0,0,0,1,0,0,1,0};

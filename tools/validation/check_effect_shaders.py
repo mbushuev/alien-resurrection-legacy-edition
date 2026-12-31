@@ -29,6 +29,10 @@ def main():
     blobs = header.read_text(encoding="utf-8").split("static const unsigned char k_")[1:]
     if not blobs:
         raise ValueError("No shader blobs")
+    # Extra Vulkan-only reflection variants use the base four textures
+    # and uniform, plus three exact-history samplers on the read path.
+    panel_samplers = {"panel_store_frag": 4, "panel_load_frag": 7,
+                      "panel_bounded_frag": 5, "panel_min_frag": 1}
     crossed = 0
     for blob in blobs:
         name, _, body = blob.partition("_spirv[] = {")
@@ -36,6 +40,13 @@ def main():
         code = bytes.fromhex("".join(re.findall(r"0x([0-9a-fA-F]{2})", data)))
         env = "vulkan1.2" if name.startswith("rq_") else "vulkan1.0"
         subprocess.run(["spirv-val", "--target-env", env, "-"], input=code, check=True)
+        if name in panel_samplers:
+            expected = [(2, n) for n in range(panel_samplers.pop(name))]
+            if name != "panel_min_frag":
+                expected.append((3, 0))
+            if bindings(code) != expected:
+                raise ValueError((name, expected, bindings(code)))
+            continue
         if name.startswith("rq_") or name == "lighting_reflect_frag":
             continue  # Vulkan-only variants
         crossed += 1
@@ -55,6 +66,8 @@ def main():
         actual = sorted((k, int(n)) for k, n in metal)
         if expected_msl != actual:
             raise ValueError((name, expected_msl, actual))
+    if panel_samplers:
+        raise ValueError(("Missing panel variants", sorted(panel_samplers)))
     print(f"{len(blobs)} valid SPIR-V modules, {crossed} HLSL and Metal binding tables matched")
 
 

@@ -10,6 +10,19 @@ layout(set = 2, binding = 0) uniform sampler2D surface;
 layout(set = 2, binding = 1) uniform sampler2D scene_tex;
 layout(set = 2, binding = 2) uniform sampler2D panel_depth;
 layout(set = 2, binding = 3) uniform sampler2D environment;
+#ifdef PANEL_STORE
+layout(location=1) out vec4 panel_sum;
+layout(location=2) out vec4 panel_direct;
+layout(location=3) out vec4 panel_surface;
+#endif
+#ifdef PANEL_LOAD
+layout(set=2,binding=4) uniform sampler2D saved_sum;
+layout(set=2,binding=5) uniform sampler2D saved_direct;
+layout(set=2,binding=6) uniform sampler2D saved_surface;
+#endif
+#ifdef PANEL_BOUNDED
+layout(set=2,binding=4) uniform sampler2D lower;
+#endif
 struct Panel {
     vec4 center_size;
     vec4 color_age;
@@ -166,6 +179,9 @@ vec3 environment_light(float z, float coat, vec2 slope) {
 
 void main() {
     o_col = vec4(0);
+#ifdef PANEL_STORE
+    panel_surface=panel_sum=panel_direct=vec4(0);
+#endif
     vec2 page = u.rect.xy + v_uv * u.rect.zw;
     vec2 offset;
     vec4 s=receiver_tap(page,u.cam.zw,offset);
@@ -225,7 +241,26 @@ void main() {
     float steel = smoothstep(.258,.415,finish)*mix(.45,1.,coat);
     float range_weight = .42*smoothstep(.70,2.4,range);
     float fresnel = 0.16 + 0.84 * (1.0-nv) * (1.0-nv);
-    for (int i = 0; i < int(u.count); ++i) {
+    int first_light=0;
+#ifdef PANEL_LOAD
+    // Projection, lamp prefix and shadow atlas have matched on the CPU.
+    // Validate the actual normal/material/depth sample as well. Water has
+    // a moving optical normal even for a perfectly static receiver.
+    ivec2 pixel=ivec2(gl_FragCoord.xy);
+    if (!liquid && all(equal(s,texelFetch(saved_surface,pixel,0)))) {
+        sum=texelFetch(saved_sum,pixel,0).xyz;
+        direct=texelFetch(saved_direct,pixel,0).xyz;
+        first_light=PANEL_PREFIX;
+    }
+#endif
+    for (int i = first_light; i < int(u.count); ++i) {
+#ifdef PANEL_STORE
+        if (i==PANEL_PREFIX) {
+            panel_surface=s;
+            panel_sum=vec4(sum,0);
+            panel_direct=vec4(direct,0);
+        }
+#endif
         Panel light = u.lamps[i];
         vec3 delta = (light.center_size.xyz - pos)*metric;
         float facing = dot(n,delta);
@@ -237,6 +272,20 @@ void main() {
         vec3 local = vec3(-dot(T,delta),-dot(B,delta),-dot(D,delta));
         float axis = max(abs(local.x),abs(local.y));
         if (local.z <= 0.4*axis || local.z < 0.015*extent) continue;
+#ifdef PANEL_BOUNDED
+        // The farthest filtered depth texel is less than 3.94 pixels
+        // from st. Include twice the PCF bias and a rounding margin.
+        // If even the minimum depth fully blocks the entire footprint,
+        // neither the diffuse nor the glossy term can reach this pixel.
+        if (local.z>u.shadow_near) {
+            vec2 st=(local.xy/(local.z*u.tan_half)*.5+.5)*u.tile_size-.5;
+            float lo=texelFetch(lower,ivec2(tile_origin(i)+clamp(st,0.,u.tile_size-1.))/8,0).x;
+            vec3 ln=vec3(dot(T,n),dot(B,n),dot(D,n));
+            vec2 slope=abs(ln.xy*(2.*u.tan_half*u.shadow_near/(u.tile_size*min(dot(ln,local),-.015*local.z))));
+            float q=u.shadow_near/local.z;
+            if (lo>q*1.043+dot(slope,vec2(4.5))) continue;
+        }
+#endif
         float dist = sqrt(max(d2,1.0));
         float coverage = smoothstep(0.40,0.53,local.z/max(1.0,axis));
         float emit = clamp(local.z/dist,0.0,1.0);

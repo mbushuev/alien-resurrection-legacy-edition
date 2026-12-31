@@ -231,6 +231,21 @@ typedef struct {
     RebornWake wake;
 } PanelUniform;
 
+// Store the same FP32 prefix that the normal accumulation loop produces.
+// Keep the tail live so changes there do not invalidate the prefix. This
+// also limits the cost jump on the first frame of camera motion.
+typedef struct {
+    PanelUniform key;
+    SDL_GPUTexture *sum, *direct, *surface;
+    bool observed, valid, unavailable;
+} PanelMemo;
+
+static bool panel_prefix_matches(const PanelUniform *a, const PanelUniform *b) {
+    return !memcmp(a,b,offsetof(PanelUniform,reserved)) &&
+           !memcmp(a->lights,b->lights,PANEL_PREFIX*sizeof(PanelLight)) &&
+           !memcmp(a->image,b->image,PANEL_PREFIX*sizeof(PanelImage));
+}
+
 _Static_assert(sizeof(PanelUniform) == 128 + (64+272)*PANEL_COUNT+sizeof(RebornWake), "panel uniform layout");
 
 #define MAX_VERTS 65536
@@ -275,7 +290,9 @@ static struct {
     CacheStats previous;
     SDL_GPUTexture *msaa, *depth;
     struct {
-        SDL_GPUTexture *depth;
+        SDL_GPUTexture *depth, *lower;
+        SDL_GPUGraphicsPipeline *reduce, *bounded;
+        bool ready, unavailable;
         unsigned generation, count;
         float view[PANEL_COUNT][16];
     } panel_cache;
@@ -348,11 +365,14 @@ static struct {
     uint64_t panel_frame;
     uint32_t panel_epoch, panel_rooms;
     SDL_GPUGraphicsPipeline *reflection_pipe, *filter_pipe, *panel_pipe;
+    SDL_GPUGraphicsPipeline *panel_store, *panel_load;
     SDL_GPUGraphicsPipeline *receiver_pipe, *coverage_pipe, *optics_pipe;
     struct {
         SDL_GPUTexture *color, *depth, *coverage, *scene, *panel_depth;
         float cam[4], inv_fade;
         PanelUniform panels;
+        PanelMemo memo;
+        bool bounded;
         TraceView view;
         uint16_t travel[96];
         float path_view[3][4];
@@ -675,29 +695,33 @@ static SDL_GPUGraphicsPipeline *make_blit_pipeline(void) {
 
 static SDL_GPUGraphicsPipeline *make_display_pipeline(SDL_GPUTextureFormat fmt, const ShaderBlob *fragment) {
     SDL_GPUShader *vs = make_shader(&k_disp_vert, SDL_GPU_SHADERSTAGE_VERTEX, 0, 0);
+    bool store=fragment==&k_panel_store_frag, load=fragment==&k_panel_load_frag;
     bool direct=fragment==&k_direct_rt_frag;
     bool air=fragment==&k_air_frag || fragment==&k_rq_air_frag;
     bool pair=direct || fragment==&k_path_trace_frag ||
               fragment==&k_reflection_filter_frag;
-    int samplers = (pair || fragment==&k_output_frag) ? 2 : fragment == &k_disp_frag ? 7 :
+    bool reduce=fragment==&k_panel_min_frag;
+    int samplers = reduce ? 1 : fragment==&k_panel_bounded_frag ? 5 :
+                   load ? 7 : store ? 4 : (pair || fragment==&k_output_frag) ? 2 : fragment == &k_disp_frag ? 7 :
                    (fragment == &k_room_probe_frag || fragment == &k_region_frag) ? 1 :
                    fragment == &k_optics_frag || fragment == &k_reflection_frag ? 4 : 3;
-    int uniforms = fragment == &k_region_frag ? 0 : 1;
+    int uniforms = reduce || fragment == &k_region_frag ? 0 : 1;
     bool tracing = fragment == &k_room_trace_frag || fragment == &k_room_probe_frag;
     const ShaderBlob *code = fragment;
     if (g_rt_hardware && direct) code = &k_rq_direct_rt_frag;
     if (g_rt_hardware && fragment == &k_path_trace_frag) code = &k_rq_path_trace_frag;
     SDL_GPUShader *fs = make_shader_ex(code, SDL_GPU_SHADERSTAGE_FRAGMENT, samplers,
                                       direct || air || fragment == &k_path_trace_frag ? 2 : tracing, uniforms);
-    SDL_GPUColorTargetDescription ctd[2] = {{.format=fmt},{.format=air ?
-        SDL_GPU_TEXTUREFORMAT_R16_FLOAT : SDL_GPU_TEXTUREFORMAT_R32G32B32A32_FLOAT}};
+    SDL_GPUColorTargetDescription ctd[4] = {{.format=fmt},{.format=air ?
+        SDL_GPU_TEXTUREFORMAT_R16_FLOAT : SDL_GPU_TEXTUREFORMAT_R32G32B32A32_FLOAT},
+        {.format=SDL_GPU_TEXTUREFORMAT_R32G32B32A32_FLOAT},{.format=fmt}};
     SDL_GPUGraphicsPipelineCreateInfo ci = {
         .vertex_shader = vs,
         .fragment_shader = fs,
         .primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST,
         .rasterizer_state = {.cull_mode = SDL_GPU_CULLMODE_NONE},
         .target_info = {.color_target_descriptions = ctd,
-                        .num_color_targets = direct || air ? 2 : 1},
+                        .num_color_targets = store ? 4 : direct || air ? 2 : 1},
     };
     SDL_GPUGraphicsPipeline *p = SDL_CreateGPUGraphicsPipeline(H.dev, &ci);
     SDL_ReleaseGPUShader(H.dev, vs);
@@ -1906,7 +1930,46 @@ static void collect_panels(int page) {
 /* A tile per oriented emitter, sharing a native VRAM lookup for all
  * cutouts. Draw the opaque world in one batch per tile. The guest can
  * switch pages before present so keep depth with its receiver. */
+static SDL_GPUTexture *try_light_target(uint32_t w, uint32_t h, SDL_GPUTextureFormat format);
+
+// With many fixtures and simultaneous aperture shadows a small lower
+// bound can pay for itself. Generate it once per immutable atlas. Moving
+// casters can only increase the composed reverse-Z depth.
+static bool panel_bounds_ready(int page, unsigned count) {
+    if (count<=PANEL_PREFIX || H.panel_cache.unavailable) return false;
+    unsigned areas=0;
+    for (unsigned i=0;i<H.receivers[page].light_count;i++) {
+        const PathLight *l=&H.receivers[page].source[i];
+        areas+=l->axis[3]<=0 && l->rgb[3]<0;
+    }
+    if (areas<2) return false;
+    if (H.panel_cache.ready) return true;
+    if (!H.panel_cache.lower) {
+        H.panel_cache.lower=try_light_target(PANEL_COLS*PANEL_TILE/8,PANEL_ROWS*PANEL_TILE/8,
+                                            SDL_GPU_TEXTUREFORMAT_R32_FLOAT);
+        if (!H.panel_cache.lower) {
+            H.panel_cache.unavailable=true;
+            return false;
+        }
+    }
+    SDL_GPUColorTargetInfo target={.texture=H.panel_cache.lower,
+        .load_op=SDL_GPU_LOADOP_DONT_CARE,.store_op=SDL_GPU_STOREOP_STORE};
+    SDL_GPURenderPass *rp=SDL_BeginGPURenderPass(H.cmd,&target,1,NULL);
+    SDL_BindGPUGraphicsPipeline(rp,H.panel_cache.reduce);
+    SDL_GPUTextureSamplerBinding atlas={H.panel_cache.depth,H.nearest};
+    SDL_BindGPUFragmentSamplers(rp,0,&atlas,1);
+    SDL_DrawGPUPrimitives(rp,3,1,0,0);
+    SDL_EndGPURenderPass(rp);
+    H.panel_cache.ready=true;
+    return true;
+}
+
 static void panel_shadows(int page, uint32_t at, bool reset) {
+    H.receivers[page].bounded=false;
+    // The atlas belongs to one display page. Only an unmodified
+    // depth attachment can keep the corresponding panel solution.
+    bool cached=H.receivers[page].memo.valid;
+    H.receivers[page].memo.valid=false;
     bool same_pose=poses[page].shadow;
     poses[page].shadow=false;
     PanelUniform *u=&H.receivers[page].panels;
@@ -1973,12 +2036,18 @@ static void panel_shadows(int page, uint32_t at, bool reset) {
                 // Changing the static base invalidates both composed atlases.
                 same_pose=false;
                 poses[0].shadow=poses[1].shadow=false;
+                H.receivers[0].bounded=H.receivers[1].bounded=false;
+                H.panel_cache.ready=false;
                 H.panel_cache.generation=H.section_generation;
                 H.panel_cache.count=count;
                 memcpy(H.panel_cache.view,views,bytes);
             }
+            H.receivers[page].bounded=H.panel_cache.reduce && panel_bounds_ready(page,count);
             poses[page].shadow=local;
-            if (local && same_pose) return;
+            if (local && same_pose) {
+                H.receivers[page].memo.valid=cached;
+                return;
+            }
             // Start the displayed page from clean static depth, then draw
             // every moving caster using the original reverse-Z maximum.
             SDL_GPUTextureLocation from={.texture=H.panel_cache.depth};
@@ -5109,19 +5178,47 @@ static void ensure_optics(void) {
         H.filtered = light_target(768, 432, fmt);
         H.reflection_pipe = make_display_pipeline(fmt, &k_reflection_frag);
         H.filter_pipe = make_display_pipeline(fmt, &k_reflection_filter_frag);
+        if (g_rt_hardware) {
+            H.panel_cache.reduce=make_display_pipeline(SDL_GPU_TEXTUREFORMAT_R32_FLOAT,&k_panel_min_frag);
+            H.panel_cache.bounded=make_display_pipeline(fmt,&k_panel_bounded_frag);
+            H.panel_store=make_display_pipeline(fmt,&k_panel_store_frag);
+            H.panel_load=make_display_pipeline(fmt,&k_panel_load_frag);
+        }
     }
 }
 
 // Keep low-intensity gradients between the light passes. Quantizing the
 // halo repeatedly leaves distinct intensity steps on dark metal.
-static SDL_GPUTexture *light_target(uint32_t w, uint32_t h, SDL_GPUTextureFormat format) {
+static SDL_GPUTexture *try_light_target(uint32_t w, uint32_t h, SDL_GPUTextureFormat format) {
     SDL_GPUTextureCreateInfo ci={
         .type=SDL_GPU_TEXTURETYPE_2D, .format=format,
         .usage=SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER,
         .width=w, .height=h, .layer_count_or_depth=1, .num_levels=1};
-    SDL_GPUTexture *tex=SDL_CreateGPUTexture(H.dev,&ci);
+    return SDL_CreateGPUTexture(H.dev,&ci);
+}
+
+static SDL_GPUTexture *light_target(uint32_t w, uint32_t h, SDL_GPUTextureFormat format) {
+    SDL_GPUTexture *tex=try_light_target(w,h,format);
     if (!tex) fatal("light target: %s",SDL_GetError());
     return tex;
+}
+
+static void release_panel_memo(PanelMemo *m) {
+    if (m->sum) SDL_ReleaseGPUTexture(H.dev,m->sum);
+    if (m->direct) SDL_ReleaseGPUTexture(H.dev,m->direct);
+    if (m->surface) SDL_ReleaseGPUTexture(H.dev,m->surface);
+    *m=(PanelMemo){0};
+}
+
+static bool panel_memo_ready(PanelMemo *m) {
+    if (m->sum) return true;
+    m->sum=try_light_target(768,432,SDL_GPU_TEXTUREFORMAT_R32G32B32A32_FLOAT);
+    m->direct=try_light_target(768,432,SDL_GPU_TEXTUREFORMAT_R32G32B32A32_FLOAT);
+    m->surface=try_light_target(768,432,SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT);
+    if (m->sum && m->direct && m->surface) return true;
+    release_panel_memo(m);
+    m->unavailable=true;
+    return false;
 }
 
 // The receiver, moving hierarchy and lights all belong to the displayed
@@ -5351,15 +5448,13 @@ static bool prepare_glow(const DisplayInfo *d, SDL_GPUTexture **coverage,
     if (surface && g_contrast_lighting && !g_disable_room_relight &&
         (H.receivers[page].panels.count > 0 || traced)) {
         ct.texture = H.reflection;
-        rp = SDL_BeginGPURenderPass(H.cmd, &ct, 1, NULL);
-        SDL_BindGPUGraphicsPipeline(rp, H.reflection_pipe);
         PanelUniform *panels = &H.receivers[page].panels;
         SDL_GPUTextureSamplerBinding rays[] = {
             {H.receivers[page].color, H.nearest},
             {H.receivers[page].scene, H.linear},
             {panels->count && panels->shadow_near>0 ? H.receivers[page].panel_depth : H.receivers[page].color, H.nearest},
-            {traced ? traced : H.receivers[page].color,H.nearest}};
-        SDL_BindGPUFragmentSamplers(rp, 0, rays, 4);
+            {traced ? traced : H.receivers[page].color,H.nearest},
+            {NULL,H.nearest},{NULL,H.nearest},{NULL,H.nearest}};
         // Section paths have already had a temporal and spatial resolve.
         panels->traced=traced ? (traced==H.radiance ? 1.0f : 2.0f) : 0.0f;
         panels->reserved[0]=(float)wide_frame();
@@ -5370,6 +5465,40 @@ static bool prepare_glow(const DisplayInfo *d, SDL_GPUTexture **coverage,
         memcpy(panels->rect, params, sizeof panels->rect);
         memcpy(panels->camera, params+4, sizeof panels->camera);
         panels->inv_fade = params[8];
+        SDL_GPUGraphicsPipeline *program=H.reflection_pipe;
+        SDL_GPUColorTargetInfo targets[4]={ct,ct,ct,ct};
+        int samplers=4;
+        PanelMemo *memo=&H.receivers[page].memo;
+        if (H.panel_load && !memo->unavailable && poses[page].shadow &&
+            panels->count>PANEL_PREFIX && panels->shadow_near>0) {
+            if (!memo->observed || !panel_prefix_matches(&memo->key,panels)) {
+                memo->key=*panels;
+                memo->observed=true;
+                memo->valid=false;
+            } else if (memo->valid) {
+                program=H.panel_load;
+                samplers=7;
+                rays[4].texture=memo->sum;
+                rays[5].texture=memo->direct;
+                rays[6].texture=memo->surface;
+            } else if (panel_memo_ready(memo)) {
+                program=H.panel_store;
+                targets[1].texture=memo->sum;
+                targets[2].texture=memo->direct;
+                targets[3].texture=memo->surface;
+                memo->valid=true;
+            }
+        } else {
+            memo->observed=memo->valid=false;
+        }
+        if (program==H.reflection_pipe && H.receivers[page].bounded) {
+            program=H.panel_cache.bounded;
+            rays[4].texture=H.panel_cache.lower;
+            samplers=5;
+        }
+        rp=SDL_BeginGPURenderPass(H.cmd,targets,program==H.panel_store ? 4 : 1,NULL);
+        SDL_BindGPUGraphicsPipeline(rp,program);
+        SDL_BindGPUFragmentSamplers(rp,0,rays,samplers);
         SDL_PushGPUFragmentUniformData(H.cmd, 0, panels, sizeof *panels);
         SDL_DrawGPUPrimitives(rp, 3, 1, 0, 0);
         SDL_EndGPURenderPass(rp);
@@ -6356,11 +6485,14 @@ void render_shutdown(void) {
         if (H.receivers[i].panel_depth) SDL_ReleaseGPUTexture(H.dev, H.receivers[i].panel_depth);
         if (H.receivers[i].scene) SDL_ReleaseGPUTexture(H.dev, H.receivers[i].scene);
         if (H.receivers[i].coverage) SDL_ReleaseGPUTexture(H.dev, H.receivers[i].coverage);
+        release_panel_memo(&H.receivers[i].memo);
         if (H.receivers[i].color) SDL_ReleaseGPUTexture(H.dev, H.receivers[i].color);
         if (H.receivers[i].depth) SDL_ReleaseGPUTexture(H.dev, H.receivers[i].depth);
     }
     if (H.coverage_pipe) SDL_ReleaseGPUGraphicsPipeline(H.dev, H.coverage_pipe);
     if (H.receiver_pipe) SDL_ReleaseGPUGraphicsPipeline(H.dev, H.receiver_pipe);
+    if (H.panel_load) SDL_ReleaseGPUGraphicsPipeline(H.dev,H.panel_load);
+    if (H.panel_store) SDL_ReleaseGPUGraphicsPipeline(H.dev,H.panel_store);
     if (H.reflection_pipe) SDL_ReleaseGPUGraphicsPipeline(H.dev, H.reflection_pipe);
     if (H.panel_pipe) SDL_ReleaseGPUGraphicsPipeline(H.dev, H.panel_pipe);
     if (H.filter_pipe) SDL_ReleaseGPUGraphicsPipeline(H.dev, H.filter_pipe);
@@ -6405,6 +6537,9 @@ void render_shutdown(void) {
     if (H.resolve_pipe) SDL_ReleaseGPUGraphicsPipeline(H.dev,H.resolve_pipe);
     if (H.path_pipe) SDL_ReleaseGPUGraphicsPipeline(H.dev,H.path_pipe);
     if (H.panel_cache.depth) SDL_ReleaseGPUTexture(H.dev,H.panel_cache.depth);
+    if (H.panel_cache.lower) SDL_ReleaseGPUTexture(H.dev,H.panel_cache.lower);
+    if (H.panel_cache.reduce) SDL_ReleaseGPUGraphicsPipeline(H.dev,H.panel_cache.reduce);
+    if (H.panel_cache.bounded) SDL_ReleaseGPUGraphicsPipeline(H.dev,H.panel_cache.bounded);
     if (H.room_pipe) SDL_ReleaseGPUGraphicsPipeline(H.dev,H.room_pipe);
     if (H.trace_pipe) SDL_ReleaseGPUGraphicsPipeline(H.dev,H.trace_pipe);
     if (H.probe_pipe) SDL_ReleaseGPUGraphicsPipeline(H.dev,H.probe_pipe);
