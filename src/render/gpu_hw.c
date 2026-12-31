@@ -160,7 +160,7 @@ static uint32_t group_solid(RayFace *faces, uint32_t count) {
 /* ------------------------------------------------------------------ */
 
 typedef enum {
-    LAYER_WORLD_3D, LAYER_VIEWMODEL_3D, LAYER_TRANSPARENT_3D, LAYER_WATER, LAYER_UI_2D, LAYER_FMV
+    LAYER_WORLD_3D, LAYER_VIEWMODEL_3D, LAYER_TRANSPARENT_3D, LAYER_WATER, LAYER_UI_2D, LAYER_FMV, LAYER_DRIP
 } RenderLayer;
 
 static RenderLayer classify_layer(uint32_t flags) {
@@ -2673,6 +2673,8 @@ static bool skin_frame(float p[3][3],float frame[3][3]) {
     return true;
 }
 
+#include "skin_drips.inl"
+
 static bool posed_skin(HwVertex *v,float out[3][3]) {
     float metric=stage6_get_frame()->metric_y;
     float pose[3][3],local[3][3],normals[3][3],source[3][3],target[3][3],edges[3];
@@ -2691,8 +2693,10 @@ static bool posed_skin(HwVertex *v,float out[3][3]) {
         edges[c]=panel_dot(e,e);
     }
     unsigned zone;
-    if (!section_skin_face(v->info[0],v->info[1],uv,edges,local,normals,&zone) ||
+    const SkinOutlet *outlet;
+    if (!section_skin_face(v->info[0],v->info[1],uv,edges,local,normals,&zone,&outlet) ||
         !skin_frame(local,source) || !skin_frame(pose,target)) return false;
+    if (outlet) drip_pose(outlet,v,local,source,target,edges);
     for (int c=0;c<3;c++) {
         // w was a validity flag. These positive values still mean valid.
         // Assign only after clipping, and uniformly across the triangle.
@@ -3201,6 +3205,7 @@ static void flush_draws(void) {
     // Only the blended pass owns these vertex ranges. The solid part
     // of a mixed PS1 sprite shares them. Tint once, after saving the
     // unmodified scene for repeats, before writing the transfer buffer.
+    drips.count=0;
     if (g_contrast_lighting && (has_skin || (has_water && g_trace_lighting))) skin_normals();
     if (has_world_3d && g_contrast_lighting) {
         for (unsigned i=0;i<H.ndraws;i++) {
@@ -3249,6 +3254,8 @@ static void flush_draws(void) {
         swell_mesh(stage6_get_frame());
         spray=water_spray(stage6_get_frame());
     }
+    if (has_world_3d && world_pages && g_contrast_lighting && g_region==REGION_USA)
+        drip_draw(stage6_get_frame());
     uint32_t bytes = H.nverts * (uint32_t)sizeof(HwVertex), at;
     bool cycle;
     uint8_t *p = stage_map(H.vtb, &H.vtb_off, VTB_SIZE, bytes, 256, &at, &cycle);
@@ -3390,7 +3397,7 @@ static void flush_draws(void) {
             current = NULL;
         }
         H.sampler_count += d->image ? 1u : use_s6_any &&
-            (d->layer == LAYER_WORLD_3D || weapon) ? 6u : 2u;
+            (d->layer == LAYER_WORLD_3D || weapon || d->layer==LAYER_DRIP || d->layer==LAYER_WATER) ? 6u : 2u;
         if (d->depth && weapon != weapon_range) {
             vp.min_depth = weapon ? 2 * world_max : 0;
             vp.max_depth = weapon ? 1 : world_max;
@@ -3414,7 +3421,7 @@ static void flush_draws(void) {
         int want_s6 = (use_s6_any && ((d->layer == LAYER_WORLD_3D) || d->layer == LAYER_VIEWMODEL_3D))
             ? ((d->layer == LAYER_WORLD_3D) ? 1 : 2) : 0;
         SDL_GPUTexture *texture = d->cached ? d->cached : H.vram_read;
-        if (use_s6_any && d->layer==LAYER_WATER) want_s6=3;
+        if (use_s6_any && (d->layer==LAYER_WATER || d->layer==LAYER_DRIP)) want_s6=3;
         bool traced_world = want_s6 == 1 && ray_direct && d->depth && d->blend == -1;
         bool visible = prefill && prefill_draw(d);
         if (traced_world != bound_traced_world || visible != bound_visible) {
@@ -6095,6 +6102,7 @@ bool render_reconfigure(int scale, const VideoOptions *v) {
 
 bool render_init(SDL_Window *win, const RenderConfig *cfg) {
     memset(&H, 0, sizeof H);
+    memset(&drips,0,sizeof drips);
     H.cfg = *cfg;
     H.output=COLOR_SDR;
     H.ui_format=SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;

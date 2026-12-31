@@ -158,7 +158,7 @@ enum { MATERIALS=SECTION_MATERIALS };
 static struct {
     unsigned count,models;
     const uint8_t *ram;
-    struct { unsigned mesh,first,adult; } model[34-18+1];
+    struct { unsigned mesh,first,adult,coat; } model[34-18+1];
     uint16_t head[256];
     struct Tile { unsigned page, palette, lo, hi, next, kind; } tile[512];
 } coatings;
@@ -415,7 +415,9 @@ static struct {
     struct SkinFace {
         uint16_t page, palette, uv[3], next;
         unsigned pos[3], zone;
+        const SkinOutlet *outlet;
     } face[SKIN_FACES];
+    SkinOutlet outlets[34-18+1][3];
 } skin_index;
 
 static unsigned skin_hash(unsigned palette,const uint16_t uv[3]) {
@@ -436,7 +438,35 @@ static unsigned shell_zone(unsigned adult,unsigned part,unsigned tex,const uint8
     return 5;
 }
 
-static void index_skin(const uint8_t *ram,unsigned mesh,unsigned first,unsigned adult) {
+// Locate the two wet corners on the dental strip, including its hidden
+// triangles. The two adult atlases rotate this patch by 90 degrees.
+static void lip_points(const uint8_t *ram,const struct SkinFace *f,SkinOutlet *o) {
+    float x[3],y[3];
+    for (int i=0;i<3;i++) {
+        int u=f->uv[i]&63,v=(f->uv[i]>>8)&63;
+        x[i]=f->zone==6 ? v-36 : u;
+        y[i]=f->zone==6 ? u : v-1;
+    }
+    float ax=x[1]-x[0],ay=y[1]-y[0],bx=x[2]-x[0],by=y[2]-y[0];
+    float det=ax*by-ay*bx;
+    if (fabsf(det)<1) return;
+    for (int j=0;j<2;j++) {
+        float dx=3.2f+9.6f*j-x[0],dy=57.7f-y[0];
+        float u=(dx*by-dy*bx)/det,v=(dy*ax-dx*ay)/det;
+        if (u<0 || v<0 || u+v>1) continue;
+        for (int k=0;k<3;k++) {
+            unsigned off=k==2 ? 8 : k*2;
+            float p=(int16_t)word(ram+f->pos[0]+off);
+            o->point[j][k]=p+u*((int16_t)word(ram+f->pos[1]+off)-p)
+                            +v*((int16_t)word(ram+f->pos[2]+off)-p);
+        }
+        o->mask|=1u<<j;
+    }
+}
+
+static void index_skin(const uint8_t *ram,unsigned model) {
+    unsigned mesh=coatings.model[model].mesh,first=coatings.model[model].first;
+    unsigned adult=coatings.model[model].adult,coat=coatings.model[model].coat;
     const uint8_t *h=ram+mesh;
     unsigned list=addr(h+4),verts=addr(h+8),faces=addr(h+12);
     unsigned parts=word(h+18),total=word(h+20),remaining=total;
@@ -447,6 +477,10 @@ static void index_skin(const uint8_t *ram,unsigned mesh,unsigned first,unsigned 
         unsigned base=verts+12*word(part+2),begin=word(part+6),end=begin+word(part+4);
         if (end>total || end-begin>remaining || end-begin>SKIN_FACES-skin_index.count) return;
         remaining-=end-begin;
+        unsigned kind=adult && j==1 ? SKIN_LIP : adult && j==10 ? SKIN_HIP :
+            !j && (adult || coat==COAT_QUEEN || coat==COAT_NEWBORN) ? SKIN_RIB : 0;
+        SkinOutlet *out=kind ? &skin_index.outlets[model][kind-1] : NULL;
+        if (out) *out=(SkinOutlet){.kind=kind};
         for (unsigned k=begin;k<end;k++) {
             const uint8_t *t=ram+faces+20*k;
             unsigned tex=word(t+6);
@@ -462,6 +496,23 @@ static void index_skin(const uint8_t *ram,unsigned mesh,unsigned first,unsigned 
                 f->pos[c]=base+offset;
                 f->uv[c]=(uint16_t)(word(rect)+word(t+8+4*c));
             }
+            f->outlet=out;
+            if (out && kind==SKIN_LIP) {
+                if (f->zone==6 || f->zone==7) lip_points(ram,f,out);
+            } else if (out) {
+                // Pick a real low outer vertex on each side, once per
+                // rigid part. Avoid switching edges as the pose rotates.
+                for (int c=0;c<3;c++) {
+                    const uint8_t *v=ram+f->pos[c];
+                    float x=(int16_t)word(v),y=(int16_t)word(v+2),z=(int16_t)word(v+8);
+                    int side=x>0;
+                    float *p=out->point[side];
+                    if (!(out->mask&(1u<<side)) || z-.25f*fabsf(x)<p[2]-.25f*fabsf(p[0])) {
+                        p[0]=x; p[1]=y; p[2]=z;
+                        out->mask|=1u<<side;
+                    }
+                }
+            }
             unsigned b=skin_hash(f->palette,f->uv);
             f->next=skin_index.head[b];
             skin_index.head[b]=(uint16_t)++skin_index.count;
@@ -472,13 +523,14 @@ static void index_skin(const uint8_t *ram,unsigned mesh,unsigned first,unsigned 
 // Compare the three squared edge lengths up to a common actor scale.
 // Rejected matches use the original angle-weighted renderer normals.
 bool section_skin_face(unsigned page,unsigned palette,const uint16_t uv[3],
-                       const float edges[3],float pos[3][3],float normals[3][3],unsigned *zone) {
+                       const float edges[3],float pos[3][3],float normals[3][3],unsigned *zone,const SkinOutlet **outlet) {
     *zone=1;
+    *outlet=NULL;
     if (!skin_index.ready) {
         memset(skin_index.head,0,sizeof skin_index.head);
         skin_index.count=0;
         for (unsigned i=0;i<coatings.models;i++)
-            index_skin(coatings.ram,coatings.model[i].mesh,coatings.model[i].first,coatings.model[i].adult);
+            index_skin(coatings.ram,i);
         skin_index.ready=true;
     }
     palette&=0x7fff;
@@ -525,6 +577,7 @@ bool section_skin_face(unsigned page,unsigned palette,const uint16_t uv[3],
         if (d<.9f || d>1.1f) return false;
     }
     *zone=hit->zone;
+    if (hit->outlet && hit->outlet->mask==3) *outlet=hit->outlet;
     return true;
 }
 
@@ -555,6 +608,7 @@ static void coat_model(const uint8_t *ram,unsigned type,unsigned first_map,unsig
         !valid(addr(ram+mesh+12),word(ram+mesh+20),20)) return;
     if (coatings.models>=sizeof coatings.model/sizeof coatings.model[0]) return;
     coatings.model[coatings.models].mesh=mesh;
+    coatings.model[coatings.models].coat=coat;
     bool adult=(type==21 || type==22) && n==11 && word(ram+mesh+16)==25 &&
                word(ram+mesh+18)==25 && word(ram+mesh+20)==(type==21 ? 318 : 382);
     coatings.model[coatings.models].adult=adult ? type : 0;

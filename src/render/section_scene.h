@@ -25,8 +25,11 @@ typedef struct {
 bool section_water_shot(const float a[3],const float b[3],unsigned section,uint64_t tick);
 void section_water_reset(void);
 void section_water_tick(const uint8_t *ram,unsigned section,uint64_t tick,WaterEvents *out);
+// Model-space emission sites. Valid only until the next coating rebuild.
+typedef struct { unsigned kind,mask; float point[2][3]; } SkinOutlet;
+enum { SKIN_LIP=1, SKIN_RIB, SKIN_HIP };
 bool section_skin_face(unsigned page,unsigned palette,const uint16_t uv[3],
-                       const float edges[3],float pos[3][3],float normals[3][3],unsigned *zone);
+                       const float edges[3],float pos[3][3],float normals[3][3],unsigned *zone,const SkinOutlet **outlet);
 unsigned section_coating(unsigned page,unsigned palette,unsigned rect);
 unsigned section_grab_coating(unsigned page,unsigned palette,unsigned rect);
 

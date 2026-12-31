@@ -324,6 +324,7 @@ static void test_skin(void) {
     write16(tile+10,0x1f4f);
     uint16_t uv[]={0x1040,0x104f,0x1f40};
     unsigned zone;
+    const SkinOutlet *outlet;
     float edges[]={36,100,64},pos[3][3],n[3][3];
     for (unsigned c=0;c<3;c++) {
         write16(m+VERT+12*c+10,0xf000);
@@ -334,27 +335,27 @@ static void test_skin(void) {
     write16(m+VERT+24+2,4);
     section_coatings(m);
     assert(section_coating(19,89,0x1f4f1040)==COAT_ADULT);
-    assert(section_skin_face(19,89,uv,edges,pos,n,&zone));
+    assert(section_skin_face(19,89,uv,edges,pos,n,&zone,&outlet));
     assert(zone==1);
     assert(pos[1][0]==3 && pos[2][1]==4 && n[2][2]==-1);
-    assert(!section_skin_face(18,89,uv,edges,pos,n,&zone));
-    assert(!section_skin_face(19,88,uv,edges,pos,n,&zone));
+    assert(!section_skin_face(18,89,uv,edges,pos,n,&zone,&outlet));
+    assert(!section_skin_face(19,88,uv,edges,pos,n,&zone,&outlet));
     edges[0]=44;
-    assert(!section_skin_face(19,89,uv,edges,pos,n,&zone));
+    assert(!section_skin_face(19,89,uv,edges,pos,n,&zone,&outlet));
     edges[0]=36;
     // Duplicate atlas mapping with identical side ratios is ambiguous.
     memcpy(m+FACE+20,m+FACE,20);
     write16(m+PART+4,2);
     section_coatings(m);
-    assert(!section_skin_face(19,89,uv,edges,pos,n,&zone));
+    assert(!section_skin_face(19,89,uv,edges,pos,n,&zone,&outlet));
     write16(m+PART+4,1);
     write16(m+VERT+10,0);
     section_coatings(m);
-    assert(!section_skin_face(19,89,uv,edges,pos,n,&zone));
+    assert(!section_skin_face(19,89,uv,edges,pos,n,&zone,&outlet));
     write16(m+VERT+10,0xf000);
     write16(m+FACE,36);
     section_coatings(m);
-    assert(!section_skin_face(19,89,uv,edges,pos,n,&zone));
+    assert(!section_skin_face(19,89,uv,edges,pos,n,&zone,&outlet));
     write16(m+FACE,0);
     const unsigned types[]={
         COAT_EGG,COAT_HUGGER,COAT_BURSTER,COAT_ADULT,COAT_ADULT,COAT_NEWBORN,
@@ -391,7 +392,7 @@ static void test_skin(void) {
     m[0x10d4d8+0x171]=0;
     section_coatings(m);
     assert(!section_grab_coating(19,89,0x1f4f1040));
-    assert(!section_skin_face(19,89,uv,edges,pos,n,&zone));
+    assert(!section_skin_face(19,89,uv,edges,pos,n,&zone,&outlet));
 
     // Identical texture, different part. The reused tail tip must
     // not sample teeth, even if its three UVs are an exact match.
@@ -414,11 +415,39 @@ static void test_skin(void) {
         memset(m+RIG,0,25*12);
         write16(m+RIG+12*keys[i]+4,1);
         section_coatings(m);
-        assert(section_skin_face(19,89,uv,edges,pos,n,&zone) && zone==expected[i]);
+        assert(section_skin_face(19,89,uv,edges,pos,n,&zone,&outlet) && zone==expected[i]);
     }
     write16(m+RIG+12+4,1);
     section_coatings(m);
-    assert(!section_skin_face(19,89,uv,edges,pos,n,&zone) && zone==1);
+    assert(!section_skin_face(19,89,uv,edges,pos,n,&zone,&outlet) && zone==1 && !outlet);
+
+    // Both attachment points must be inside the authored dental patch.
+    // Rotation changes across the two adult atlases. A one-sided match
+    // must not emit a second strand at the local origin.
+    memset(m+RIG,0,25*12);
+    write16(m+RIG+12+4,1);
+    for (int alt=0;alt<=1;alt++) {
+        write16(actor+322,21+alt);
+        write16(m+MESH+20,alt ? 382 : 318);
+        for (int partial=0;partial<=1;partial++) {
+            unsigned end=partial ? 8 : 16;
+            unsigned patch[]={alt ? 57*256 : 36*256+56,
+                              alt ? 57*256+end : (36+end)*256+56,
+                              alt ? 62*256+8 : 44*256+61};
+            for (int c=0;c<3;c++) {
+                uv[c]=0x40+patch[c];
+                write16(m+FACE+8+4*c,patch[c]);
+            }
+            section_coatings(m);
+            assert(section_skin_face(19,89,uv,edges,pos,n,&zone,&outlet) && zone==6+alt);
+            if (partial) assert(!outlet);
+            else {
+                assert(outlet && outlet->kind==SKIN_LIP && outlet->mask==3);
+                assert(outlet->point[0][0]<outlet->point[1][0]);
+                assert(fabsf(outlet->point[1][1]-4.f*1.7f/5.f)<.001f);
+            }
+        }
+    }
     free(m);
 }
 

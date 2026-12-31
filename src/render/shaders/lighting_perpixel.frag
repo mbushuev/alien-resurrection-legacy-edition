@@ -371,7 +371,10 @@ vec4 rivulet(vec2 uv, vec2 downhill, float pixel, float time, out float thread) 
     float along=dot(dp,axis);
     float travel=mobility*(.014*cycle+.508*smoothstep(.095,.84,cycle));
     float radius=(.039+.037*r.z*r.z)*(.55+.45*mass);
-    float fade=mass*(1.-smoothstep(.48,1.68,pixel/radius));
+    // Drain across a few channels. Sparse flat cells stay smooth,
+    // especially on the crown where repeated lenses read as sweat.
+    float feed=smoothstep(.31,.82,r.x)*smoothstep(.02,.43,mobility);
+    float fade=feed*mass*(1.-smoothstep(.48,1.68,pixel/radius));
     // Bend the tail along the same path as its tip. Stop it at the
     // point of deposition. On level patches the drop stays round.
     float bow=(r.x-.5)*along*(.33-along)*2.9*mobility;
@@ -380,21 +383,21 @@ vec4 rivulet(vec2 uv, vec2 downhill, float pixel, float time, out float thread) 
     float stretch=mobility*smoothstep(.0,.27,cycle);
     float neck=stretch*smoothstep(0.,1.9*radius,lag);
     vec2 u=dp-travel*axis-side*bow;
-    u-=axis*(dot(u,axis)*stretch*(.33+.23*neck));
+    u-=axis*(dot(u,axis)*stretch*(.52+.15*neck));
     u+=side*(dot(u,side)*neck*1.18);
     vec2 h=u/radius;
     float rr=dot(h,h);
     float aa=clamp(pixel/radius,.07,1.1);
     float cap=1.-smoothstep(.75-.52*aa,1.+aa,rr);
-    float width=radius*(.26+.23*smoothstep(0.,.38,along));
+    float width=radius*(.34+.26*smoothstep(0.,.38,along));
     // A viscous neck narrows towards the old contact line and has a
     // slight bulge where the tip pulled away.
     width*=1.+.32*(1.-smoothstep(0.,.082,abs(lag-.11)));
     float w=max(width,.68*pixel);
     float trail=stretch*smoothstep(-.01,.055,along)*smoothstep(0.,radius,lag)
                *min(1.,width/w)*(1.-smoothstep(.24,1.1,abs(across)/w));
-    vec2 slope=-h*(.58+.41*min(rr,1.))*cap;
-    slope-=side*(.54*across/w*(1.-cap)*trail);
+    vec2 slope=-h*(.26+.19*min(rr,1.))*cap;
+    slope-=side*(.45*across/w*(1.-cap)*trail);
     float guard=1.-smoothstep(.42,.5,max(abs(q.x),abs(q.y)));
     thread=trail*(1.-cap)*fade*guard;
     float film=max(cap,.89*trail);
@@ -458,6 +461,18 @@ vec3 gun_return(vec3 pos, vec3 n, vec3 eye, float roughness, float f0, inout vec
 
 void main() {
 #ifndef TRACED_WORLD
+    // Thin filaments and droplets share the premultiplied liquid pass.
+    // The sampled skin illumination keeps the glints out of unlit black.
+    if (v_info.x==1024u && (v_info.y==0x4450u || v_info.y==0x534cu)) {
+        bool bead=v_info.y==0x4450u;
+        float r=bead ? length(v_uv) : abs(v_uv.x);
+        float rim=.56*smoothstep(.48,.86,r);
+        float spec=bead ? length((v_uv+vec2(.32,.39))*vec2(.88,1.28)) : abs(v_uv.x+.25);
+        float glint=1.-smoothstep(.04,bead?.40:.54,spec);
+        float a=(1.-smoothstep(.63,1.,r))*v_col.a*(.39+.28*rim+.33*glint);
+        o_col=vec4(v_col.rgb*vec3(.96,1.03,1.06)*(.44+.78*rim+1.84*glint)*a,a);
+        return;
+    }
     // Synthetic spray uses a dedicated marker, never a guest texel.
     if (v_info.x==1024u && v_info.y==0x5754u) {
         float r=dot(v_uv,v_uv);
@@ -682,8 +697,11 @@ void main() {
             float fold=max(1.-cavity,(1.-ridge)*smoothstep(.004,.035,luma));
             float well=fold*(zone>=6 ? 1. : zone==2 ? .91 : zone==5 ? .18 : .54);
             float volume=softTissue ? .52 : tissue==HUGGER ? .78 : 1.;
-            bead*=volume;
-            wetTrail*=volume;
+            // Let fluid pool between plates. The dome carries a smooth
+            // specular reflection interrupted only by thin flow lines.
+            float supply=volume*(zone==5 ? .13 : zone>=6 ? .53 : .53+.47*well);
+            bead*=supply;
+            wetTrail*=volume*(zone==5 ? .34 : 1.);
             vec2 ripple=.036*sin(drift)+.014*sin(p.yx*.94)+
                         .006*sin(mat2(.52,1.19,-1.28,.74)*p);
             vec2 baseSlope=relief*(.28-.12*ridge)*(1.-edge);
