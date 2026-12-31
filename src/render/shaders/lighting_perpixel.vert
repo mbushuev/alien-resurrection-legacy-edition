@@ -55,8 +55,11 @@ void main() {
     // First-person lighting probes the player's BSP leaf, freeing
     // this varying for edge distance. Every draw is a triangle list.
     if ((in_info.x&0x10000000u)!=0u && (in_info.x&TISSUE_MASK)==0u) {
-        v_world_pos=vec3(0.);
-        v_world_pos[gl_VertexIndex%3]=max(0.,in_view_pos.w-1.);
+        // FXC cannot dynamically address a stage output as an l-value.
+        uint corner=uint(gl_VertexIndex)%3u;
+        float edge=max(0.,in_view_pos.w-1.);
+        v_world_pos=vec3(corner==0u ? edge : 0., corner==1u ? edge : 0.,
+                         corner==2u ? edge : 0.);
     }
     v_lamp_eye = u.light_view_proj[3];
     v_shadow_coord = u.light_view_proj * vec4(pos, 1.0);
