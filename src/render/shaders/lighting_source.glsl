@@ -291,7 +291,20 @@ if ((LIGHT_FLAGS & F_ENABLE_SPECULAR) != 0u && atten > 0.0) {
         float image=side*(.24+.76*t)*inversesqrt(1.+.32*span/(reach*reach));
         float aureole=reach*reach/(reach*reach+dist*dist);
         float bulb=20.*disk+1.67*aureole*aureole;
-        float scatter=beadEdge*(image*16.+3.5*(1.-smoothstep(innerRadius,reach+.083,length(bend))));
+        // Reflect in the outer lens. A weaker return on the far lip
+        // follows the incoming direction through the clear liquid.
+        float glint=1.-smoothstep(innerRadius,reach+.145,length(bend));
+        float rim=1.-smoothstep(.04,reach+.13,length(miss-.56*arc));
+        // The narrow thread integrates more incoming directions than
+        // the dome. Only its rolled edge catches the wide return.
+        float sweep=1.-smoothstep(.035,.42+reach,length(miss+t*arc));
+        float scatter=beadEdge*(image*4.+glint*6.5+rim*1.22)+
+                      wetTrail*(1.07*sweep+.18*max(0.,dot(filmN,ldir)));
+        // A convex liquid edge facing the lamp intercepts its spill,
+        // while the opposite edge stays clear. No uniform rim.
+        float flank=max(0.,dot(filmN-material_n,ldir));
+        scatter+=beadEdge*1.05*flank*flank;
+        bulb*=1.-.71*beadEdge;
         // The projected area of a wet ridge shrinks at grazing angles.
         // Its dielectric reflectivity rises, but the shoulder stays dark.
         float grazing=1.-clamp(dot(material_n,eye_dir),0.,1.);

@@ -350,46 +350,55 @@ float room_visibility(vec3 ray, vec3 N, float radius, uint slot, float spread) {
 #include "water.glsl"
 #include "skin.glsl"
 
-// A thin film drawn into runs by the relief of the shell. Work in
-// guest texels so a moving joint carries its own pattern. Each cell
-// contains a tapered meniscus with a heavier, round end. Both the
-// profile and the slope vanish before the cell boundary.
-vec3 meniscus(vec2 uv) {
+// A contact line pins a film to the skin until a drop is heavy enough
+// to slide. Use local texels so a turning limb carries its own anchors.
+// xy = interface gradient, z = thickness, w = filtered footprint.
+vec4 rivulet(vec2 uv, vec2 downhill, float pixel, float time, out float thread) {
     vec2 cell=floor(uv);
     vec3 r=fract(cell.xyx*vec3(.1031,.11369,.13787));
     r+=dot(r,r.yzx+19.19);
     r=fract((r.xxy+r.yzz)*r.zyx);
-    vec2 p=fract(uv)-.5;
-    float y=(p.x+.08*(r.x-.5))*(2.40+1.04*r.z);
-    float x=p.y+.24*(r.y-.5)+y*(.035*y+.080*(r.x-.5));
-    // The end swells into a lens. A shallow shoulder blends it
-    // into the much narrower thread that fed it.
-    float t=y-.47;
-    float lens=max(0.,1.-5.*t*t);
-    float w=mix(.084,.17,r.x)+.087*lens*lens;
-    float z=x/w;
-    float m=max(0.,1.-z*z-.87*y*y);
-    float h=m*m*(.42+.58*r.z);
-    return vec3(-vec2(y*.25+t*lens*1.75,z)*h,h*m);
-}
-
-// The centres stay embedded in the skin. Draw each drop out along the
-// local downhill direction, leaving a narrow neck uphill. Never rotate
-// the UV lattice as the limb turns. Fade before the smallest beads alias.
-vec3 drops(vec2 p, vec2 downhill, float pixel) {
-    vec2 cell=floor(p);
-    vec3 r=fract(cell.xyx*vec3(.1031,.11369,.13787));
-    r+=dot(r,r.yzx+19.19);
-    r=fract((r.xxy+r.yzz)*r.zyx);
-    float radius=.064+.132*r.z*r.z;
-    vec2 q=fract(p)-.5+.27*(r.xy-.5);
-    float along=dot(q,downhill);
-    float stem=smoothstep(-.16,.095,along);
-    q-=downhill*(.54*min(along,0.)+.066);
-    vec2 slope=q/(radius*(.51+.49*stem));
-    float z=max(0.,1.-dot(slope,slope));
-    float coverage=z*z*(1.-smoothstep(.36,1.32,pixel/radius));
-    return vec3(-slope*coverage,coverage*z);
+    vec2 q=fract(uv)-.5;
+    // An integer number of cycles per 4096 s clock wrap. Each cell's
+    // phase resets only when the liquid has thinned to zero.
+    float cycle=fract(time*(floor(481.+381.*r.x)/4096.)+r.y);
+    float mass=smoothstep(0.,.26,cycle)*(1.-smoothstep(.76,1.,cycle));
+    float g2=dot(downhill,downhill);
+    float mobility=smoothstep(.02,.72,g2)*(.53+.47*r.z);
+    vec2 axis=downhill*inversesqrt(max(g2,1.e-5));
+    vec2 side=vec2(-axis.y,axis.x);
+    vec2 dp=q-(r.xy-.5)*.30+.257*mobility*axis;
+    float along=dot(dp,axis);
+    float travel=mobility*(.014*cycle+.508*smoothstep(.095,.84,cycle));
+    float radius=(.039+.037*r.z*r.z)*(.55+.45*mass);
+    float fade=mass*(1.-smoothstep(.48,1.68,pixel/radius));
+    // Bend the tail along the same path as its tip. Stop it at the
+    // point of deposition. On level patches the drop stays round.
+    float bow=(r.x-.5)*along*(.33-along)*2.9*mobility;
+    float across=dot(dp,side)-bow;
+    float lag=travel-along;
+    float stretch=mobility*smoothstep(.0,.27,cycle);
+    float neck=stretch*smoothstep(0.,1.9*radius,lag);
+    vec2 u=dp-travel*axis-side*bow;
+    u-=axis*(dot(u,axis)*stretch*(.33+.23*neck));
+    u+=side*(dot(u,side)*neck*1.18);
+    vec2 h=u/radius;
+    float rr=dot(h,h);
+    float aa=clamp(pixel/radius,.07,1.1);
+    float cap=1.-smoothstep(.75-.52*aa,1.+aa,rr);
+    float width=radius*(.26+.23*smoothstep(0.,.38,along));
+    // A viscous neck narrows towards the old contact line and has a
+    // slight bulge where the tip pulled away.
+    width*=1.+.32*(1.-smoothstep(0.,.082,abs(lag-.11)));
+    float w=max(width,.68*pixel);
+    float trail=stretch*smoothstep(-.01,.055,along)*smoothstep(0.,radius,lag)
+               *min(1.,width/w)*(1.-smoothstep(.24,1.1,abs(across)/w));
+    vec2 slope=-h*(.58+.41*min(rr,1.))*cap;
+    slope-=side*(.54*across/w*(1.-cap)*trail);
+    float guard=1.-smoothstep(.42,.5,max(abs(q.x),abs(q.y)));
+    thread=trail*(1.-cap)*fade*guard;
+    float film=max(cap,.89*trail);
+    return vec4(slope,max(cap*(1.-.65*min(1.,rr)),.33*trail),film)*(fade*guard);
 }
 
 // The original head is rigid. A pair of thin, bowed bridges lives
@@ -618,7 +627,7 @@ void main() {
         vec3 metric=vec3(1.,max(.5,u.metric_y),1.);
         vec3 filmN=Ng, cuticle=Ng;
         float strand=0.;
-        float beadEdge=0.;
+        float beadEdge=0., wetTrail=0.;
         float footprint=0.;
         if (organic) {
             vec3 smoothN=v_normal*inversesqrt(max(dot(v_normal,v_normal),1e-6));
@@ -650,6 +659,12 @@ void main() {
             down*=inversesqrt(max(dot(down,down),1e-7));
             vec3 tu=(dpdx*duvdy.y-dpdy*duvdx.y)*metric;
             vec3 tv=(dpdy*duvdx.x-dpdx*duvdy.x)*metric;
+            // The front of a curved skull spans several planar faces.
+            // Remove their tilt before projecting the acceleration.
+            vec3 shellN=smoothN/metric;
+            shellN*=inversesqrt(max(dot(shellN,shellN),1.e-7));
+            tu-=shellN*dot(tu,shellN);
+            tv-=shellN*dot(tv,shellN);
             vec2 gravity=vec2(dot(tu,down),dot(tv,down)) *
                 inversesqrt(max(vec2(dot(tu,tu),dot(tv,tv)),vec2(1e-14))) *
                 sign(duvdx.x*duvdy.y-duvdy.x*duvdx.y);
@@ -657,38 +672,42 @@ void main() {
             if (zone==6 || zone==7) {
                 strand=saliva(jaw,zone==6 ? gravity.y : gravity.x,gape,pixel);
             }
-            // Shear the stream along the atlas. No frame, eye, or screen
-            // coordinates enter the height field, even on mirrored parts.
+            // Keep the moving lens independent of the smooth substrate.
+            // Project gravity before warping, so mirror seams do not
+            // reverse the direction of travel.
             vec2 drift=mat2(.22,.19,-.32,.17)*atlas;
-            vec2 p=atlas+vec2(.87,.72)*sin(drift)+
-                   vec2(.24,.17)*sin(mat2(.47,.74,.62,-.25)*atlas);
-            vec3 run=meniscus(p*vec2(.030,.089)+.38)*resolved;
-            vec3 bead=drops(p*.147+.75,gravity,.147*pixel);
-            // A second, broader flow crosses the thin capillaries.
-            // Keep the gradient in the local tangent frame, including
-            // on elongated strips along the arms and dorsal spines.
-            mat2 tilt=mat2(.86,.51,-.51,.86);
-            vec3 pool=meniscus(tilt*p*vec2(.046,.069)+vec2(.07,.56))*resolved;
-            // Draw liquid into dark folds between ribs and into joints.
+            vec2 p=atlas+vec2(.46,.39)*sin(drift);
+            vec4 bead=rivulet(p*.063+.37,gravity,.063*pixel,u.fluid.x,wetTrail);
+            // Ambient moisture follows the narrow grooves of the shell.
             float fold=max(1.-cavity,(1.-ridge)*smoothstep(.004,.035,luma));
             float well=fold*(zone>=6 ? 1. : zone==2 ? .91 : zone==5 ? .18 : .54);
-            vec2 flow=1.19*run.xy+1.37*bead.xy+.91*(transpose(tilt)*pool.xy);
-            flow+=gravity*(.53*run.z+.45*pool.z+well*.18*resolved);
-            // Small undulations distort the image of a lamp within
-            // the film. The base colour never contains this pattern.
-            vec2 ripple=.043*sin(drift)+.017*sin(p.yx*.94)+
-                        .007*sin(mat2(.52,1.19,-1.28,.74)*p);
-            flow*=tissue==BURSTER ? 1.12 : softTissue ? .60 : tissue==HUGGER ? .84 : 1.;
+            float volume=softTissue ? .52 : tissue==HUGGER ? .78 : 1.;
+            bead*=volume;
+            wetTrail*=volume;
+            vec2 ripple=.036*sin(drift)+.014*sin(p.yx*.94)+
+                        .006*sin(mat2(.52,1.19,-1.28,.74)*p);
             vec2 baseSlope=relief*(.28-.12*ridge)*(1.-edge);
             cuticle=mapped_normal(smoothN,baseSlope,dpdx,dpdy,duvdx,duvdy)/metric;
             cuticle*=inversesqrt(max(dot(cuticle,cuticle),1e-7));
             float polish=zone==5 || zone>=6 ? .67 : 1.;
-            vec2 slope=polish*(baseSlope*(1.-.61*well)+resolved*ripple*fluidGloss)+flow*.30;
+            vec2 slope=polish*(baseSlope*(1.-.61*well)+resolved*ripple*fluidGloss);
+            slope+=gravity*(.055*well*resolved);
             N=mapped_normal(smoothN,slope,dpdx,dpdy,duvdx,duvdy);
-            filmN=mapped_normal(smoothN,slope+flow,dpdx,dpdy,duvdx,duvdy);
-            beadEdge=smoothstep(.0005,.038,dot(flow,flow));
-            coatWet=min(1.,.74+.15*ridge+.35*run.z+.36*bead.z+.25*pool.z+.25*well+strand)
+            filmN=mapped_normal(smoothN,slope+bead.xy,dpdx,dpdy,duvdx,duvdy);
+            beadEdge=bead.w;
+            coatWet=min(1.,.74+.15*ridge+.29*bead.z+.25*well+strand)
                     *mix(1.,cavity,.45-.28*well);
+            // Magnify the texture under the liquid, bounded to its own
+            // tile. Leave alpha, depth and the silhouette untouched.
+            if (bead.z>.005 && (pflags&128u)!=0u) {
+                vec4 tile=vec4((v_info.wwww>>uvec4(0u,8u,16u,24u))&255u);
+                vec2 extent=tile.zw-tile.xy+1.;
+                vec2 at=clamp(sampleUV+bead.xy*(1.17*bead.z/detail)-tile.xy,
+                              vec2(.5),extent-.5);
+                vec4 under=textureGrad(decoded,at/extent,duvdx/extent,duvdy/extent);
+                vec3 through=clamp(under.rgb/max(.001,under.a),0.,1.);
+                albedo=mix(albedo,through,.68*bead.w*min(1.,2.*under.a));
+            }
             roughness=.17-.078*coatWet+.026*edge+.097*spread+.056*distant+.023*(1.-resolved);
             roughness+=.165*(1.-fluidGloss);
             F0=.023;
@@ -840,18 +859,14 @@ void main() {
             vec3 irradiance=min(max(lit_diff,vec3(0.)),vec3(.66));
             lit_spec+=irradiance*coatWet*coatWet*fresnel*(.009+.122*grazing*grazing);
             float fa=clamp(1.-abs(dot(filmN,eye_dir)),0.,1.);
-            lit_spec+=irradiance*beadEdge*(.002+.024*pow(fa,5.))*.25;
-            // Small folds reflect the room along the rolled edge even
-            // outside a point light's radius. The fluid and underlying
-            // tissue must differ in slope to catch this grazing return.
-            // Use the filtered meniscus, not the whole mesh silhouette.
-            if (tissue!=ADULT) {
-                float lip=smoothstep(.035,.24,fa-grazing)*beadEdge;
-                float edgeF=pow(fa,5.);
-                float amount=tissue==HUGGER || tissue==BURSTER ? .82 :
-                             tissue==EGG || tissue==QUEEN ? .51 : .26;
-                lit_spec+=irradiance*(amount*lip*edgeF*coatWet);
-            }
+            // A transparent core and a curved lip. Only the steep side
+            // of a rivulet facing the room catches the grazing return.
+            // Retain this response in rooms lit by vertices alone.
+            float lip=smoothstep(.012,.19,fa-grazing)*beadEdge;
+            float roll=max(0.,1.-dot(filmN,material_n));
+            float fresnelEdge=.021+.979*pow(fa,5.);
+            float edgeReturn=lip*(.38*fresnelEdge+.20*roll);
+            lit_spec+=irradiance*(edgeReturn+(.026+.19*roll)*wetTrail)*coatWet;
             // Translucent thread only catches incident light. It cannot
             // glow in the dark or extend outside the original silhouette.
             lit_spec+=strand*(.38*irradiance+.67*min(lit_spec,vec3(.5)));
