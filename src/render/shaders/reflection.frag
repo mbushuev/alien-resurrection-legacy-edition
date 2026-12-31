@@ -279,7 +279,7 @@ void main() {
     float fresnel = 0.16 + 0.84 * (1.0-nv) * (1.0-nv);
     for (int i = 0; i < int(u.count); ++i) {
         Panel light = u.lamps[i];
-        air += light.color_age.rgb * (light.color_age.w * scattering(light,i,incoming,path,vec3(0,0,u.eye_z)));
+        if ((int(u.reserved.x)&2)!=0) air += light.color_age.rgb * (light.color_age.w * scattering(light,i,incoming,path,vec3(0,0,u.eye_z)));
         vec3 delta = (light.center_size.xyz - pos)*metric;
         float facing = dot(n,delta);
         float extent = light.center_size.w;
@@ -430,6 +430,6 @@ void main() {
     // Roll off that excess before the final grade in either output mode.
     float peak=max(sum.r,max(sum.g,sum.b));
     float narrow=smoothstep(0.35,0.84,(peak-max(min(sum.r,sum.g),min(max(sum.r,sum.g),sum.b)))/max(peak,0.01));
-    vec3 resolved=sum/(1.0+mix(u.reserved.x>0.0 ? 1.86 : 2.2,4.2,narrow)*peak);
+    vec3 resolved=sum/(1.0+mix((int(u.reserved.x)&1)!=0 ? 1.86 : 2.2,4.2,narrow)*peak);
     o_col = vec4(resolved, u.traced>1.5 ? -z : z);
 }

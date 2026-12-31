@@ -193,7 +193,7 @@ if (beam) {
         // For rho(t) = h² - (t-a)², h is the half-chord. The midpoint
         // form is exact even for a short, grazing segment. Bound the
         // estimate by the native room support and the same shadow ray.
-        if (!semi && !marking && atten > 0.0) {
+        if ((u.flags & F_SHAFTS)!=0u && !semi && !marking && atten > 0.0) {
             float a = dot(incident, eye_dir)/L.radius;
             float h2 = max(0.0,1.0-r2+a*a);
             float h = sqrt(h2);

@@ -981,12 +981,16 @@ void main() {
                 float mid=dot(centre-eye,dir);
                 float start=max(0.,mid-u.fog_box.w);
                 float stepLen=max(0.,min(dist,mid+u.fog_box.w)-start)/14.;
-                for(int k=0;k<14;k++){
+                // Pixels in front of the local volume have no path in it.
+                for(int k=0;k<14 && stepLen>0.;k++){
                     vec3 p=eye-centre+dir*(start+(float(k)+.5)*stepLen);
                     float rho=0.;
                     for(int j=0;j<2;j++){
                         float side=j==0?1.:-1.;
                         float travel=221.+side*p.x;
+                        // Outside the exact support of the two smoothsteps
+                        // the plume contributes zero, including its warp.
+                        if (travel<=0. || travel>=464.) continue;
                         vec3 q=p*.026;
                         q.x-=side*t*1.62;
                         q.y-=t*.48;

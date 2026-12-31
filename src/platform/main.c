@@ -1655,7 +1655,14 @@ static void timed_present(void) {
     } else if (g_next_frame_ns > now) {
         // Keep precise waits through the loading prompt on high refresh
         // displays. The disc clock still uses its original field period.
-        if (divided || (g_divided_frame_ns && g_legacy_60 && !opt.headless))
+        bool precise = divided || (g_divided_frame_ns && g_legacy_60 && !opt.headless);
+#ifdef _WIN32
+        // A timer-driven 60 Hz frame can otherwise wake up a scheduler
+        // tick late even when both CPU and GPU finished well in time.
+        // Keep the same deadline, frame queue and post-wait input sample.
+        precise |= !g_vsync_paced && g_legacy_60 && (g_legacy_active || g_legacy_title);
+#endif
+        if (precise)
             SDL_DelayPrecise(g_next_frame_ns - now);
         else SDL_DelayNS(g_next_frame_ns - now);
     } else if ((g_legacy_active || g_legacy_title) && g_legacy_60 && now - g_next_frame_ns > period) {

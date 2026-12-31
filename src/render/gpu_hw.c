@@ -5197,7 +5197,7 @@ static bool prepare_glow(const DisplayInfo *d, SDL_GPUTexture **coverage,
         SDL_BindGPUFragmentSamplers(rp, 0, rays, 4);
         // Section paths have already had a temporal and spatial resolve.
         panels->traced=traced ? (traced==H.radiance ? 1.0f : 2.0f) : 0.0f;
-        panels->reserved[0]=wide_frame() ? 1.0f : 0.0f;
+        panels->reserved[0]=(float)((wide_frame() ? 1 : 0) | (g_effects.volumetric_lighting ? 2 : 0));
         if (params[27]) panels->wake=water_events;
         panels->reserved[1]=params[24];
         if (params[27]) memcpy(panels->world,params+12,sizeof panels->world);
