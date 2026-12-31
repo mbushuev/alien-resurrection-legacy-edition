@@ -3802,6 +3802,7 @@ static void emit(const HwVertex *v, int n, uint32_t flags, uint16_t tpage,
     if (y2 > s->area_y2) y2 = s->area_y2;
     if (x1 > x2 || y1 > y2) return; /* outside the draw scissor */
     unsigned passes = TEX_BOTH;
+    const PanelSeed *source = NULL;
     SDL_GPUTexture *cached = NULL, *material = NULL;
     if ((flags & PRIM_TEXTURED) && (flags & (PRIM_WORLD | PRIM_WEAPON)) &&
         layer != LAYER_UI_2D && !s->tw_mask_x && !s->tw_mask_y) {
@@ -3809,8 +3810,9 @@ static void emit(const HwVertex *v, int n, uint32_t flags, uint16_t tpage,
         bool prominent = (flags & PRIM_WEAPON) || w >= 64 || h >= 64 || w*h >= 1024;
         bool relief = g_contrast_lighting && !(flags & (PRIM_RAW | PRIM_WS_SPRITE)) &&
                       (layer == LAYER_WORLD_3D || layer == LAYER_VIEWMODEL_3D);
-        cached = texcache_surface(g_vram, tpage, (uint16_t)v->info[1], v->info[3], prominent,
-                                  &passes, relief ? upload_material : NULL, &material);
+        cached = texcache_lookup(g_vram, tpage, (uint16_t)v->info[1], v->info[3], prominent,
+                                  &passes, relief ? upload_material : NULL, &material,
+                                  g_contrast_lighting && layer == LAYER_WORLD_3D ? &source : NULL);
     }
     uint32_t first = H.nverts;
     memcpy(&H.verts[H.nverts], v, sizeof(HwVertex) * (size_t)n);
@@ -3845,8 +3847,6 @@ static void emit(const HwVertex *v, int n, uint32_t flags, uint16_t tpage,
     if (cached) {
         // Use the pre-light texture classification. The beam cannot turn
         // a white wall into a light or feed back into its own highlights.
-        const PanelSeed *source = g_contrast_lighting && layer==LAYER_WORLD_3D
-            ? texcache_panel(tpage,(uint16_t)v->info[1],v->info[3],cached) : NULL;
         // TPage only occupies bits 0..8. Bits 29..31 already belong
         // to the panel atlas page masks and flashlight casters.
         uint32_t panel = source && source->texels ? 1u<<15 : 0;

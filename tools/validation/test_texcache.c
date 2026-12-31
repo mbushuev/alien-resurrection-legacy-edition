@@ -110,7 +110,31 @@ static void test_panel_seeds(void) {
     assert(!texcache_proxy(surface,64,64,0,0).texels);
 }
 
+static void test_lookup_revision(void) {
+    texcache_init(1, upload, release);
+    // The tile at zero uses index 1 in a palette on line 16.
+    ram[0] = 1;
+    ram[16*1024+1] = 123;
+    const PanelSeed *seed = NULL;
+    SDL_GPUTexture *a = texcache_lookup(ram,0,16*64,0,true,NULL,NULL,NULL,&seed);
+    assert(a && seed && decoded[0] == 123);
+    assert(seed == texcache_panel(0,16*64,0,a));
+    assert(get(0,16*64,0) == a);
+    texcache_write(352,0,1,1,false);
+    assert(get(0,16*64,0) == a);
+    ram[16*1024+1] = 987;
+    texcache_write(1,16,1,1,false);
+    SDL_GPUTexture *b = texcache_lookup(ram,0,16*64,0,true,NULL,NULL,NULL,&seed);
+    assert(b && b != a && seed && decoded[0] == 987);
+    assert(get(0,16*64,0) == b);
+    texcache_write(0,0,1,1,true);
+    assert(!texcache_lookup(ram,0,16*64,0,true,NULL,NULL,NULL,&seed) && !seed);
+    texcache_shutdown();
+    ram[0] = ram[16*1024+1] = 0;
+}
+
 int main(void) {
+    test_lookup_revision();
     test_panel_seeds();
     test_passes();
     test_prefetch();

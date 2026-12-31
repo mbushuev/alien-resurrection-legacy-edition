@@ -54,7 +54,7 @@ def build():
     args.out.mkdir(mode=0o700)
     work = args.out / "build"
     work.mkdir()
-    for folder in ("render", "hw", "runtime", "platform"):
+    for folder in ("render", "hw", "runtime", "platform", "game"):
         shutil.copytree(ROOT / "src" / folder, work / "src" / folder)
     os.chdir(work)
     shutil.copytree(ROOT / "third_party/imgui", work / "third_party/imgui")

@@ -20,7 +20,7 @@ typedef struct Entry {
     PanelSeed panel;
     SDL_GPUTexture *texture, *map;
     bool tried_map;
-    uint64_t version, used;
+    uint64_t version, used, checked;
     unsigned bytes, passes;
     struct Entry *next, *older, *newer;
 } Entry;
@@ -372,6 +372,14 @@ SDL_GPUTexture *texcache_get(const uint16_t *vram, uint16_t page, uint16_t clut,
 SDL_GPUTexture *texcache_surface(const uint16_t *vram, uint16_t page, uint16_t clut,
                                 uint32_t rect, bool prominent, unsigned *passes,
                                 CacheUpload upload_map, SDL_GPUTexture **map) {
+    return texcache_lookup(vram,page,clut,rect,prominent,passes,upload_map,map,NULL);
+}
+
+SDL_GPUTexture *texcache_lookup(const uint16_t *vram, uint16_t page, uint16_t clut,
+                                uint32_t rect, bool prominent, unsigned *passes,
+                                CacheUpload upload_map, SDL_GPUTexture **map,
+                                const PanelSeed **panel_out) {
+    if (panel_out) *panel_out = NULL;
     if (map) *map = NULL;
     if (passes) *passes = TEX_BOTH;
     if (!cache.upload) return NULL;
@@ -388,20 +396,29 @@ SDL_GPUTexture *texcache_surface(const uint16_t *vram, uint16_t page, uint16_t c
     unsigned area = (unsigned)(w*h*cache.scale*cache.scale);
     bool want_map = map && upload_map && w >= 4 && h >= 4;
     unsigned map_bytes = want_map ? (unsigned)(w*h)*6u : 0;
-    uint64_t stamp = version(x,y,words,h);
-    uint64_t pal = colors ? version(cx,cy,colors,1) : 0;
-    if (pal > stamp) stamp = pal;
     Entry *match = NULL;
     Entry **head = bucket(page, clut, rect);
     for (Entry *e = *head; e; e = e->next) {
         if (e->key.tpage == page && e->key.clut == clut && e->key.uv_rect == rect) {
             match = e;
-            if (e->version == stamp &&
-                (!want_map || e->tried_map || cache.stats.bytes + map_bytes > cache.budget ||
-                 saturated((unsigned)(w*h), prominent))) goto reuse;
             break;
         }
     }
+    /* Many adjacent triangles share a tile. Once validated, neither the
+     * colour nor its palette can change until the next VRAM write.
+     * Keep checking the optional map budget even on this fast path. */
+    const uint64_t revision = cache.clock;
+    uint64_t stamp;
+    if (match && match->checked == revision) {
+        stamp = match->version;
+    } else {
+        stamp = version(x,y,words,h);
+        uint64_t pal = colors ? version(cx,cy,colors,1) : 0;
+        if (pal > stamp) stamp = pal;
+    }
+    if (match && match->version == stamp &&
+        (!want_map || match->tried_map || cache.stats.bytes + map_bytes > cache.budget ||
+         saturated((unsigned)(w*h), prominent))) goto reuse;
     if (!match && saturated(area, prominent)) goto defer;
     if (!readable(x,y,words,h) || (colors && !readable(cx,cy,colors,1))) goto miss;
     /* One synchronous upload at a time. The UV rectangle has 8-bit
@@ -471,7 +488,7 @@ SDL_GPUTexture *texcache_surface(const uint16_t *vram, uint16_t page, uint16_t c
     match = cache.available;
     cache.available = match->next;
     *match = (Entry){.key = {page,clut,rect,hash}, .panel = panel, .texture = texture, .map = detail,
-                     .tried_map = want_map, .version = stamp,
+                     .tried_map = want_map, .version = stamp, .checked = revision,
                      .bytes = bytes, .passes = kinds, .next = *head};
     touch(match);
     *head = match;
@@ -480,9 +497,12 @@ SDL_GPUTexture *texcache_surface(const uint16_t *vram, uint16_t page, uint16_t c
     cache.stats.uploads++;
     if (cache.scale > 1) cache.stats.magnified++;
     if (passes) *passes = kinds;
+    if (panel_out) *panel_out = &match->panel;
     if (map) *map = detail;
     return texture;
 reuse:
+    match->checked = revision;
+    if (panel_out) *panel_out = &match->panel;
     if (map && want_map) *map = match->map;
     if (passes) *passes = match->passes;
     touch(match);

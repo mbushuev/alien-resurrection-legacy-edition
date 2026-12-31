@@ -55,3 +55,10 @@ SDL_GPUTexture *texcache_get(const uint16_t *vram, uint16_t page, uint16_t clut,
 SDL_GPUTexture *texcache_surface(const uint16_t *vram, uint16_t page, uint16_t clut,
                                 uint32_t rect, bool prominent, unsigned *passes,
                                 CacheUpload upload_map, SDL_GPUTexture **map);
+
+/* The seed is borrowed until the next cache operation. Return it alongside
+ * the colour so world triangles do not walk the same hash chain twice. */
+SDL_GPUTexture *texcache_lookup(const uint16_t *vram, uint16_t page, uint16_t clut,
+                                uint32_t rect, bool prominent, unsigned *passes,
+                                CacheUpload upload_map, SDL_GPUTexture **map,
+                                const PanelSeed **panel_out);
