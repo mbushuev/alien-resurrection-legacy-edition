@@ -60,29 +60,11 @@ vec2 tile_origin(int id) {
     return vec2(uint(id)-row*columns,row)*u.tile_size;
 }
 
-// Inverse depth is affine across a planar receiver. Compare four
-// neighbours against that plane to avoid floating and stair-stepped
-// shadows on the deck. Never gather across a tile boundary.
-float footprint(vec2 origin, vec2 st, vec2 tap, float depth, vec2 slope, vec2 atlas, out float separation) {
-    vec2 p = clamp(st + tap, vec2(0), vec2(u.tile_size - 1.001));
-    vec2 base = floor(p);
-    vec4 z = textureGather(panel_depth, (origin + base + 1.0) / atlas);
-    vec4 plane = depth + dot(slope,base-st) + vec4(slope.y,slope.x+slope.y,slope.x,0);
-    // The GTE raster and the immutable world use different subpixel
-    // rounding. Bound the depth mismatch by a fraction of a tile
-    // texel and a small world-space tolerance, even on a grazing deck.
-    float eps = depth*(0.0025 + min(0.018,0.16*depth)) + 0.16*length(slope);
-    // 1 - smoothstep(-eps, eps, plane + eps - z). Evaluate coverage
-    // directly in blocker space. All four samples share one scale.
-    vec4 occlusion = smoothstep(vec4(0), vec4(2.0*eps), z-plane);
-    vec2 f = fract(p);
-    vec4 w=vec4((1.0-f.x)*f.y,f.x*f.y,f.x*(1.0-f.y),(1.0-f.x)*(1.0-f.y));
-    // Estimate the blocker distance from the same gather used for PCF.
-    // The return value and the radius share slope bias and tap weights.
-    vec4 blocked=w*occlusion;
-    float coverage=dot(blocked,vec4(1.0));
-    separation=dot(blocked,max(z-plane-eps,vec4(0)))/max(coverage,0.35);
-    return 1.0-coverage;
+// One vector lane per ring tap, all four neighbours of each gather.
+// Transpose before interpolating so independent reads can overlap.
+vec4 blocker_coverage(vec4 z, vec4 plane, float inv_span) {
+    vec4 t = clamp((z-plane)*inv_span,0.0,1.0);
+    return t*t*(3.0-2.0*t);
 }
 
 float visibility(int id, vec3 xyz, vec3 N, vec2 diameter) {
@@ -94,19 +76,44 @@ float visibility(int id, vec3 xyz, vec3 N, vec2 diameter) {
     float q = u.shadow_near / xyz.z;
     vec2 slope = N.xy * (2.0*u.tan_half*u.shadow_near /
                            (u.tile_size*min(dot(N,xyz),-0.015*xyz.z)));
-    float gap, unused;
-    float vis = footprint(origin,st,vec2(0),q,slope,atlas,gap);
+    // Evaluate the central gather first. Its blocker separation sets
+    // the radius. All five gathers use the same receiver bias.
+    float eps = q*(0.0025 + min(0.018,0.16*q)) + 0.16*length(slope);
+    float inv_span = 0.5/eps;
+    float edge = u.tile_size - 1.001;
+    vec2 p = clamp(st,0.0,edge);
+    vec2 base = floor(p);
+    vec4 z = textureGather(panel_depth,(origin+base+1.0)/atlas);
+    vec4 plane = q + dot(slope,base-st) + vec4(slope.y,slope.x+slope.y,slope.x,0);
+    vec2 f = fract(p);
+    vec4 w = vec4((1.0-f.x)*f.y,f.x*f.y,f.x*(1.0-f.y),(1.0-f.x)*(1.0-f.y));
+    vec4 blocked = w*blocker_coverage(z,plane,inv_span);
+    float cover = dot(blocked,vec4(1.0));
+    float gap = dot(blocked,max(z-plane-eps,vec4(0)))/max(cover,0.35);
     // Tile axes follow the fixture. Each side projects its own width
     // onto the receiving plane. A strip cannot blur across its short
     // axis as much as a square panel of the same area.
     vec2 radius = 0.58 + min(vec2(2.65),diameter*(gap*u.tile_size/(u.shadow_near*12.0*u.tan_half)));
     vec2 step0 = vec2(0.91,0.41)*radius;
     vec2 step1 = vec2(-0.41,0.91)*radius;
-    float ring = footprint(origin,st, step0,q,slope,atlas,unused)
-               + footprint(origin,st,-step0,q,slope,atlas,unused)
-               + footprint(origin,st, step1,q,slope,atlas,unused)
-               + footprint(origin,st,-step1,q,slope,atlas,unused);
-    return 0.28*vis + 0.18*ring;
+    // Match the original (+u,-u,+v,-v) order. Clamp each footprint
+    // before floor so even the last 2x2 stays within this light's tile.
+    vec4 px = clamp(st.x+vec4(step0.x,-step0.x,step1.x,-step1.x),0.0,edge);
+    vec4 py = clamp(st.y+vec4(step0.y,-step0.y,step1.y,-step1.y),0.0,edge);
+    vec4 bx = floor(px), by = floor(py);
+    vec4 dx = px-bx, dy = py-by;
+    vec4 a = textureGather(panel_depth,(origin+vec2(bx.x,by.x)+1.0)/atlas);
+    vec4 b = textureGather(panel_depth,(origin+vec2(bx.y,by.y)+1.0)/atlas);
+    vec4 c = textureGather(panel_depth,(origin+vec2(bx.z,by.z)+1.0)/atlas);
+    vec4 d = textureGather(panel_depth,(origin+vec2(bx.w,by.w)+1.0)/atlas);
+    // Inverse depth is affine on the receiver, including grazing floors.
+    vec4 ref = q + (slope.x*(bx-st.x) + slope.y*(by-st.y));
+    vec4 top = mix(blocker_coverage(vec4(a.x,b.x,c.x,d.x),ref+slope.y,inv_span),
+                   blocker_coverage(vec4(a.y,b.y,c.y,d.y),ref+(slope.x+slope.y),inv_span),dx);
+    vec4 bottom = mix(blocker_coverage(vec4(a.w,b.w,c.w,d.w),ref,inv_span),
+                      blocker_coverage(vec4(a.z,b.z,c.z,d.z),ref+slope.x,inv_span),dx);
+    float ring = 4.0-dot(mix(bottom,top,dy),vec4(1.0));
+    return 0.28*(1.0-cover) + 0.18*ring;
 }
 
 // Resolve the lower-resolution radiance with depth-aware weights.
@@ -213,6 +220,10 @@ void main() {
     vec3 tint = base / max(0.08,max(base.r,max(base.g,base.b)));
     vec3 diffuse = pigment * mix(vec3(1), tint, 0.32);
     vec3 direct = vec3(0);
+    float focus = u.traced>1.5 ? smoothstep(0.14,0.91,coat) : 0.0;
+    // Dark steel can still reflect a lamp even on near-black paint.
+    float steel = smoothstep(.258,.415,finish)*mix(.45,1.,coat);
+    float range_weight = .42*smoothstep(.70,2.4,range);
     float fresnel = 0.16 + 0.84 * (1.0-nv) * (1.0-nv);
     for (int i = 0; i < int(u.count); ++i) {
         Panel light = u.lamps[i];
@@ -259,7 +270,6 @@ void main() {
             float strip = 1.0-min(half_size.x,half_size.y)/max(1.0,max(half_size.x,half_size.y));
             // Concentrate the mirror core on polished steel, preserving
             // the rough shoulder and the footprint of the actual lamp.
-            float focus = u.traced>1.5 ? smoothstep(0.14,0.91,coat) : 0.0;
             float projected = dot(delta,ray);
             float spec = 0.0;
             vec2 face_uv=vec2(0);
@@ -269,7 +279,7 @@ void main() {
             // The projected smoothstep below is zero behind the ray.
             if (projected > 0.0) {
                 vec2 along = vec2(dot(ray,T),dot(ray,B));
-                vec2 offset = clamp(local.xy+along*max(0.0,projected),-half_size,half_size);
+                vec2 offset = clamp(local.xy+along*projected,-half_size,half_size);
                 vec2 inv = 1.0/max(vec2(0.001),1.0-along*along);
                 vec2 rhs = projected + along*local.xy;
                 // Constrained least squares in the plane normal to the ray.
@@ -320,10 +330,6 @@ void main() {
             float poolEnergy=footprint_lobe*(.16+.84*falloff*falloff);
             float lobe=footprint_lobe+.88*spec;
             float alignment=smoothstep(.018,.31,spec);
-            float glaze=smoothstep(.258,.415,finish);
-            // A colour texture only estimates finish. Dark steel can
-            // reflect a lamp even if most of the artwork is black.
-            float steel=glaze*mix(.45,1.,coat);
             float source=mix(display ? .50 : .68,display ? .66 : .86,smoothFilm);
             float narrow=1.+slit*mix(.48,.11,smoothFilm);
             float image=.88*spec*fresnel*steel*source*narrow;
@@ -344,7 +350,7 @@ void main() {
                            (extent/(extent+0.055*dist)) * smoothstep(0.0,extent*0.65,facing) * sqrt(emit);
             response=glossy*LAB_REFLECTION*(2.04+1.72*smoothstep(.04,.38,lobe));
             if (liquid && display) response*=.62;
-            response *= 1.0 + 0.42*smoothstep(0.70,2.4,range)*smoothstep(0.05,0.42,spec);
+            response *= 1.0 + range_weight*smoothstep(0.05,0.42,spec);
         }
         if (weight*max(response,irradiance) < 0.00015) continue;
         vec3 local_n = vec3(dot(T,n),dot(B,n),dot(D,n));
