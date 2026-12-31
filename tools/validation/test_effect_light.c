@@ -1,5 +1,5 @@
 // cc -std=c11 -Isrc/render tools/validation/test_effect_light.c -lm
-#include "effect_light.h"
+#include "../game/ar_particles.h"
 #include <assert.h>
 #include <stdio.h>
 

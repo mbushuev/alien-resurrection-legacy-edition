@@ -1,9 +1,7 @@
 /*
  * Stage 6: Modern Per-Pixel Lighting & 2048x2048 Flashlight Shadow Map Manager.
  *
- * Bridges ALIEN.BIN's 56-byte PsxDynLight list (0x800A45E8) + room ambient/fog
- * ([0x800A4A00]+0x20..22) + GTE CameraState into SDL3 GPU storage/uniform buffers
- * and light-space shadow projection matrices.
+ * Frame buffers populated by the game lighting adapter.
  */
 #pragma once
 
@@ -11,7 +9,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#include "stage6_lighting_types.h"
+#include "reborn_scene.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -43,7 +41,7 @@ uint16_t stage6_traversal_radius(uint32_t p, uint16_t raw);
 bool stage6_vertex_light(uint32_t p, uint16_t out[4]);
 
 typedef struct Stage6FrameState {
-    Stage6GpuLight lights[STAGE6_MAX_LIGHTS];
+    RebornLight lights[STAGE6_MAX_LIGHTS];
     uint32_t cells[STAGE6_MAX_CELLS][2]; /* SSBO tail, adjacent to lights */
     uint32_t cell_count;
     uint32_t room_count, room_index[STAGE6_ROOM_SHADOWS];

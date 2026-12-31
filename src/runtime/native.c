@@ -17,7 +17,7 @@
 #include "widescreen.h"
 #include "../render/hd_text.h"
 #include "../render/stage6_gpu.h"
-#include "../render/section_scene.h"
+#include "../game/ar_section_scene.h"
 #include "controls_stage4.h"
 
 /* libetc VSync's wait helper: v_wait(target, n) spins until the vblank

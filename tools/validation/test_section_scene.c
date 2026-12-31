@@ -1,6 +1,6 @@
 /* Private NTSC-U fixtures only. Pass state paths, no game process required.
- * Link with section_scene.c, ray_scene.c and texcache.c. */
-#include "section_scene.h"
+ * Link with src/game/ar_section_scene.c, ray_scene.c and texcache.c. */
+#include "../game/ar_section_scene.h"
 #include <stdio.h>
 #include <string.h>
 #include <assert.h>
@@ -439,7 +439,7 @@ static void test_skin(void) {
                 write16(m+FACE+8+4*c,patch[c]);
             }
             section_coatings(m);
-            assert(section_skin_face(19,89,uv,edges,pos,n,&zone,&outlet) && zone==6+alt);
+            assert(section_skin_face(19,89,uv,edges,pos,n,&zone,&outlet) && zone==6u+(unsigned)alt);
             if (partial) assert(!outlet);
             else {
                 assert(outlet && outlet->kind==SKIN_LIP && outlet->mask==3);
@@ -493,7 +493,7 @@ static void test_water(void) {
     assert(!section_water_level(eye,&y));
     eye[0]=153;
     assert(section_water_level(eye,&y) && y==70);
-    WaterEvents events;
+    RebornWake events;
     section_water_tick(m,1,1,&events);
     float above[]={-78,180,8},below[]={-78,-40,8},blocked[]={-78,165,8};
     assert(!section_water_shot(above,blocked,1,1));
@@ -561,7 +561,7 @@ static void test_water(void) {
     assert(events.v[0][0]==0 && events.bow[2]>0);
     assert(events.bow[0]==-1.f && events.bow[1]==0.f);
     assert(events.v[0][1]==136 && events.v[0][2]==8 && events.v[0][3]==70);
-    WaterEvents repeat;
+    RebornWake repeat;
     section_water_tick(m,2,3,&repeat);
     assert(memcmp(&repeat,&events,sizeof events)==0);
     for(int i=4;i<24;i++) section_water_tick(m,2,i,&events);

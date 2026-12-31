@@ -1,37 +1,22 @@
 #pragma once
-#include "ray_scene.h"
-#include "texcache.h"
+#include "../render/ray_scene.h"
+#include "../render/texcache.h"
 
-// Free bits between TPAGE and cached alpha. The water bit must stay
-// independent. Match the material codes in shaders/skin.glsl.
-enum {
-    COAT_ADULT   = 0x0200u, COAT_WATER   = 0x0400u,
-    COAT_EGG     = 0x0800u, COAT_HUGGER  = 0x0a00u,
-    COAT_BURSTER = 0x1000u, COAT_QUEEN   = 0x1200u,
-    COAT_NEWBORN = 0x1800u, COAT_CLONE   = 0x1a00u,
-    COAT_ORGANIC = 0x1a00u
-};
+#include "../render/reborn_scene.h"
+
 void section_coatings(const uint8_t *ram);
 // Nearest validated liquid sheet covering the projection origin in XZ.
 bool section_water_level(const float eye[3],float *height);
-// Each event is (world x, world z, rest level, signed age). Negative
-// ages encode impacts. Entry zero carries the count and swimmer XZ + level.
-enum { WATER_SLOTS=12 };
-typedef struct {
-    float v[WATER_SLOTS+1][4];
-    float direction[WATER_SLOTS][2]; // movement XZ, two axes per vec4
-    float bow[4]; // horizontal axis, strength, crest offset
-} WaterEvents;
 bool section_water_shot(const float a[3],const float b[3],unsigned section,uint64_t tick);
 void section_water_reset(void);
-void section_water_tick(const uint8_t *ram,unsigned section,uint64_t tick,WaterEvents *out);
+void section_water_tick(const uint8_t *ram,unsigned section,uint64_t tick,RebornWake *out);
 // Model-space emission sites. Valid only until the next coating rebuild.
 typedef struct { unsigned kind,mask; float point[2][3]; } SkinOutlet;
 enum { SKIN_LIP=1, SKIN_RIB, SKIN_HIP };
 bool section_skin_face(unsigned page,unsigned palette,const uint16_t uv[3],
                        const float edges[3],float pos[3][3],float normals[3][3],unsigned *zone,const SkinOutlet **outlet);
-unsigned section_coating(unsigned page,unsigned palette,unsigned rect);
-unsigned section_grab_coating(unsigned page,unsigned palette,unsigned rect);
+RebornMaterialTag section_coating(unsigned page,unsigned palette,unsigned rect);
+RebornMaterialTag section_grab_coating(unsigned page,unsigned palette,unsigned rect);
 
 typedef struct {
     int16_t box[32][6];

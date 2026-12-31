@@ -46,7 +46,7 @@
 #endif
 #include "save_slots.h"
 #include "auriga_report.h"
-#include "../render/section_scene.h"
+#include "../game/ar_section_scene.h"
 #include "graphics_probe.h"
 #include "settings.h"
 

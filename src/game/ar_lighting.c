@@ -1,11 +1,11 @@
 /*
  * Stage 6: Modern Per-Pixel Lighting & 2048x2048 Reverse-Z Flashlight Shadow Map Manager.
  */
-#include "stage6_gpu.h"
-#include "effect_light.h"
-#include "light_cell.h"
+#include "../render/stage6_gpu.h"
+#include "ar_particles.h"
+#include "../render/light_cell.h"
 #include <stdlib.h>
-#include "section_scene.h"
+#include "ar_section_scene.h"
 #include "../runtime/camera.h"
 #include "../runtime/auriga.h"
 #include "../runtime/psx.h"
@@ -659,9 +659,17 @@ static void collect_effect_lights(void) {
 // One inexpensive, bounded single-scatter estimate for the original
 // additive smoke atlas. Use the same position and lamp cone for BVH
 // billboards and raster vertices, without modifying the particle pool.
+static uint32_t light_particle(const RebornLitParticle *particle);
 uint32_t stage6_smoke_rgb(unsigned page,unsigned clut,const float pos[3],
                           uint32_t rgb,bool world) {
     if (!light_smoke || !rgb || !fx_smoke(page,clut)) return rgb;
+    return light_particle(&(RebornLitParticle){{pos[0],pos[1],pos[2]},rgb,world});
+}
+
+static uint32_t light_particle(const RebornLitParticle *particle) {
+    const float *pos=particle->pos;
+    uint32_t rgb=particle->rgb;
+    bool world=particle->world;
     float p[3],probe[3][3],sum[3]={0};
     for (int j=0;j<3;j++) {
         const float *row=S6.view_to_world[j];

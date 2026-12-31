@@ -35,13 +35,12 @@
 #include "hd_text.h"
 #include "stage6_gpu.h"
 #include "water_modes.h"
-#include "effect_light.h"
+#include "../game/ar_render_adapter.h"
 #include "light_cell.h"
 #include "panel_priority.h"
 #include "panel_bounds.h"
 #include "texcache.h"
 #include "ray_scene.h"
-#include "section_scene.h"
 #include "relief.h"
 
 /* shaders: GLSL sources in shaders/, compiled for every backend by
@@ -218,9 +217,9 @@ typedef struct {
     PathLight source[STAGE6_MAX_LIGHTS];
     uint64_t accel[2];
     float liquid[4];
-    WaterEvents wake;
+    RebornWake wake;
 } PathView;
-_Static_assert(sizeof(PathView)==256+48*64+sizeof(WaterEvents),"section path uniforms");
+_Static_assert(sizeof(PathView)==256+48*64+sizeof(RebornWake),"section path uniforms");
 
 typedef struct {
     float rect[4], camera[4], inv_fade, count, metric_y, eye_z;
@@ -229,10 +228,10 @@ typedef struct {
     PanelLight lights[PANEL_COUNT];
     PanelImage image[PANEL_COUNT];
     float world[3][4]; // same camera inverse as the path and refraction passes
-    WaterEvents wake;
+    RebornWake wake;
 } PanelUniform;
 
-_Static_assert(sizeof(PanelUniform) == 128 + (64+272)*PANEL_COUNT+sizeof(WaterEvents), "panel uniform layout");
+_Static_assert(sizeof(PanelUniform) == 128 + (64+272)*PANEL_COUNT+sizeof(RebornWake), "panel uniform layout");
 
 #define MAX_VERTS 65536
 #define MAX_DRAWS 8192
@@ -241,13 +240,7 @@ _Static_assert(sizeof(PanelUniform) == 128 + (64+272)*PANEL_COUNT+sizeof(WaterEv
 #define TEX_TB_SIZE (8u * 1024u * 1024u)
 #define MAX_IMAGES 64
 
-// Signed distance below the MAP sheet, at the projection origin. The
-// player's swim flag can lead the lens by several frames in either direction.
-typedef struct {
-    bool plane, tinted;
-    float height, depth, immersion;
-    float ray[3]; // world Y of an unprojected page ray at unit forward distance
-} WaterView;
+
 
 enum { GRID_PLANES = 48 };
 typedef struct {
@@ -292,7 +285,7 @@ static struct {
     bool depth_clear;
     uint64_t depth_frame;
     // The page being scanned out can lag behind the draw by a field.
-    struct { uint64_t flip; uint16_t section; bool packed; float matte; WaterView water; } world[2];
+    struct { uint64_t flip; uint16_t section; bool packed; float matte; RebornWaterSurface water; } world[2];
     SDL_GPUTexture *vram, *vram_read, *upload, *tmp, *offscreen;
     int off_w, off_h;
     SDL_GPUBuffer *vbuf;
@@ -1355,7 +1348,7 @@ static void build_room(RoomBatch *batch) {
     size_t bytes=0;
     if (g_path_tracing && H.section) {
         DynamicStats live;
-        nodes=dynamic_scene_build(g_ram,g_vram,H.tree,eye,H.section_generation,&live,g_rt_hardware);
+        nodes=ar_dynamic_scene_build(H.tree,eye,H.section_generation,&live,g_rt_hardware);
         if (g_rt_hardware) {
             rq.moving[page]=group_solid(H.tree->face,live.total);
             if (live.total && same_casters(page,live.total,rq.moving[page]) &&
@@ -1387,8 +1380,8 @@ static void build_room(RoomBatch *batch) {
                  live.doors,live.props,live.skipped,live.total);
     } else {
         ray_scene_begin(s->epoch,g_gpu_flip_counter,eye);
-        if (g_region==REGION_USA && H.section_id==mem_r16(0x800a4612u))
-            section_local_doors(g_ram,g_vram,eye,H.section_generation);
+        if (ar_supported() && H.section_id==ar_section())
+            ar_section_local_doors(eye,H.section_generation);
         for (uint32_t i=0;i<H.ndraws;++i) {
             const DrawCmd *d=H.draws+i;
             if (!d->cached || !shadow_caster(d) || d->sx/384!=page || d->sy>=240) continue;
@@ -1528,12 +1521,12 @@ static void section_emitter(const RayFace *face, const PanelSeed *seed, int reve
 // One immutable upload per MAP, never per draw or camera turn. Use
 // the small room renderer while a level is loading or unavailable.
 static void prepare_section(const Stage6FrameState *s) {
-    bool usa=g_region==REGION_USA;
+    bool usa=ar_supported();
     bool want=g_path_tracing && usa;
-    uint32_t map=want ? mem_r32(0x800a4758u) : 0;
+    uint32_t map=want ? ar_map() : 0;
     // The local door mesh shares the material cache even without PT.
-    uint32_t id=usa ? mem_r16(0x800a4612u) : 0;
-    uint32_t atlas=usa ? mem_r16(0x800a474cu) : 0;
+    uint32_t id=usa ? ar_section() : 0;
+    uint32_t atlas=usa ? ar_atlas() : 0;
     if (H.map==map && H.section_id==id && H.atlas==atlas && H.section_epoch==s->epoch &&
         (H.section || !want || g_gpu_flip_counter<H.retry_frame)) return;
     if (H.section) {
@@ -1554,12 +1547,12 @@ static void prepare_section(const Stage6FrameState *s) {
     ray_scene_reset();
     H.retry_frame=g_gpu_flip_counter+60;
     if (!want) {
-        if (usa) section_raster_lamps(g_ram,g_vram);
+        if (usa) ar_section_raster_lamps();
         return;
     }
     uint64_t start=SDL_GetTicksNS();
     SectionStats *st=&H.section_stats;
-    SectionTree *tree=section_rebuild(&H.section_scratch,g_ram,g_vram,st,section_emitter,g_rt_hardware);
+    SectionTree *tree=ar_section_rebuild(&H.section_scratch,st,section_emitter,g_rt_hardware);
     if (!tree) {
         if (g_trace_lighting) LOGI("path","section %x unavailable, using local rays",id);
         return;
@@ -1659,10 +1652,10 @@ static void prepare_section(const Stage6FrameState *s) {
 _Static_assert(sizeof(SectionPaint)==(5462+32768)*16, "MAP shader paint layout");
 static void update_section_paint(void) {
     SectionUpdate u;
-    const SectionPaint *paint=section_update(g_ram,g_vram,&u);
+    const SectionPaint *paint=ar_section_update(&u);
     if (!u.colors && !u.changes && !H.paint_retry) return;
     H.static_count=0;
-    section_lights(g_ram,section_emitter);
+    ar_section_lights(section_emitter);
     if (!H.paint_transfer) {
         SDL_GPUTransferBufferCreateInfo info={.usage=SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD,.size=sizeof *paint};
         H.paint_transfer=SDL_CreateGPUTransferBuffer(H.dev,&info);
@@ -2115,42 +2108,16 @@ static bool direct_rays(int page) {
     return true;
 }
 
-// The menu fly-throughs are real MAPs but have no player HUD. Never
-// change input or HUD eligibility to get the camera into the renderer.
-static bool title_background(void) {
-    if (!g_path_tracing || g_region!=REGION_USA) return false;
-    unsigned level=mem_r8(0x800A4612u);
-    // The guest writes the destination ID before retiring the demo MAP.
-    return level>=30 && level<=33 && mem_r16(0x800A4610u)==2 &&
-           mem_r32(0x800A4630u)==UINT32_MAX && !movie_inset();
-}
-
-// A scripted level camera can own the entire view without a HUD or a
-// living player. Only admit a resident campaign scene, never a movie.
-static bool campaign_camera(void) {
-    if (g_region!=REGION_USA || !g_camera.view_valid || !g_camera.h || movie_inset()) return false;
-    unsigned level=mem_r8(0x800A4612u);
-    // hd_screen_update runs at presentation. At draw time it can still
-    // describe the previous load screen, especially on sparse captures.
-    return level>=1 && level<=12;
-}
-
-static bool lighting_scene(void) {
-    if (g_region==REGION_USA && mem_r16(0x800A4610u)!=2) return false;
-    return stage4_is_gameplay_live() || title_background() || campaign_camera() ||
-           (g_path_tracing && g_legacy_demo && mem_r32(0x800A48C4u) && !movie_inset());
-}
-
 static bool packed_page(const DisplayInfo *d) {
     unsigned page=(unsigned)d->x/384;
     return page<2 && H.world[page].packed &&
-        (g_region!=REGION_USA || H.world[page].section==mem_r16(0x800A4612u)) &&
+        (!ar_supported() || H.world[page].section==ar_section()) &&
         g_gpu_flip_counter-H.world[page].flip<=2;
 }
 
 static void receiver_pass(uint32_t at, bool clear, bool coverage, bool liquid) {
     if ((!g_contrast_lighting && !g_lens_flares) || !g_camera.view_valid ||
-        !lighting_scene() || !H.receiver_pipe || !g_camera.h) return;
+        !ar_lighting_scene() || !H.receiver_pipe || !g_camera.h) return;
 
     for (int page = 0; page < 2; ++page) {
         if ((coverage || liquid) && (!H.receivers[page].valid || H.receivers[page].frame != g_gpu_flip_counter))
@@ -2673,7 +2640,7 @@ static bool skin_frame(float p[3][3],float frame[3][3]) {
     return true;
 }
 
-#include "skin_drips.inl"
+#include "../game/ar_skin_drips.inl"
 
 static bool posed_skin(HwVertex *v,float out[3][3]) {
     float metric=stage6_get_frame()->metric_y;
@@ -2785,7 +2752,7 @@ static void skin_normals(void) {
     }
     if (g_trace_lighting && (skin || liquid))
         LOGI("coating","%u skin=%u groups=%u water=%u submerged=%u lights=%u flipped=%u authored=%u adult=%u egg=%u hugger=%u burster=%u queen=%u newborn=%u clone=%u",
-             (unsigned)g_gpu_flip_counter,skin,used,liquid,!!mem_r32(0x800a8758),stage6_get_frame()->light_count,flipped,authored,
+             (unsigned)g_gpu_flip_counter,skin,used,liquid,!!ar_swimming(),stage6_get_frame()->light_count,flipped,authored,
              profiles[1],profiles[2],profiles[3],profiles[4],profiles[5],profiles[6],profiles[7]);
     if (g_trace_lighting && authored)
         LOGI("shell","%u base=%u ribs=%u talon=%u tail=%u dome=%u face=%u",
@@ -2958,8 +2925,8 @@ static int gun_lights(int page,const Stage6FrameState *s,PanelLight *out) {
     return count;
 }
 
-static WaterEvents water_events;
-_Static_assert(sizeof(WaterEvents)==20*16,"match wake[20] in water shaders");
+static RebornWake water_events;
+_Static_assert(sizeof(RebornWake)==20*16,"match wake[20] in water shaders");
 static uint64_t coating_frame=UINT64_MAX;
 
 // The same continuous wave at every shared vertex, independent of tile,
@@ -3122,10 +3089,10 @@ static SprayBatch water_spray(const Stage6FrameState *s) {
     return batch;
 }
 
-static WaterView water_view(const Stage6FrameState *s) {
-    WaterView w={0};
-    if (!g_contrast_lighting || !g_modern_lighting || g_region!=REGION_USA) return w;
-    bool swimming=mem_r32(0x800a8758u)!=0;
+static RebornWaterSurface water_view(const Stage6FrameState *s) {
+    RebornWaterSurface w={0};
+    if (!g_contrast_lighting || !g_modern_lighting || !ar_supported()) return w;
+    bool swimming=ar_swimming()!=0;
     // No nearby interface (e.g. a fully flooded tunnel). Preserve the
     // original medium until a matching sheet can be established.
     w.depth=swimming ? 65536.f : 0.f;
@@ -3139,11 +3106,7 @@ static WaterView water_view(const Stage6FrameState *s) {
     // Ignore vertically stacked rooms beyond the camera/pivot transition.
     if ((!swimming && depth>144.f) || (swimming && depth< -144.f)) return w;
     w.plane=true;
-    // NTSC-U's MAP colour builder reads the live RGB gains at 8001A8A8.
-    // Its red quarter gain starts one flip after the ripple table. Identify
-    // that exact transform, never infer tint from a blue/green texture.
-    unsigned red=mem_r32(0x80092aa4u), green=mem_r32(0x80092aa8u);
-    w.tinted=red && red<=255 && red*4==green && green==mem_r32(0x80092AACu);
+    w.tinted=ar_water_tinted();
     w.height=height;
     w.depth=depth;
     float a=fminf(1.f,fmaxf(0.f,.5f+depth*.125f));
@@ -3168,8 +3131,8 @@ static void flush_draws(void) {
     bool use_s6_any = false;
     bool has_world_3d = false, has_weapon = false, has_water = false, has_skin = false;
     unsigned world_pages=0;
-    bool packed = wide_frame() && g_modern_lighting && lighting_scene() &&
-                  !title_background() && !movie_inset();
+    bool packed = wide_frame() && g_modern_lighting && ar_lighting_scene() &&
+                  !ar_title_background() && !movie_inset();
     if (g_modern_lighting && H.light_ssbo && H.light_tb && H.variants[H.samples].s6_pipe[0][0]) {
         for (uint32_t i = 0; i < H.ndraws; i++) {
             DrawCmd *d = &H.draws[i];
@@ -3187,7 +3150,7 @@ static void flush_draws(void) {
                     world_pages|=1u<<page;
                     if (H.world[page].flip!=g_gpu_flip_counter || H.world[page].packed!=packed) {
                         H.world[page].flip=g_gpu_flip_counter;
-                        H.world[page].section=g_region==REGION_USA ? mem_r16(0x800A4612u) : 0;
+                        H.world[page].section=ar_supported() ? ar_section() : 0;
                         H.world[page].packed=packed;
                         H.world[page].matte=0;
                     }
@@ -3213,7 +3176,7 @@ static void flush_draws(void) {
             if (d->layer!=LAYER_TRANSPARENT_3D || d->pass!=2 || d->blend!=1) continue;
             for (unsigned k=d->first;k<d->first+d->count;k++) {
                 HwVertex *v=H.verts+k;
-                if (!fx_smoke(v->info[0],v->info[1]) || v->view_pos[2]<=0) continue;
+                if (!ar_smoke(v->info[0],v->info[1]) || v->view_pos[2]<=0) continue;
                 uint32_t rgb=v->r|(v->g<<8)|(v->b<<16);
                 rgb=stage6_smoke_rgb(v->info[0],v->info[1],v->view_pos,rgb,false);
                 v->r=rgb&255;
@@ -3221,7 +3184,7 @@ static void flush_draws(void) {
                 v->b=(rgb>>16)&255;
                 // Keep the internal curl visible through several layers.
                 // Density is carried by the same modulated sprite RGB.
-                if (packed && g_region==REGION_USA) {
+                if (packed && ar_supported()) {
                     v->r=(5*v->r+4)/8;
                     v->g=(5*v->g+4)/8;
                     v->b=(5*v->b+4)/8;
@@ -3254,7 +3217,7 @@ static void flush_draws(void) {
         swell_mesh(stage6_get_frame());
         spray=water_spray(stage6_get_frame());
     }
-    if (has_world_3d && world_pages && g_contrast_lighting && g_region==REGION_USA)
+    if (has_world_3d && world_pages && g_contrast_lighting && ar_supported())
         drip_draw(stage6_get_frame());
     uint32_t bytes = H.nverts * (uint32_t)sizeof(HwVertex), at;
     bool cycle;
@@ -3282,14 +3245,14 @@ static void flush_draws(void) {
     SDL_EndGPUCopyPass(cp);
 
     const Stage6FrameState *s6 = stage6_get_frame();
-    WaterView water={0};
+    RebornWaterSurface water={0};
     if (has_world_3d) {
         water=water_view(s6);
         for (int i=0;i<2;i++) if (world_pages&(1u<<i)) H.world[i].water=water;
         if (g_trace_lighting && has_water)
             LOGI("water","%u plane=%d y=%.1f depth=%.3f immersion=%.3f swim=%d tint=%d",
                 (unsigned)g_gpu_flip_counter,water.plane,water.height,water.depth,
-                water.immersion,!!mem_r32(0x800a8758u),water.tinted);
+                water.immersion,!!ar_swimming(),water.tinted);
     }
     bool ray_direct=false;
     if (has_world_3d && H.shadow_pipe) {
@@ -3304,7 +3267,7 @@ static void flush_draws(void) {
             if (!ray_direct) H.direct_count=0;
             if (g_trace_lighting)
                 LOGI("shadow","%u %u %d %d %d",(unsigned)g_gpu_flip_counter,
-                     (unsigned)mem_r8(0x800a4612u),g_path_tracing && H.section,
+                     (unsigned)ar_level(),g_path_tracing && H.section,
                      ray_direct, s6->has_shadow_caster);
         }
         if (g_trace_lighting)
@@ -3470,8 +3433,8 @@ static void flush_draws(void) {
             cur_pass = 99;
         }
         int blend=d->blend;
-        if (packed && g_region==REGION_USA && blend==1 && d->pass==2 &&
-            d->layer==LAYER_TRANSPARENT_3D && fx_smoke(H.verts[d->first].info[0],H.verts[d->first].info[1]))
+        if (packed && ar_supported() && blend==1 && d->pass==2 &&
+            d->layer==LAYER_TRANSPARENT_3D && ar_smoke(H.verts[d->first].info[0],H.verts[d->first].info[1]))
             blend=BLEND_MIST;
         if (blend != cur_blend || d->depth != cur_depth) {
             cur_depth = d->depth;
@@ -3514,8 +3477,9 @@ static void flush_draws(void) {
                 sfu.fog_end = s6->fog_end;
                 sfu.shadow_near_ratio = STAGE6_LAMP_NEAR / (STAGE6_LAMP_RANGE - STAGE6_LAMP_NEAR);
                 memcpy(sfu.cube_axis, s6->cube_axis, sizeof sfu.cube_axis);
-                if (auriga_shot && auriga_study && !auriga_reference) {
-                    sfu.pad0=auriga_ticks/60.f;
+                RebornFogVolume fog;
+                if (ar_local_fog(&fog)) {
+                    sfu.pad0=fog.seconds;
                     for(int j=0;j<3;j++)sfu.cube_axis[j][3]=s6->view_to_world[j][3];
                 }
                 sfu.lamp_tan_half = tanf(STAGE6_LAMP_FOV * 0.5f);
@@ -3543,7 +3507,7 @@ static void flush_draws(void) {
                         if (raster_bounce()) sfu.flags |= STAGE6_F_ENABLE_BOUNCE;
                     }
                 }
-                if (g_contrast_lighting && want_s6!=2 && g_region==REGION_USA) {
+                if (g_contrast_lighting && want_s6!=2 && ar_supported()) {
                     // Continuous phase, independent of the presentation clock.
                     sfu.fluid[0]=water_seconds();
                     if (water.plane) sfu.flags|=STAGE6_F_WATER_PLANE;
@@ -3673,8 +3637,8 @@ static void push_draw(SDL_GPUTexture *cached, SDL_GPUTexture *material, RenderLa
         if (!l->image && l->cached == cached && l->material == material && l->layer == layer && l->depth == depth && l->blend == blend && l->pass == pass && l->sx == sx && l->sy == sy &&
             l->sw == sw && l->sh == sh && l->first + l->count == first &&
             (blend!=1 || pass!=2 || layer!=LAYER_TRANSPARENT_3D ||
-             fx_smoke(H.verts[first].info[0],H.verts[first].info[1])==
-             fx_smoke(H.verts[l->first].info[0],H.verts[l->first].info[1]))) {
+             ar_smoke(H.verts[first].info[0],H.verts[first].info[1])==
+             ar_smoke(H.verts[l->first].info[0],H.verts[l->first].info[1]))) {
             l->count += count;
             return;
         }
@@ -3797,14 +3761,14 @@ static void emit(const HwVertex *v, int n, uint32_t flags, uint16_t tpage,
         for (int t = 0; t + 2 < n; t += 3)
             face_normal(H.verts + first + t);
     }
-    unsigned coating=0;
-    if (g_contrast_lighting && g_modern_lighting && g_region==REGION_USA &&
+    RebornMaterialTag coating=0;
+    if (g_contrast_lighting && g_modern_lighting && ar_supported() &&
         (flags&PRIM_TEXTURED) && !(flags&PRIM_WS_SPRITE) &&
         (layer==LAYER_WORLD_3D || layer==LAYER_TRANSPARENT_3D ||
          layer==LAYER_VIEWMODEL_3D) && v->view_pos[3]>.5f) {
         if (coating_frame!=g_gpu_flip_counter) {
-            section_coatings(g_ram);
-            section_water_tick(g_ram,mem_r16(0xa4612),g_gpu_flip_counter,&water_events);
+            ar_section_coatings();
+            ar_section_water_tick(ar_section(),g_gpu_flip_counter,&water_events);
             if (g_trace_lighting && water_events.v[0][0]) {
                 unsigned n=(unsigned)water_events.v[0][0];
                 const float *p=water_events.v[n];
@@ -4052,31 +4016,7 @@ static void grid_order(HwVertex v[3], uint16_t page, uint16_t clut) {
         (GridPlane){a,b,z-a*x-b*y,page,clut,v->info[3],0};
 }
 
-/* The guest streams these tiles to different pages, CLUTs and offsets
- * in different rooms. Match the packed indices, before palette animation,
- * upscaling or cache admission. Only the two relevant sizes pay for this
- * test. GT4 grids supply the parent rectangle even after subdivision. */
-typedef enum { TILE_OTHER, TILE_SIGN, TILE_RAIL, TILE_RAIL_SIDE } DepthTile;
 
-static DepthTile depth_tile(uint16_t page, uint32_t rect) {
-    unsigned u = rect & 255, v = (rect >> 8) & 255;
-    unsigned w = ((rect >> 16) & 255) + 1 - u, h = (rect >> 24) + 1 - v;
-    if ((page & 0x180) || (u & 3) ||
-        !((w == 40 && h == 40) || (w == 8 && h == 32))) return TILE_OTHER;
-    unsigned x = (page & 15)*64 + u/4, y = ((page & 16) << 4) + v;
-    if (x + w/4 > VRAM_W || y + h > VRAM_H) return TILE_OTHER;
-    uint64_t hash = UINT64_C(14695981039346656037);
-    for (unsigned j = 0; j < h; j++)
-        for (unsigned i = 0; i < w/4; i++)
-            hash = (hash ^ g_vram[(y+j)*VRAM_W + x+i]) * UINT64_C(1099511628211);
-    switch (hash) {
-    case UINT64_C(0x2dc414dc7a8fc685): return TILE_SIGN;
-    case UINT64_C(0x7417fc1248733121): /* top cap */
-    case UINT64_C(0x1b9be154107e4f48): return TILE_RAIL;
-    case UINT64_C(0xf5fa348781277f59): return TILE_RAIL_SIDE;
-    default: return TILE_OTHER;
-    }
-}
 
 static void hw_triangle(const GpuState *s, const GVtx v[3], uint32_t flags,
                         uint16_t clut, uint16_t tpage) {
@@ -4173,7 +4113,7 @@ static void hw_triangle(const GpuState *s, const GVtx v[3], uint32_t flags,
          * either GT4 switches between 1, 4 and 16 quads. It must win
          * the tie independently of packet order and grid subdivision. */
         DepthTile tile = (flags & PRIM_TEXTURED) && !s->tw_mask_x && !s->tw_mask_y
-            ? depth_tile(tpage, v[0].uv_rect) : TILE_OTHER;
+            ? ar_depth_tile(tpage, v[0].uv_rect) : TILE_OTHER;
         if (tile == TILE_SIGN) {
             /* Outrank even the last of the 32 grid layers. */
             for (int k = 0; k < 3; k++) {
@@ -4554,13 +4494,13 @@ static void hw_vram_reload(void) {
     // A save may resume just as a door opens. Prime nearby models while
     // playback is still stopped, before platform_state_loaded resets time.
     if (g_legacy_60 && g_rt_hardware && g_path_tracing && g_contrast_lighting &&
-        g_region==REGION_USA && legacy_gameplay() && mem_r16(0xa4610)==2) {
+        ar_supported() && legacy_gameplay() && ar_phase()==2) {
         ModelCursor local={0};
         TextureKey key;
-        section_prioritize_models(g_ram,&local,true);
+        ar_section_prioritize_models(&local,true);
         texcache_restoring(true);
         for (unsigned i=0;i<2400 && texcache_spare();++i) {
-            if (!section_next_texture(g_ram,&local,&key,false) || local.group>=local.resident_count) break;
+            if (!ar_section_next_texture(&local,&key,false) || local.group>=local.resident_count) break;
             texcache_prefetch(g_vram,key,upload_material);
         }
         texcache_restoring(false);
@@ -4837,12 +4777,12 @@ static void demo_field(void) {
 // split must be finalized only once the world is actually visible.
 static void warm_section(void) {
     if (!g_legacy_60 || !g_modern_lighting || !g_path_tracing || !g_contrast_lighting ||
-        !g_rt_hardware || g_disable_room_relight || g_region!=REGION_USA ||
-        mem_r32(0xa48c4)) {
+        !g_rt_hardware || g_disable_room_relight || !ar_supported() ||
+        ar_demo_state()) {
         H.loading_fields=0;
         return;
     }
-    unsigned phase=mem_r16(0xa4610);
+    unsigned phase=ar_phase();
     if (phase==1) {
         if (H.loading_fields<4) ++H.loading_fields;
         return;
@@ -4855,13 +4795,13 @@ static void warm_section(void) {
     if (phase==2 && d.w==512 && !d.rgb24) return;
     unsigned loaded=H.loading_fields;
     H.loading_fields=0;
-    unsigned id=mem_r16(0xa4612);
-    if (loaded<4 || phase!=2 || !(id&255) || (id&255)>12 || H.section_id==id ||
-        !mem_r32(0xa4758)) return;
+    unsigned id=ar_section();
+    if (loaded<4 || phase!=2 || !ar_campaign_section(id) || H.section_id==id ||
+        !ar_map()) return;
     for (uint32_t i=0;i<H.ndraws;++i)
         if (H.draws[i].layer!=LAYER_UI_2D) return;
     if (d.rgb24 || d.w!=368 || d.h!=240) return;
-    section_prewarm(g_ram,g_vram);
+    ar_section_prewarm();
 }
 
 static void hw_end_frame(void) {
@@ -4874,7 +4814,7 @@ static void hw_end_frame(void) {
     unsigned workload=H.warm_draws+H.ndraws;
     bool quiet=workload<512;
     H.warm_draws=0;
-    if (paced && H.section && g_path_tracing && g_contrast_lighting && g_region==REGION_USA) {
+    if (paced && H.section && g_path_tracing && g_contrast_lighting && ar_supported()) {
         TextureKey key;
         unsigned scans=32;
 #ifdef __linux__
@@ -4889,7 +4829,7 @@ static void hw_end_frame(void) {
             bool room=variants && !H.warm.dense_prop && H.warm.surface<H.section_stats.materials;
             // A full tile can use the entire pixel allowance on its own,
             // so service model keys first on every field.
-            if ((room && (j&3)==3) || !section_next_texture(g_ram,&H.warm,&key,variants)) {
+            if ((room && (j&3)==3) || !ar_section_next_texture(&H.warm,&key,variants)) {
                 if (!variants || H.warm.surface>=H.section_stats.materials) break;
                 key=H.section_stats.surface[H.warm.surface++];
             }
@@ -5125,13 +5065,13 @@ static SDL_GPUTexture *light_target(uint32_t w, uint32_t h, SDL_GPUTextureFormat
 static bool prepare_glow(const DisplayInfo *d, SDL_GPUTexture **coverage,
                          SDL_GPUTexture **reflection, bool *optics) {
     if (!g_modern_lighting || (!g_contrast_lighting && !g_lens_flares) || !d->enabled || d->rgb24 || movie_inset() ||
-        hd_screen_is_active() || !lighting_scene())
+        hd_screen_is_active() || !ar_lighting_scene())
         return false;
     int page = d->x / 384;
     bool surface = page >= 0 && page < 2 && d->x % 384 + d->w <= 384 && d->y + d->h <= 240 &&
         H.receivers[page].valid && g_gpu_flip_counter - H.receivers[page].frame <= 2;
-    if (title_background() && (!surface || !H.section ||
-        H.section_id!=mem_r16(0x800a4612u) ||
+    if (ar_title_background() && (!surface || !H.section ||
+        H.section_id!=ar_section() ||
         H.receivers[page].section_generation!=H.section_generation)) return false;
     *coverage = surface && H.receivers[page].masked ? H.receivers[page].coverage : NULL;
     ensure_optics();
@@ -5150,7 +5090,7 @@ static bool prepare_glow(const DisplayInfo *d, SDL_GPUTexture **coverage,
         SDL_BindGPUFragmentSamplers(rp, 0, ts, 3);
         float s = i ? 0.0f : (float)H.S;
         float rect[8] = {d->x*s, d->y*s, d->w*s, d->h*s,
-                         (float)(d->x % 384), (float)d->y, surface ? (title_background() ? -(float)d->w : (float)d->w) : 0, *coverage ? (float)d->h : -(float)d->h};
+                         (float)(d->x % 384), (float)d->y, surface ? (ar_title_background() ? -(float)d->w : (float)d->w) : 0, *coverage ? (float)d->h : -(float)d->h};
         SDL_PushGPUFragmentUniformData(H.cmd, 0, rect, sizeof rect);
         SDL_DrawGPUPrimitives(rp, 3, 1, 0, 0);
         SDL_EndGPURenderPass(rp);
@@ -5171,11 +5111,11 @@ static bool prepare_glow(const DisplayInfo *d, SDL_GPUTexture **coverage,
     SDL_GPUColorTargetInfo ct = {.texture = H.optics, .cycle = false,
         .load_op = SDL_GPU_LOADOP_CLEAR, .store_op = SDL_GPU_STOREOP_STORE};
     SDL_GPURenderPass *rp;
-    float params[28+sizeof(WaterEvents)/sizeof(float)] = {(float)(d->x % 384), (float)d->y, (float)d->w, (float)d->h,
+    float params[28+sizeof(RebornWake)/sizeof(float)] = {(float)(d->x % 384), (float)d->y, (float)d->w, (float)d->h,
                         0, 0, 0, 0, surface && g_contrast_lighting ? H.receivers[page].inv_fade : 0, (float)g_lens_flares,
                         surface ? H.receivers[page].panels.metric_y : 1, (float)!g_disable_light_bounce};
     if (surface) memcpy(params + 4, H.receivers[page].cam, 4 * sizeof(float));
-    if (surface && g_contrast_lighting && g_region==REGION_USA &&
+    if (surface && g_contrast_lighting && ar_supported() &&
         (H.receivers[page].liquid || H.world[page].water.depth>0.f)) {
         const Stage6FrameState *s=stage6_get_frame();
         memcpy(params+12,s->view_to_world,sizeof s->view_to_world);
@@ -5358,7 +5298,7 @@ static void display_pass(SDL_GPUTexture *target, SDL_GPUGraphicsPipeline *pipe,
     SDL_GPURenderPass *rp = SDL_BeginGPURenderPass(H.cmd, &ct, 1, NULL);
     if (d.enabled) {
         SDL_GPUViewport vp = {((float)tw - dw) / 2, ((float)th - dh) / 2, dw, dh, 0, 1};
-        if (g_region == REGION_USA && g_hd_text_enabled && !d.rgb24 &&
+        if (ar_supported() && g_hd_text_enabled && !d.rgb24 &&
             (hd_text_calibration() || (g_ws_wide_display && !hd_screen_is_active()))) {
             float x, y;
             gpu_calibration_offset(&x, &y);
@@ -5386,7 +5326,7 @@ static void display_pass(SDL_GPUTexture *target, SDL_GPUGraphicsPipeline *pipe,
             {(float)d.x, (float)d.y, (float)d.w, (float)d.h},
             (float)H.S, d.rgb24 ? 1u : 0u, (unsigned)mode, (unsigned)H.cfg.video.downsample,
             {dw, dh, gain}, (glow ? 1u : 0u) | (coverage ? 2u : 0u) | (reflection ? 4u : 0u) |
-                            (gain && g_color_grading ? 8u : 0u) | (glow && title_background() ? 16u : 0u),{0},{0},{{0}},{0}};
+                            (gain && g_color_grading ? 8u : 0u) | (glow && ar_title_background() ? 16u : 0u),{0},{0},{{0}},{0}};
         DisplayColor *color=&H.cfg.color;
         u.levels[0]=color->peak; u.levels[1]=color->paper;
         u.levels[2]=0.01f*color->knee; u.levels[3]=exp2f(0.05f*color->black);
@@ -5396,42 +5336,28 @@ static void display_pass(SDL_GPUTexture *target, SDL_GPUGraphicsPipeline *pipe,
         // Sample the game's own per-line water displacement, using
         // pairs of offsets per vec4. No procedural second camera wave.
         if (glow && g_contrast_lighting && g_modern_lighting && g_pgxp_world &&
-            g_pgxp_cpu && g_region==REGION_USA && !d.rgb24 && !title_background()) {
-            uint32_t table=mem_r32(0x800a8758u)&0x1fffffffu;
-            const WaterView *w=(unsigned)d.x<768 && g_gpu_flip_counter-H.world[d.x/384].flip<=2 ?
+            g_pgxp_cpu && ar_supported() && !d.rgb24 && !ar_title_background()) {
+            const RebornWaterSurface *w=(unsigned)d.x<768 && g_gpu_flip_counter-H.world[d.x/384].flip<=2 ?
                 &H.world[d.x/384].water : NULL;
-            if (table>=0x10000u && table<=0x200000u-2048u && (!w || w->depth>0.f)) {
+            if ((!w || w->depth>0.f) && ar_water_warp(u.warp)) {
                 u.fx|=131072u;
                 if (w && w->plane) {
                     memcpy(u.water_ray,w->ray,sizeof w->ray);
                     u.water_ray[3]=w->depth;
                 }
-                for (unsigned row=0;row<64;row++) {
-                    // Smooth the integer steps in guest space. Sampling
-                    // only one scanline made straight ribs visibly kink.
-                    for (int tap=-3;tap<=3;tap++) {
-                        int line=(int)row*4+tap*2;
-                        uint32_t v=mem_r32(table+4*(line<0 ? 0 : line));
-                        int x=(int16_t)v,y=(int16_t)(v>>16);
-                        // SXY borrows from the high half for negative X.
-                        if (x<0) y++;
-                        float w=(4-abs(tap))*(1.f/16.f);
-                        if (abs(x)<=16) u.warp[row][0]+=x*w;
-                        if (abs(y)<=16) u.warp[row][1]+=y*w;
-                    }
-                }
+
             }
         }
         if(linear && !H.movie_frame) u.fx|=64u;
-        if(!d.rgb24 && !movie_inset() && !hd_screen_is_active() && lighting_scene() &&
-           g_modern_lighting && !title_background() && (!linear || packed_page(&d))) u.fx|=128u;
+        if(!d.rgb24 && !movie_inset() && !hd_screen_is_active() && ar_lighting_scene() &&
+           g_modern_lighting && !ar_title_background() && (!linear || packed_page(&d))) u.fx|=128u;
         if ((u.fx&128u) && (unsigned)d.x<768 && g_gpu_flip_counter-H.world[d.x/384].flip<=2)
             u.gain[1]=H.world[d.x/384].matte;
         if (g_trace_lighting)
             LOGI("colour","flip=%u level=%04x state=%u map=%x live=%d cam=%d page=%d movie=%d hd=%d hdr=%d scene=%d",
-                 (unsigned)g_gpu_flip_counter, g_region==REGION_USA ? mem_r16(0x800A4612u) : 0,
-                 g_region==REGION_USA ? mem_r16(0x800A4610u) : 0,
-                 mem_r32(rg(0x800A48C4u)), stage4_is_gameplay_live(), g_camera.view_valid,
+                 (unsigned)g_gpu_flip_counter, ar_supported() ? ar_section() : 0,
+                 ar_supported() ? ar_phase() : 0,
+                 ar_demo_state(), stage4_is_gameplay_live(), g_camera.view_valid,
                  d.x, d.rgb24 || movie_inset(), hd_screen_is_active(), !!(u.fx&64u), !!(u.fx&128u));
         if(auriga_shot) u.fx|=32u|((uint32_t)(255.f*auriga_fade())<<8);
         SDL_PushGPUFragmentUniformData(H.cmd, 0, &u, sizeof u);
@@ -5612,7 +5538,7 @@ void render_present(void) {
             g_gpu_flip_counter-H.receivers[H.direct_page].frame<=1) {
             DisplayInfo d;
             gpu_display_info(&d);
-            if (d.enabled && !d.rgb24 && lighting_scene() && !movie_inset()) {
+            if (d.enabled && !d.rgb24 && ar_lighting_scene() && !movie_inset()) {
                 init_hd_overlay();
                 hd_screen_update(g_vram,d.x,d.y,d.w,d.h,d.rgb24,g_ws_enabled && g_ws_aspect>1.45f);
                 if (g_pgxp && g_pgxp_cpu && !g_ws_enabled && !H.cfg.software)

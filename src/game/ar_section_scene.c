@@ -1,6 +1,6 @@
 /* NTSC-U MAP render lists. These are the textured surfaces, separate from
  * both the collision nodes and the view-dependent PSX ordering table. */
-#include "section_scene.h"
+#include "ar_section_scene.h"
 #include <stdlib.h>
 #include <math.h>
 #include <string.h>
@@ -281,7 +281,7 @@ static float coordinate(const uint8_t *p) {
     return v/4096.f;
 }
 
-void section_water_tick(const uint8_t *ram,unsigned section,uint64_t tick,WaterEvents *out) {
+void section_water_tick(const uint8_t *ram,unsigned section,uint64_t tick,RebornWake *out) {
     memset(out,0,sizeof *out);
     if (!pools.count || !section) {
         if (wakes.section) section_water_reset();
@@ -396,11 +396,11 @@ static unsigned coating_at(unsigned page,unsigned palette,unsigned rect,unsigned
     return 0;
 }
 
-unsigned section_coating(unsigned page,unsigned palette,unsigned rect) {
+RebornMaterialTag section_coating(unsigned page,unsigned palette,unsigned rect) {
     return coating_at(page,palette,rect,0);
 }
 
-unsigned section_grab_coating(unsigned page,unsigned palette,unsigned rect) {
+RebornMaterialTag section_grab_coating(unsigned page,unsigned palette,unsigned rect) {
     return coating_at(page,palette,rect,VIEW_TILE);
 }
 
