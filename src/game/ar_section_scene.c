@@ -1475,6 +1475,28 @@ void section_prioritize_models(const uint8_t *ram, ModelCursor *cursor, bool res
     if (restore && armed<1500.f*1500.f)
         for (unsigned t=48;t<=55;t++)
             if (ram[0x990fc+24*t+15]<64) nearest[t]=armed;
+    // A restored camera can cross a trigger before the incremental
+    // scanner reaches the squad. No actor slots exist yet, but the atlas
+    // and meshes are resident. Queue them behind every nearby live model
+    // and within the same bounded restore pass, including held weapons.
+    if (restore && armed>1950.f*1950.f) {
+        bool squad=false;
+        for (unsigned type=12;type<=17;++type) {
+            unsigned index=ram[0x990fc+24*type+15];
+            if (index>=64) continue;
+            unsigned mesh=addr(ram+0xb91c8+index*4);
+            if (!valid(mesh,1,24) || !word(ram+mesh+20)) continue;
+            // Prioritize the rifleman and the first mesh bank over late
+            // variants. Leave room for weapons before those variants.
+            nearest[type]=(type==12 || index<32) ? 2000.f*2000.f : 2200.f*2200.f;
+            squad=true;
+        }
+        if (squad) for (unsigned t=48;t<=55;t++)
+            if (ram[0x990fc+24*t+15]<64) nearest[t]=2050.f*2050.f;
+        for (unsigned t=21;t<=22;t++)
+            if (ram[0x990fc+24*t+15]<64 && nearest[t]>2100.f*2100.f)
+                nearest[t]=2100.f*2100.f;
+    }
     // Repeated actors share atlas keys. Keep one entry per model,
     // including scenery that becomes visible through the same door.
     while (cursor->resident_count<sizeof cursor->residents) {
@@ -1506,7 +1528,9 @@ bool section_next_texture(const uint8_t *ram, ModelCursor *cursor, TextureKey *k
         21,22,
 #endif
 #if defined(_WIN32) || defined(__linux__)
-        36,228,219,232
+        // Breakable scenery can appear in a single field with no
+        // resident actor. Include it in the normal paced atlas walk.
+        36,228,219,232,202
 #endif
     };
     // Also cover the dense meshes 36 and 228. The latter can spawn

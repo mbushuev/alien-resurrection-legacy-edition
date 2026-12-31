@@ -807,6 +807,19 @@ static void test_model_priority(void) {
     assert(cursor.resident_count==4 && !cursor.group && !cursor.face);
     assert(cursor.residents[0]==13 && cursor.residents[1]==182 &&
            cursor.residents[2]==23 && cursor.residents[3]==18);
+
+    // Restore ahead of an encounter without a live squad. Include the
+    // common weapon and creature before alternate costumes, once each.
+    for (unsigned i=1;i<6;i++) m[slots+388*i+384]=0;
+    m[0x990fc+24*21+15]=1;
+    m[0x990fc+24*13+15]=37;
+    pointer32(m+0xb91c8+4*37,0x10000);
+    section_prioritize_models(m,&cursor,true);
+    assert(cursor.resident_count==4);
+    assert(cursor.residents[0]==12 && cursor.residents[1]==50 &&
+           cursor.residents[2]==21 && cursor.residents[3]==13);
+    section_prioritize_models(m,&cursor,false);
+    assert(!cursor.resident_count);
     free(m);
 }
 
