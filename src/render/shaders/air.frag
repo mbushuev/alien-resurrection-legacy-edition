@@ -46,27 +46,59 @@ float puff_density(vec3 p) {
     return min(1.5,density);
 }
 
-// Integral of the compact (1-r²)² kernel over the visible chord.
-// Extinction responds even where the scattering light is occluded.
-float column(vec3 eye,vec3 ray,float far_t) {
-    float depth=far_t*u.medium.x;
-    for (int i=0;i<int(u.grid.x);i++) {
-        vec4 c=u.puffs[2*i];
-        vec3 v=(c.xyz-eye)/c.w;
-        float along=dot(v,ray);
-        float h2=1.-dot(v,v)+along*along;
-        if (h2<=0.) continue;
-        float h=sqrt(h2);
-        vec2 t=clamp(vec2(-along,far_t/c.w-along),-h,h);
-        vec2 ti=t*(h2*h2+t*t*(.2*t*t-2.*h2/3.));
-        depth+=max(0.,ti.y-ti.x)*c.w*.00060*u.puffs[2*i+1].x;
-    }
-    return min(.72,depth*u.medium.y);
+// Integral of the compact (1-r²)² density over the part of the puff
+// between the eye and the first surface. Use the same chord for extinction
+// and light from a near-eye spot so a thin jet cannot fall between steps.
+float puff_column(vec4 c,vec3 eye,vec3 ray,float far_t,out float distance_t) {
+    distance_t=0.;
+    vec3 v=(c.xyz-eye)/c.w;
+    float along=dot(v,ray);
+    vec3 offset=v-ray*along;
+    float h2=1.-dot(offset,offset);
+    if (h2<=0.) return 0.;
+    float h=sqrt(h2);
+    vec2 t=clamp(vec2(-along,far_t/c.w-along),-h,h);
+    vec2 ti=t*(h2*h2+t*t*(.2*t*t-2.*h2/3.));
+    distance_t=(along+.5*(t.x+t.y))*c.w;
+    return max(0.,ti.y-ti.x)*c.w;
 }
 
-vec3 integrate(Emitter l,vec3 eye,vec3 ray,float far_t) {
-    bool spot=l.axis.w>0.;
-    bool opening=l.rgb.w<0. && !spot;
+float column(vec3 eye,vec3 ray,float far_t) {
+    float depth=0.;
+    for (int i=0;i<int(u.grid.x);i++) {
+        float t;
+        depth+=puff_column(u.puffs[2*i],eye,ray,far_t,t)*.00060*u.puffs[2*i+1].x;
+    }
+    return depth;
+}
+
+// Backscatter from the player light is confined to real steam. Evaluate
+// the cone and its shadow at each visible chord, independent of wall depth.
+vec3 beam(Emitter l,vec3 eye,vec3 ray,float far_t) {
+    float sum=0.;
+    for (int j=0;j<int(u.grid.x);j++) {
+        float t;
+        float mass=puff_column(u.puffs[2*j],eye,ray,far_t,t)*u.puffs[2*j+1].x;
+        if (mass<=.01) continue;
+        vec3 p=eye+ray*t;
+        vec3 d=l.pos.xyz-p;
+        float dist2=max(.01,dot(d,d));
+        float r2=dist2/(l.pos.w*l.pos.w);
+        if (r2>=1.) continue;
+        vec3 wi=d*inversesqrt(dist2);
+        float cosine=dot(-wi,l.axis.xyz);
+        float cone=smoothstep(l.axis.w,max(l.axis.w+.0001,l.rgb.w),cosine)*
+                   mix(.12,1.,smoothstep(.90,.998,cosine));
+        float fade=smoothstep(24.,145.,t)*(1.-r2)*(1.-r2)/(1.+5.*r2);
+        float w=mass*cone*fade*phase_hg(dot(ray,wi));
+        if (w>.02 && !occluded(p,wi,sqrt(dist2)-.45)) sum+=w;
+    }
+    return l.rgb.xyz*(.00046*sum);
+}
+
+vec3 integrate(Emitter l,vec3 eye,vec3 ray,float far_t,bool steam) {
+    if (l.axis.w>0.) return steam ? beam(l,eye,ray,far_t) : vec3(0);
+    bool opening=l.rgb.w<0.;
     bool strip=l.axis.w<0. && !opening;
     vec3 axis=strip ? l.axis.xyz : vec3(0);
     vec3 centre=l.pos.xyz+.5*axis-eye;
@@ -81,7 +113,7 @@ vec3 integrate(Emitter l,vec3 eye,vec3 ray,float far_t) {
     if (finish<=start) return vec3(0);
     // Stable quadrature over the occupied interval. Reproject the result
     // without adding a new noise phase on every static frame.
-    int steps=u.grid.z>1. ? (opening ? 12 : (spot || u.grid.x>0. ? 8 : 4)) : 2;
+    int steps=u.grid.z>1. ? (opening ? 12 : (u.grid.x>0. ? 8 : 4)) : 2;
     float stepLen=(finish-start)/float(steps);
     // Spread the quadrature over the physical aperture. A single point
     // behind a bar can extinguish a whole shaft. Opposite sites keep
@@ -102,24 +134,25 @@ vec3 integrate(Emitter l,vec3 eye,vec3 ray,float far_t) {
             const vec2 disk[6]=vec2[6](vec2(.43,.08),vec2(-.43,-.08),
                 vec2(-.18,.38),vec2(.18,-.38),vec2(.10,.08),vec2(-.10,-.08));
             vec2 xy=disk[k%6];
-            d-=l.axis.w*(side*xy.x+up*xy.y);
+            // More energy travels through the centre of the aperture.
+            // Keep opposite pairs so beam edges stay put on a turn.
+            d-=l.axis.w*.74*(side*xy.x+up*xy.y);
         }
         float dist2=max(.01,dot(d,d));
         float r2=dist2/(l.pos.w*l.pos.w);
         if (r2>=1.) continue;
         vec3 wi=d*inversesqrt(dist2);
         float falloff=(1.-r2)*(1.-r2)/(1.+5.*r2);
-        if (spot) {
-            float cosine=dot(-wi,l.axis.xyz);
-            falloff*=smoothstep(l.axis.w,max(l.axis.w+.0001,l.rgb.w),cosine)*
-                     mix(.12,1.,smoothstep(.90,.998,cosine));
-        } else if (opening) {
-            falloff*=mix(16.,42.,u.grid.w)*smoothstep(.34,.94,dot(-wi,l.axis.xyz));
+        float density=u.medium.x;
+        if (opening) {
+            // Concentrate the shaft along the aperture normal. Reserve the
+            // high gain for dust, never multiply local steam by it again.
+            falloff*=smoothstep(.67,.97,dot(-wi,l.axis.xyz));
+            density*=mix(110.,215.,u.grid.w);
         }
         if (falloff<.002) continue;
-        float density=u.medium.x;
-        if (u.grid.x>0.) density+=.00045*puff_density(p);
-        float weight=falloff*density*phase_hg(dot(ray,wi));
+        if (steam) density+=.00040*puff_density(p);
+        float weight=falloff*density*phase_hg(dot(ray,wi))*smoothstep(12.,100.,t);
         if (weight*stepLen<.000012) continue;
         if (!occluded(p,wi,sqrt(dist2)-.45)) sum+=weight;
     }
@@ -141,9 +174,12 @@ void main() {
     if (extent<2.) return;
     vec3 ray=delta/extent;
     float far_t=min(2800.,extent);
-    float tau=u.grid.w>0. ? column(eye,ray,far_t) : 0.;
+    // The compact support test also rejects every local density lookup
+    // on pixels whose visible segment misses all clouds.
+    float local=u.grid.x>0. ? column(eye,ray,far_t) : 0.;
+    float tau=u.grid.w>0. ? min(.72,(far_t*u.medium.x+local)*u.medium.y) : 0.;
     vec3 total=vec3(0);
-    for (int i=0;i<int(u.reuse.x);i++) total+=integrate(u.source[i],eye,ray,far_t);
+    for (int i=0;i<int(u.reuse.x);i++) total+=integrate(u.source[i],eye,ray,far_t,local>0.);
     vec3 light=max(vec3(0),total*u.medium.z*exp(-.5*tau));
     // Suppress the sub-black tail of distant practicals, not the scene itself.
     light*=smoothstep(.00007,.0015,max(light.r,max(light.g,light.b)));

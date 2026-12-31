@@ -1376,7 +1376,7 @@ static void build_room(RoomBatch *batch) {
     if (air) {
         AirField *medium=&H.receivers[page].medium;
         *medium=(AirField){0};
-        ar_air_frame(medium,g_effects.volumetric_fog && g_effects.volumetric_lighting==2);
+        ar_air_frame(medium,g_effects.volumetric_fog);
     }
     if (trace) {
         H.receivers[page].light_count=s->light_count;
@@ -5063,7 +5063,12 @@ static void hw_end_frame(void) {
         // uploads too so their cost doesn't coincide with shadow rays.
         unsigned limit=0;
         bool lit_batch=H.direct_page>=0 && H.receivers[H.direct_page].light_count>=4;
-        if (g_rt_hardware && (quiet || lit_batch)) {
+        // During a close encounter one burst of shots can end before
+        // the cost of tracing the actors drops. Keep the same pace for
+        // complex moving geometry so a light switching off cannot release
+        // a full batch of speculative mip chains on the next frame.
+        bool busy_pose=H.direct_page>=0 && rq.moving[H.direct_page]>=2048;
+        if (g_rt_hardware && (quiet || lit_batch || busy_pose)) {
             if (workload>=256) limit=1;
             // A small draw list can still light the entire screen. While
             // moving through dense light banks, spread optional mip chains
@@ -5373,6 +5378,7 @@ static SDL_GPUTexture *render_air(int page,const float *params) {
         const PathLight *l=H.receivers[page].source+i;
         unsigned flags=H.receivers[page].light_flags[i];
         if (!(flags&STAGE6_LIGHT_ACTIVE) || l->pos[3]<=0) continue;
+        if ((flags&STAGE6_LIGHT_SPOT) && !air_beam_active(medium)) continue;
         float power=fmaxf(l->rgb[0],fmaxf(l->rgb[1],l->rgb[2]));
         float delta[3];
         for (int j=0;j<3;j++) delta[j]=l->pos[j]-eye[j];

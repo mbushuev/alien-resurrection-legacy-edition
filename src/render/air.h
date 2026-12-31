@@ -20,6 +20,12 @@ typedef struct {
     float seconds;
 } AirField;
 
+// A beam viewed along its own axis needs a local scattering medium.
+// A clear camera path should never spend a light slot on a headlamp.
+static inline bool air_beam_active(const AirField *f) {
+    return f->count!=0;
+}
+
 static inline void air_puff(AirField *f,const float p[3],float r,float opacity) {
     if (!(r>0 && opacity>0)) return;
     float best=1.f;

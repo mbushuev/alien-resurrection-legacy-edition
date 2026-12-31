@@ -6,8 +6,9 @@ int main(void) {
     float c[3]={0,0,0};
     air_puff(&f,c,-1,1);
     air_puff(&f,c,50,0);
-    assert(!f.count);
+    assert(!f.count && !air_beam_active(&f));
     air_puff(&f,c,50,.5f);
+    assert(air_beam_active(&f));
     c[1]=6;
     air_puff(&f,c,51,.5f);
     assert(f.count==1 && f.puff[0].radius==51 && f.puff[0].centre[1]==3);

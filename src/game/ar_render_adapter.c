@@ -51,7 +51,7 @@ bool ar_water_warp(float warp[64][2]) {
 
 void ar_air_frame(AirField *field,bool fog) {
     // Optically thin dust needs an incident source. No ambient pedestal.
-    field->profile=(AirProfile){fog ? .000012f : .000009f,.84f,1.f,.26f};
+    field->profile=(AirProfile){fog ? .0000012f : .0000009f,.84f,1.f,.26f};
     if (!fog || !ar_supported()) return;
     field->seconds=(float)(g_gpu_flip_counter%65536)/60.f;
     if (auriga_shot && auriga_study && !auriga_reference) {
