@@ -1540,7 +1540,22 @@ bool section_next_texture(const uint8_t *ram, ModelCursor *cursor, TextureKey *k
         36,228,21,
 #endif
         13,14,18,19,20,26,27,28,29,30,31,32,34};
-    if (!cursor->ready) section_prioritize_models(ram,cursor,false);
+    if (!cursor->ready) {
+        section_prioritize_models(ram,cursor,false);
+        // The shared translucent quad at the head of the common atlas
+        // is emitted separately from model faces. It can first appear
+        // with an entire group of actors. Warm it once in the ordinary
+        // playback budget, leaving the explicit restore sweep alone.
+        unsigned count=word(ram+0xa474c);
+        const uint8_t *uv=ram+0xb94c8;
+        if (count && count<=MATERIALS && word(uv+12) &&
+            uv[0]<uv[4] && uv[1]<uv[9] && uv[0]==uv[8] && uv[4]==uv[10] &&
+            uv[1]==uv[5] && uv[9]==uv[11]) {
+            *key=(TextureKey){.tpage=word(uv+6),.clut=word(uv+2),
+                .uv_rect=uv[0] | uv[1]<<8 | uv[4]<<16 | (uint32_t)uv[9]<<24};
+            return true;
+        }
+    }
     const unsigned first_shared=cursor->resident_count;
     const unsigned common=first_shared+sizeof shared/sizeof shared[0];
     const unsigned limit=common+(variants ? sizeof extra/sizeof extra[0] : 0);

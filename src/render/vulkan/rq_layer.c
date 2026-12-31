@@ -168,6 +168,10 @@ static void reserve_scene(Scene *scene, VkAccelerationStructureTypeKHR type, VkD
         scene->addr = vGetAccelerationStructureDeviceAddressKHR(device, &address);
     }
 }
+// On AMD APUs the cost of a higher quality moving BLAS is repaid by
+// dense, animated meshes hit by many shadow and bounce rays. Keep the
+// inexpensive build for the TLAS, doors and other small batches.
+static bool dense_trace;
 static Buffer record(VkCommandBuffer cmd, Scene *scene, VkAccelerationStructureGeometryKHR *geo,
                      uint32_t count, uint32_t solid, Buffer scratch) {
     VkAccelerationStructureBuildGeometryInfoKHR info = {
@@ -177,7 +181,7 @@ static Buffer record(VkCommandBuffer cmd, Scene *scene, VkAccelerationStructureG
                     : VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR,
         // The section is shared for its lifetime. Moving geometry is
         // rebuilt on pose changes, often on consecutive door frames.
-        .flags = (scene == &bottom || scene == &top)
+        .flags = (scene == &bottom || scene == &top || (dense_trace && count >= 1024))
                    ? VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR
                    : VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_BUILD_BIT_KHR,
         .mode = VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR,
@@ -776,6 +780,9 @@ static VkResult VKAPI_CALL createDev(VkPhysicalDevice p, const VkDeviceCreateInf
     VkPhysicalDeviceProperties prop;
     ((PFN_vkGetPhysicalDeviceProperties)gi(instance, "vkGetPhysicalDeviceProperties"))(p, &prop);
     period = prop.limits.timestampPeriod;
+#ifdef __linux__
+    dense_trace = prop.vendorID == 0x1002 && prop.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
+#endif
     if (getenv("REBORN_RQ_TIMING") && prop.limits.timestampComputeAndGraphics) {
 #ifdef _WIN32
         int fd = _open("ticks.csv", _O_WRONLY | _O_CREAT | _O_EXCL | _O_TEXT, _S_IREAD | _S_IWRITE);

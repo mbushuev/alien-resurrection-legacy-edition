@@ -820,6 +820,26 @@ static void test_model_priority(void) {
            cursor.residents[2]==21 && cursor.residents[3]==13);
     section_prioritize_models(m,&cursor,false);
     assert(!cursor.resident_count);
+
+    // The common quad does not require an actor. Read actual UV bounds
+    // and palette, skip changing cells, and leave no pending second copy.
+    const uint8_t tile[16]={2,5,7,0,33,5,42,0,2,36,33,36,1};
+    memcpy(m+0xb94c8,tile,sizeof tile);
+    write16(m+0xa474c,1);
+    TextureKey key;
+    cursor=(ModelCursor){0};
+    assert(section_next_texture(m,&cursor,&key,false));
+    assert(key.tpage==42 && key.clut==7 && key.uv_rect==0x24210502u);
+    assert(!section_next_texture(m,&cursor,&key,false));
+    section_prioritize_models(m,&cursor,true);
+    assert(!section_next_texture(m,&cursor,&key,false));
+    cursor=(ModelCursor){0};
+    m[0xb94c8+12]=0;
+    assert(!section_next_texture(m,&cursor,&key,false));
+    cursor=(ModelCursor){0};
+    m[0xb94c8+12]=1;
+    m[0xb94c8+8]=3;
+    assert(!section_next_texture(m,&cursor,&key,false));
     free(m);
 }
 

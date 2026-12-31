@@ -2017,9 +2017,13 @@ static void panel_shadows(int page, uint32_t at, bool reset) {
             size_t bytes=count*sizeof views[0];
             if (H.panel_cache.generation!=H.section_generation ||
                 H.panel_cache.count!=count || memcmp(H.panel_cache.view,views,bytes)) {
+                // Rebuild in place. Prior copies and reads of this static
+                // atlas are ordered before the clear on the GPU queue.
+                // Cycling can allocate another large depth target on the
+                // first change of light membership during motion.
                 SDL_GPUDepthStencilTargetInfo base={
                     .texture=H.panel_cache.depth, .clear_depth=0.0f,
-                    .load_op=SDL_GPU_LOADOP_CLEAR,.store_op=SDL_GPU_STOREOP_STORE,.cycle=true};
+                    .load_op=SDL_GPU_LOADOP_CLEAR,.store_op=SDL_GPU_STOREOP_STORE,.cycle=false};
                 SDL_GPURenderPass *pass=SDL_BeginGPURenderPass(H.cmd,NULL,0,&base);
                 SDL_BindGPUGraphicsPipeline(pass,H.section_pipe);
                 SDL_BindGPUVertexStorageBuffers(pass,0,&H.section,1);
@@ -5054,11 +5058,20 @@ static void hw_end_frame(void) {
         TextureKey key;
         unsigned scans=32;
 #ifdef __linux__
-        // Limit speculative mip chains when there is still room for
-        // optional skins and room tiles, but the stream is no longer
-        // small. Keep scanning cache hits until one real upload lands.
-        const bool throttle=g_rt_hardware && workload>=256 && quiet;
-        const unsigned before=throttle ? texcache_stats().uploads : 0;
+        // Preserve the primary model sweep before an encounter. When
+        // several lights are active during a dense draw, cap its mip
+        // uploads too so their cost doesn't coincide with shadow rays.
+        unsigned limit=0;
+        bool lit_batch=H.direct_page>=0 && H.receivers[H.direct_page].light_count>=4;
+        if (g_rt_hardware && (quiet || lit_batch)) {
+            if (workload>=256) limit=1;
+            // A small draw list can still light the entire screen. While
+            // moving through dense light banks, spread optional mip chains
+            // across frames. Keep warming even on a continuous traversal.
+            else if (!H.steady_frames && !g_disable_reflections && H.direct_page>=0 &&
+                     H.receivers[H.direct_page].panels.count>64) limit=2;
+        }
+        const unsigned before=limit ? texcache_stats().uploads : 0;
         // Defer speculative model uploads when visible surfaces already
         // saturate a Deck core. Keep the cursor on the first unseen face.
         if (workload>=1024) scans=0;
@@ -5081,7 +5094,7 @@ static void hw_end_frame(void) {
             }
             texcache_prefetch(g_vram,key,upload_material);
 #ifdef __linux__
-            if (throttle && texcache_stats().uploads!=before) break;
+            if (limit && texcache_stats().uploads-before>=limit) break;
 #endif
         }
     }
