@@ -51,6 +51,9 @@ layout(set=2,binding=PANEL_BINDING,std430) readonly buffer Fixtures {
     PanelImage image[256];
 } fixtures;
 
+// Derived once in upload_panels. Each array fits a 4 KiB SDL uniform slot.
+layout(set=3,binding=1,std140) uniform Profile { vec4 shape[256]; } profile;
+layout(set=3,binding=2,std140) uniform Basis { vec4 plane[256]; } axes;
 #define SECTION_PATH
 #define WAKE_LIST u.wake
 #include "water.glsl"
@@ -278,7 +281,7 @@ void main() {
         float d2 = dot(delta,delta);
         if (facing <= 0.0 || d2 > 14.44/(u.inv_fade*u.inv_fade)) continue;
         vec3 T = light.axis_u.xyz, B = light.axis_v.xyz;
-        vec3 D = cross(T,B);
+        vec3 D = axes.plane[i].xyz;
         vec3 local = vec3(-dot(T,delta),-dot(B,delta),-dot(D,delta));
         float axis = max(abs(local.x),abs(local.y));
         if (local.z <= 0.4*axis || local.z < 0.015*extent) continue;
@@ -315,7 +318,7 @@ void main() {
         float skirt=extent*1.16+.26*max(facing,local.z);
         float outer=span+.50*extent+(.17-.07*coat)*dist;
         float tail=d2-max(local.z*local.z,facing*facing);
-        float bright=max(light.color_age.r,max(light.color_age.g,light.color_age.b))*weight;
+        float bright=profile.shape[i].z*weight;
         bool highlight=skin || liquid || (tail<3.5*skirt*skirt || dot(closest,closest)<outer*outer);
         if (!highlight && weight*irradiance<.00015) continue;
         // Keep the projection footprint stationary. The glossy part
@@ -337,7 +340,7 @@ void main() {
             vec2 half_size = vec2(light.axis_u.w, light.axis_v.w);
             // A thin strip has less angular coverage than a square
             // panel. Spread its response across the roughness footprint.
-            float strip = 1.0-min(half_size.x,half_size.y)/max(1.0,max(half_size.x,half_size.y));
+            float strip = profile.shape[i].w;
             // Concentrate the mirror core on polished steel, preserving
             // the rough shoulder and the footprint of the actual lamp.
             float projected = alongRay;
@@ -365,7 +368,7 @@ void main() {
                 vec3 miss = to_patch - ray*max(0.0,dot(to_patch,ray));
                 // The rectangle already represents source length. Do not
                 // broaden a narrow strip across its short axis as well.
-                float linear = smoothstep(0.76,0.95,strip);
+                float linear = profile.shape[i].x;
                 float width = extent*0.24 + dist*mix(mix(0.078,0.034,coat)+0.040*strip,
                                                        mix(0.025,0.015,coat),linear);
                 width *= 1.0-0.39*focus;
@@ -389,7 +392,7 @@ void main() {
             float footprint_lobe = (0.36 + (0.42 + 0.15*aligned)*strip*strip)*pool;
             // A subpixel slot has lower integrated energy than a CRT.
             // The old strip boost amplified both the true hit and its proxy.
-            float slit=smoothstep(0.73,0.96,strip);
+            float slit=profile.shape[i].y;
             spec *= (1.0+0.44*focus)*(1.0-0.31*slit);
             if (smoothFilm>0. && spec>0.008 && slit<1.0 && fixtures.image[i].rect.z!=0.0)
                 imprint=mix(imprint,panel_image(i,face_uv),smoothFilm*smoothstep(0.008,0.45,spec)*(1.0-slit));

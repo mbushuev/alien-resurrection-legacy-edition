@@ -1,4 +1,5 @@
 """Validate embedded binaries and the SDL graphics binding conventions."""
+import json
 import re
 import struct
 import subprocess
@@ -30,7 +31,7 @@ def main():
     if not blobs:
         raise ValueError("No shader blobs")
     # Extra Vulkan-only reflection variants use the base four textures
-    # and uniform, plus three exact-history samplers on the read path.
+    # and uniforms, plus three exact-history samplers on the read path.
     panel_samplers = {"panel_store_frag": 4, "panel_load_frag": 7,
                       "panel_bounded_frag": 5, "panel_min_frag": 1}
     crossed = 0
@@ -40,11 +41,18 @@ def main():
         code = bytes.fromhex("".join(re.findall(r"0x([0-9a-fA-F]{2})", data)))
         env = "vulkan1.2" if name.startswith("rq_") else "vulkan1.0"
         subprocess.run(["spirv-val", "--target-env", env, "-"], input=code, check=True)
+        if name == "reflection_frag" or (name in panel_samplers and name != "panel_min_frag"):
+            # SDL Vulkan 3.4.18 exposes only 4096 bytes per uniform slot.
+            # A valid SPIR-V module can still read past that range on Deck.
+            layout = json.loads(subprocess.check_output(["spirv-cross", "-", "--reflect"], input=code))
+            sizes = sorted((u["set"], u["binding"], u["block_size"]) for u in layout["ubos"])
+            if sizes != [(3, 0, 448), (3, 1, 4096), (3, 2, 4096)]:
+                raise ValueError((name, "panel uniform layout", sizes))
         if name in panel_samplers:
             expected = [(2, n) for n in range(panel_samplers.pop(name))]
             if name != "panel_min_frag":
                 # Read-only fixture storage directly follows the samplers.
-                expected.extend([(2, len(expected)), (3, 0)])
+                expected.extend([(2, len(expected)), (3, 0), (3, 1), (3, 2)])
             if bindings(code) != expected:
                 raise ValueError((name, expected, bindings(code)))
             continue

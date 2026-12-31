@@ -221,8 +221,8 @@ typedef struct {
     float specular, traced, reserved[2];
     float world[3][4]; // same camera inverse as the path and refraction passes
     RebornWake wake;
-    // The fixed-size header stays in the uniform block. Keep large arrays
-    // in read-only storage instead of exceeding the 16 KiB uniform limit.
+    // The complete geometry and images stay in storage. Uniform
+    // slots only hold the header and per-light derived values.
     PanelLight lights[PANEL_CACHE];
     PanelImage image[PANEL_CACHE];
 } PanelUniform;
@@ -245,6 +245,10 @@ static bool panel_prefix_matches(const PanelUniform *a, const PanelUniform *b) {
 _Static_assert(offsetof(PanelUniform,lights)==448, "reflection header layout");
 _Static_assert(PANEL_CACHE==256 && sizeof(PanelLight)==64 && sizeof(PanelImage)==272,
                "reflection storage layout");
+// SDL Vulkan descriptors expose 4 KiB per uniform slot, even when
+// maxUniformBufferRange is larger. Never truncate a section to fit.
+typedef float PanelTerms[PANEL_CACHE][4];
+_Static_assert(sizeof(PanelTerms)<=4096, "reflection uniform too large");
 
 #define MAX_VERTS 65536
 #define MAX_DRAWS 8192
@@ -296,6 +300,7 @@ static struct {
         bool ready, unavailable;
         unsigned generation, count;
         float view[PANEL_CACHE][16];
+        PanelTerms shape, basis;
     } panel_cache;
     SDL_GPUSampleCount samples;
     int tmp_w, tmp_h;
@@ -715,7 +720,8 @@ static SDL_GPUGraphicsPipeline *make_display_pipeline(SDL_GPUTextureFormat fmt, 
     if (g_rt_hardware && fragment == &k_path_trace_frag) code = &k_rq_path_trace_frag;
     bool panels=fragment==&k_reflection_frag || store || load || fragment==&k_panel_bounded_frag;
     SDL_GPUShader *fs = make_shader_ex(code, SDL_GPU_SHADERSTAGE_FRAGMENT, samplers,
-                                      direct || air || fragment == &k_path_trace_frag ? 2 : (tracing || panels), uniforms);
+                                      direct || air || fragment == &k_path_trace_frag ? 2 : (tracing || panels),
+                                      panels ? 3 : uniforms);
     SDL_GPUColorTargetDescription ctd[4] = {{.format=fmt},{.format=air ?
         SDL_GPU_TEXTUREFORMAT_R16_FLOAT : SDL_GPU_TEXTUREFORMAT_R32G32B32A32_FLOAT},
         {.format=SDL_GPU_TEXTUREFORMAT_R32G32B32A32_FLOAT},{.format=fmt}};
@@ -1858,6 +1864,11 @@ static void collect_panels(int page) {
  * switch pages before present so keep depth with its receiver. */
 static SDL_GPUTexture *try_light_target(uint32_t w, uint32_t h, SDL_GPUTextureFormat format);
 
+static float panel_ramp(float edge0, float edge1, float x) {
+    float t=fminf(1, fmaxf(0, (x-edge0)/(edge1-edge0)));
+    return t*t*(3-2*t);
+}
+
 // A single cycled upload serves all reflection variants. Use the same
 // std430 offsets in the normal, bounded and temporal shaders.
 static void upload_panels(const PanelUniform *p) {
@@ -1877,7 +1888,18 @@ static void upload_panels(const PanelUniform *p) {
     // load of the image table for every pixel of diffuse illumination.
     PanelLight *lights=(PanelLight *)dst;
     for (unsigned i=0;i<n;i++) {
-        lights[i]=p->lights[i];
+        // The basis, aspect ramps and peak intensity are identical
+        // across receivers. Preserve atlas order, even off camera.
+        const PanelLight *l=&p->lights[i];
+        lights[i]=*l;
+        panel_cross(H.panel_cache.basis[i],l->tangent,l->bitangent);
+        float strip=1-fminf(l->half_width,l->half_height) /
+                      fmaxf(1,fmaxf(l->half_width,l->half_height));
+        float *v=H.panel_cache.shape[i];
+        v[0]=panel_ramp(.76f,.95f,strip);
+        v[1]=panel_ramp(.73f,.96f,strip);
+        v[2]=fmaxf(l->rgb[0],fmaxf(l->rgb[1],l->rgb[2]));
+        v[3]=strip;
         if (p->image[i].rect[2]<0) lights[i].size=-lights[i].size;
     }
     memcpy(dst+sizeof p->lights,p->image,n*sizeof(PanelImage));
@@ -2203,6 +2225,21 @@ static bool packed_page(const DisplayInfo *d) {
 static DrawCmd grouped[MAX_DRAWS];
 static bool use_groups;
 
+// Bound resource tracking per command buffer on dense Vulkan streams.
+// Keep the same order, MSAA attachments and final presentation fence.
+// Small batches cannot amortise extra pass and submission overhead.
+static bool split_material_batch(unsigned samplers) {
+    if (H.d3d12) return H.sampler_count>2000;
+#ifdef __linux__
+    const unsigned group=336;
+    return g_rt_hardware && g_path_tracing && H.ndraws>=3*group &&
+           H.sampler_count>=group*samplers;
+#else
+    (void)samplers;
+    return false;
+#endif
+}
+
 static void receiver_pass(uint32_t at, bool clear, bool coverage, bool liquid) {
     if ((!g_contrast_lighting && !g_lens_flares) || !g_camera.view_valid ||
         !ar_lighting_scene() || !H.receiver_pipe || !g_camera.h) return;
@@ -2221,7 +2258,7 @@ static void receiver_pass(uint32_t at, bool clear, bool coverage, bool liquid) {
             if (!(coverage ? weapon : liquid ? d->layer==LAYER_WATER : shadow_caster(d)) || d->sx / 384 != page || d->sy >= 240) continue;
             // The material sampler must fit in the same D3D12 sampler
             // heap as the albedo. Resume with both colour and depth.
-            if (H.d3d12 && H.sampler_count>2000) {
+            if (split_material_batch(2)) {
                 if (rp) { SDL_EndGPURenderPass(rp); resume=true; }
                 if (!SDL_SubmitGPUCommandBuffer(H.cmd))
                     fatal("submit receiver batch: %s", SDL_GetError());
@@ -3539,14 +3576,15 @@ static void flush_draws(void) {
          * fits. Start a fresh command buffer before a table straddles
          * the end. Preserve colour, MSAA samples, depth and both
          * finished shadow passes. No CPU wait or new scene flush. */
-        if (H.d3d12 && H.sampler_count > 2000) {
+        if (split_material_batch(6)) {
             SDL_EndGPURenderPass(rp);
             if (!SDL_SubmitGPUCommandBuffer(H.cmd))
                 fatal("submit draw batch: %s", SDL_GetError());
             H.cmd = NULL;
             ensure_cmd();
             dt.load_op = SDL_GPU_LOADOP_LOAD;
-            ct = vram_target();
+            // Keep a deferred regional resolve deferred across the split.
+            if (H.d3d12) ct = vram_target();
             rp = SDL_BeginGPURenderPass(H.cmd, &ct, 1, H.depth ? &dt : NULL);
             SDL_BindGPUVertexBuffers(rp, 0, &vb, 1);
             SDL_SetGPUViewport(rp, &vp);
@@ -5016,9 +5054,19 @@ static void hw_end_frame(void) {
         TextureKey key;
         unsigned scans=32;
 #ifdef __linux__
+        // Limit speculative mip chains when there is still room for
+        // optional skins and room tiles, but the stream is no longer
+        // small. Keep scanning cache hits until one real upload lands.
+        const bool throttle=g_rt_hardware && workload>=256 && quiet;
+        const unsigned before=throttle ? texcache_stats().uploads : 0;
         // Defer speculative model uploads when visible surfaces already
         // saturate a Deck core. Keep the cursor on the first unseen face.
         if (workload>=1024) scans=0;
+        // Moving through dense clusters of aperture lights already
+        // saturates the GPU. Avoid speculative mip generation in that
+        // window. Visible textures still take the normal synchronous path.
+        if (g_rt_hardware && H.direct_page>=0 && H.receivers[H.direct_page].bounded &&
+            !H.steady_frames && !g_disable_reflections) scans=0;
 #endif
         for (unsigned j=0;j<scans && texcache_spare();j++) {
             bool variants=quiet && texcache_variant_space();
@@ -5032,6 +5080,9 @@ static void hw_end_frame(void) {
                 key=H.section_stats.surface[H.warm.surface++];
             }
             texcache_prefetch(g_vram,key,upload_material);
+#ifdef __linux__
+            if (throttle && texcache_stats().uploads!=before) break;
+#endif
         }
     }
     texcache_frame(paced);
@@ -5573,6 +5624,8 @@ static bool prepare_glow(const DisplayInfo *d, SDL_GPUTexture **coverage,
         SDL_BindGPUFragmentSamplers(rp,0,rays,samplers);
         SDL_BindGPUFragmentStorageBuffers(rp,0,&H.panel_cache.storage,1);
         SDL_PushGPUFragmentUniformData(H.cmd,0,panels,offsetof(PanelUniform,lights));
+        SDL_PushGPUFragmentUniformData(H.cmd,1,H.panel_cache.shape,sizeof H.panel_cache.shape);
+        SDL_PushGPUFragmentUniformData(H.cmd,2,H.panel_cache.basis,sizeof H.panel_cache.basis);
         SDL_DrawGPUPrimitives(rp, 3, 1, 0, 0);
         SDL_EndGPURenderPass(rp);
 
