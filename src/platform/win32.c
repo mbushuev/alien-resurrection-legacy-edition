@@ -13,6 +13,7 @@
 #define COBJMACROS
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include "win32_frame_cpu.h"
 #include <d3dcompiler.h>
 #include <stdio.h>
 #include <string.h>
@@ -39,6 +40,45 @@ void win32_setup_console(const char *data_dir) {
     if (freopen(path, "w", stderr))
         setvbuf(stderr, NULL, _IONBF, 0);
     freopen(path, "a", stdout);
+}
+
+/* Called only on transitions into/out of paced gameplay. These APIs
+ * appeared after the initial Windows 10 release. Keep the default scheduler
+ * if any are missing. Do not overwrite a selection made by a launcher. */
+void win32_frame_cpu(bool active) {
+#ifdef SYSTEM_CPU_SET_INFORMATION_PARKED
+    typedef BOOL (WINAPI *Query)(HANDLE, PULONG, ULONG, PULONG);
+    typedef BOOL (WINAPI *Select)(HANDLE, const ULONG *, ULONG);
+    typedef BOOL (WINAPI *System)(PSYSTEM_CPU_SET_INFORMATION, ULONG, PULONG, HANDLE, ULONG);
+    static ULONG chosen[64], count;
+    HMODULE kernel = GetModuleHandleW(L"kernel32.dll");
+    Query thread = (Query)(void *)GetProcAddress(kernel, "GetThreadSelectedCpuSets");
+    Select use = (Select)(void *)GetProcAddress(kernel, "SetThreadSelectedCpuSets");
+    if (!thread || !use) return;
+    HANDLE self = GetCurrentThread();
+    ULONG current[64], n;
+    if (!thread(self, current, 64, &n)) return;
+    if (!active) {
+        if (count && n == count && !memcmp(current, chosen, n * sizeof(ULONG)))
+            use(self, NULL, 0);
+        count = 0;
+        return;
+    }
+    Query process = (Query)(void *)GetProcAddress(kernel, "GetProcessDefaultCpuSets");
+    System system_sets = (System)(void *)GetProcAddress(kernel, "GetSystemCpuSetInformation");
+    HANDLE app = GetCurrentProcess();
+    SYSTEM_CPU_SET_INFORMATION info[64];
+    DWORD_PTR allowed, all;
+    GROUP_AFFINITY affinity;
+    if (n || !process || !system_sets || !process(app, current, 64, &n) || n ||
+        !GetProcessAffinityMask(app, &allowed, &all) || !all || allowed != all ||
+        !GetThreadGroupAffinity(self, &affinity) || affinity.Mask != all ||
+        !system_sets(info, sizeof info, &n, app, 0)) return;
+    n = frame_cpu_ids(info, n, chosen);
+    if (n && use(self, chosen, n)) count = n;
+#else
+    (void)active;
+#endif
 }
 
 /* Coarse scheduled thread time, used only by the optional frame trace.

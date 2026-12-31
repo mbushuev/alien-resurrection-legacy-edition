@@ -1588,6 +1588,7 @@ static void trace_actors(void) {
 static uint64_t g_vblank_ns;
 #ifdef _WIN32
 uint64_t win32_thread_time_us(void);
+void win32_frame_cpu(bool active);
 #define frame_thread_time_us win32_thread_time_us
 #elif defined(__linux__) && defined(CLOCK_THREAD_CPUTIME_ID)
 /* CLOCK_THREAD_CPUTIME_ID excludes time blocked in the driver. This makes
@@ -1615,6 +1616,7 @@ static void timed_present(void) {
         if (!SDL_SetCurrentThreadPriority(active ? SDL_THREAD_PRIORITY_HIGH :
                                                  SDL_THREAD_PRIORITY_NORMAL))
             LOGW("main", "thread priority: %s", SDL_GetError());
+        win32_frame_cpu(active);
         boosted = active;
     }
 #endif
