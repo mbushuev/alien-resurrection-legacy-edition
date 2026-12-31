@@ -780,8 +780,13 @@ static VkResult VKAPI_CALL createDev(VkPhysicalDevice p, const VkDeviceCreateInf
         file = fopen("ticks.csv", "wx");
 #endif
     }
-    if (file)
+    if (file) {
+        // Retiring a query pool runs on the submission thread. Buffer
+        // ASCII timing rows through short benchmarks and flush at teardown.
+        static char rows[2 * 1024 * 1024];
+        setvbuf(file, rows, _IOFBF, sizeof rows);
         fprintf(file, "monotonic_us,pass,w,h,draws,verts,us,elapsed\n");
+    }
     return r;
 }
 static PFN_vkVoidFunction funcs(const char *n) {

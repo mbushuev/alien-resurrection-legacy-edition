@@ -371,10 +371,16 @@ void section_water_tick(const uint8_t *ram,unsigned section,uint64_t tick,Reborn
     out->v[0][0]=(float)n;
 }
 
+// Adjacent skins and their base layers tend to share the same low
+// palette byte. Hash the full normalized pair before testing UV bounds.
+static unsigned coating_bucket(unsigned page,unsigned palette) {
+    return ((page&0x19f)*73u ^ palette ^ (palette>>8)*31u)&255;
+}
+
 static void add_coating(const uint8_t *uv,unsigned kind) {
     unsigned page=word(uv+6)&0x19f, palette=word(uv+2)&0x7fff;
     if (coatings.count>=512 || page>=256) return;
-    unsigned bucket=palette&255;
+    unsigned bucket=coating_bucket(page,palette);
     unsigned i=++coatings.count;
     coatings.tile[i-1]=(struct Tile){page,palette,word(uv),word(uv+10),
                                     coatings.head[bucket],kind};
@@ -385,7 +391,7 @@ static void add_coating(const uint8_t *uv,unsigned kind) {
 enum { VIEW_TILE=0x10000u };
 static unsigned coating_at(unsigned page,unsigned palette,unsigned rect,unsigned layer) {
     palette &= 0x7fff;
-    for (unsigned i=coatings.head[palette&255];i;) {
+    for (unsigned i=coatings.head[coating_bucket(page,palette)];i;) {
         const struct Tile *p=&coatings.tile[i-1];
         if (p->page==(page&0x19f) && p->palette==palette && (p->kind&VIEW_TILE)==layer &&
             (rect&255)>=(p->lo&255) && ((rect>>8)&255)>=(p->lo>>8) &&

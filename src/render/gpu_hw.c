@@ -1734,6 +1734,9 @@ static void collect_panels(int page) {
         const HwVertex *v = H.verts+d->first;
         for (uint32_t j = 0; j+2 < d->count; j+=3, v+=3) {
             if ((v->info[0] >> 16) & (2u|4u|1024u|2048u)) continue;
+            // The upload path already classified this exact cached
+            // triangle. Only emitters need a second lookup for the seed.
+            if (!(v->info[0] & (1u<<15))) continue;
             const PanelSeed *seed = texcache_panel((uint16_t)v->info[0],(uint16_t)v->info[1],v->info[3],d->cached);
             if (seed && seed->texels) track_panel(v,seed,-1);
         }
