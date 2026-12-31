@@ -20,12 +20,15 @@ layout(set=2,binding=4) uniform sampler2D saved_sum;
 layout(set=2,binding=5) uniform sampler2D saved_direct;
 layout(set=2,binding=6) uniform sampler2D saved_surface;
 #endif
+#ifdef PANEL_SPLIT
+layout(set=2,binding=4) uniform sampler2D fixed_depth;
+#endif
 #ifdef PANEL_BOUNDED
 layout(set=2,binding=4) uniform sampler2D lower;
 #endif
 #if defined(PANEL_LOAD)
 #define PANEL_BINDING 7
-#elif defined(PANEL_BOUNDED)
+#elif defined(PANEL_BOUNDED) || defined(PANEL_SPLIT)
 #define PANEL_BINDING 5
 #else
 #define PANEL_BINDING 4
@@ -92,11 +95,26 @@ vec4 blocker_coverage(vec4 z, vec4 plane, float inv_span) {
     return t*t*(3.0-2.0*t);
 }
 
+// Depth from the immutable section and moving casters compose per tap,
+// before any bias, coverage test, or interpolation.
+vec4 read_depth(vec2 at) {
+    vec4 moving=textureGather(panel_depth,at);
+#ifdef PANEL_SPLIT
+    return max(moving,textureGather(fixed_depth,at));
+#else
+    return moving;
+#endif
+}
+
 float visibility(int id, vec3 xyz, vec3 N, vec2 diameter, float ringWeight) {
     if (u.shadow_near <= 0.0 || xyz.z <= u.shadow_near) return 1.0;
     vec2 proj = xyz.xy / (xyz.z*u.tan_half);
     vec2 atlas = vec2(textureSize(panel_depth,0));
-    vec2 origin = tile_origin(id);
+#ifdef PANEL_SPLIT
+    vec2 origin=tile_origin(int(axes.plane[id].w));
+#else
+    vec2 origin=tile_origin(id);
+#endif
     vec2 st = (proj*0.5+0.5)*u.tile_size-0.5;
     float q = u.shadow_near / xyz.z;
     vec2 slope = N.xy * (2.0*u.tan_half*u.shadow_near /
@@ -108,7 +126,7 @@ float visibility(int id, vec3 xyz, vec3 N, vec2 diameter, float ringWeight) {
     float edge = u.tile_size - 1.001;
     vec2 p = clamp(st,0.0,edge);
     vec2 base = floor(p);
-    vec4 z = textureGather(panel_depth,(origin+base+1.0)/atlas);
+    vec4 z = read_depth((origin+base+1.0)/atlas);
     vec4 plane = q + dot(slope,base-st) + vec4(slope.y,slope.x+slope.y,slope.x,0);
     vec2 f = fract(p);
     vec4 w = vec4((1.0-f.x)*f.y,f.x*f.y,f.x*(1.0-f.y),(1.0-f.x)*(1.0-f.y));
@@ -128,10 +146,10 @@ float visibility(int id, vec3 xyz, vec3 N, vec2 diameter, float ringWeight) {
     vec4 py = clamp(st.y+vec4(step0.y,-step0.y,step1.y,-step1.y),0.0,edge);
     vec4 bx = floor(px), by = floor(py);
     vec4 dx = px-bx, dy = py-by;
-    vec4 a = textureGather(panel_depth,(origin+vec2(bx.x,by.x)+1.0)/atlas);
-    vec4 b = textureGather(panel_depth,(origin+vec2(bx.y,by.y)+1.0)/atlas);
-    vec4 c = textureGather(panel_depth,(origin+vec2(bx.z,by.z)+1.0)/atlas);
-    vec4 d = textureGather(panel_depth,(origin+vec2(bx.w,by.w)+1.0)/atlas);
+    vec4 a = read_depth((origin+vec2(bx.x,by.x)+1.0)/atlas);
+    vec4 b = read_depth((origin+vec2(bx.y,by.y)+1.0)/atlas);
+    vec4 c = read_depth((origin+vec2(bx.z,by.z)+1.0)/atlas);
+    vec4 d = read_depth((origin+vec2(bx.w,by.w)+1.0)/atlas);
     // Inverse depth is affine on the receiver, including grazing floors.
     vec4 ref = q + (slope.x*(bx-st.x) + slope.y*(by-st.y));
     vec4 top = mix(blocker_coverage(vec4(a.x,b.x,c.x,d.x),ref+slope.y,inv_span),

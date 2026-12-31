@@ -245,6 +245,16 @@ static bool panel_prefix_matches(const PanelUniform *a, const PanelUniform *b) {
 _Static_assert(offsetof(PanelUniform,lights)==448, "reflection header layout");
 _Static_assert(PANEL_CACHE==256 && sizeof(PanelLight)==64 && sizeof(PanelImage)==272,
                "reflection storage layout");
+// Dense dynamic scenes keep separate static and live reverse-Z depth.
+// The game can build the next page before presenting the previous one.
+typedef struct {
+    SDL_GPUTexture *depth;
+    unsigned rows;
+    bool active;
+    unsigned tile[PANEL_CACHE];
+    PanelProjections projections;
+} FixedAtlas;
+
 // SDL Vulkan descriptors expose 4 KiB per uniform slot, even when
 // maxUniformBufferRange is larger. Never truncate a section to fit.
 typedef float PanelTerms[PANEL_CACHE][4];
@@ -296,7 +306,7 @@ static struct {
         SDL_GPUBuffer *storage;
         SDL_GPUTransferBuffer *upload;
         unsigned rows;
-        SDL_GPUGraphicsPipeline *reduce, *bounded;
+        SDL_GPUGraphicsPipeline *reduce, *bounded, *split;
         bool ready, unavailable;
         unsigned generation, count;
         float view[PANEL_CACHE][16];
@@ -380,6 +390,7 @@ static struct {
         unsigned depth_rows;
         PanelMemo memo;
         bool bounded;
+        FixedAtlas fixed;
         TraceView view;
         uint16_t travel[96];
         float path_view[3][4];
@@ -709,7 +720,7 @@ static SDL_GPUGraphicsPipeline *make_display_pipeline(SDL_GPUTextureFormat fmt, 
               fragment==&k_reflection_filter_frag;
     bool reduce=fragment==&k_panel_min_frag;
     int samplers = reduce ? 1 :
-                   fragment==&k_panel_bounded_frag ? 5 :
+                   (fragment==&k_panel_bounded_frag || fragment==&k_panel_split_frag) ? 5 :
                    load ? 7 : store ? 4 : (pair || fragment==&k_output_frag) ? 2 : fragment == &k_disp_frag ? 7 :
                    (fragment == &k_room_probe_frag || fragment == &k_region_frag) ? 1 :
                    fragment == &k_optics_frag || fragment == &k_reflection_frag ? 4 : 3;
@@ -718,7 +729,7 @@ static SDL_GPUGraphicsPipeline *make_display_pipeline(SDL_GPUTextureFormat fmt, 
     const ShaderBlob *code = fragment;
     if (g_rt_hardware && direct) code = &k_rq_direct_rt_frag;
     if (g_rt_hardware && fragment == &k_path_trace_frag) code = &k_rq_path_trace_frag;
-    bool panels=fragment==&k_reflection_frag || store || load || fragment==&k_panel_bounded_frag;
+    bool panels=fragment==&k_reflection_frag || store || load || fragment==&k_panel_bounded_frag || fragment==&k_panel_split_frag;
     SDL_GPUShader *fs = make_shader_ex(code, SDL_GPU_SHADERSTAGE_FRAGMENT, samplers,
                                       direct || air || fragment == &k_path_trace_frag ? 2 : (tracing || panels),
                                       panels ? 3 : uniforms);
@@ -1871,7 +1882,7 @@ static float panel_ramp(float edge0, float edge1, float x) {
 
 // A single cycled upload serves all reflection variants. Use the same
 // std430 offsets in the normal, bounded and temporal shaders.
-static void upload_panels(const PanelUniform *p) {
+static unsigned upload_panels(const PanelUniform *p,const FixedAtlas *cache) {
     const unsigned n=(unsigned)p->count;
     const unsigned capacity=sizeof p->lights+sizeof p->image;
     if (!H.panel_cache.storage) {
@@ -1881,18 +1892,27 @@ static void upload_panels(const PanelUniform *p) {
         H.panel_cache.upload=SDL_CreateGPUTransferBuffer(H.dev,&ti);
         if (!H.panel_cache.storage || !H.panel_cache.upload) fatal("panel storage: %s",SDL_GetError());
     }
-    if (!n) return;
+    if (!n) return 0;
     unsigned char *dst=SDL_MapGPUTransferBuffer(H.dev,H.panel_cache.upload,true);
     if (!dst) fatal("map panel storage: %s",SDL_GetError());
     // The sign distinguishes a display from a lamp without a scattered
     // load of the image table for every pixel of diffuse illumination.
     PanelLight *lights=(PanelLight *)dst;
-    for (unsigned i=0;i<n;i++) {
+    PanelImage *image=(PanelImage *)(dst+sizeof p->lights);
+    PanelFrustum f=panel_frustum(p->rect,p->camera,p->metric_y,p->inv_fade);
+    unsigned used=0;
+    for (unsigned j=0;j<n;j++) {
         // The basis, aspect ramps and peak intensity are identical
         // across receivers. Preserve atlas order, even off camera.
-        const PanelLight *l=&p->lights[i];
+        const PanelLight *l=&p->lights[j];
+        float *normal=H.panel_cache.basis[used];
+        panel_cross(normal,l->tangent,l->bitangent);
+        if (cache->active && !panel_reaches(f,l,normal)) continue;
+        unsigned i=used++;
+        // .w maps the compacted contribution back to its full shadow tile.
+        normal[3]=cache->active ? (float)cache->tile[j] : 0;
+        image[i]=p->image[j];
         lights[i]=*l;
-        panel_cross(H.panel_cache.basis[i],l->tangent,l->bitangent);
         float strip=1-fminf(l->half_width,l->half_height) /
                       fmaxf(1,fmaxf(l->half_width,l->half_height));
         float *v=H.panel_cache.shape[i];
@@ -1900,18 +1920,19 @@ static void upload_panels(const PanelUniform *p) {
         v[1]=panel_ramp(.73f,.96f,strip);
         v[2]=fmaxf(l->rgb[0],fmaxf(l->rgb[1],l->rgb[2]));
         v[3]=strip;
-        if (p->image[i].rect[2]<0) lights[i].size=-lights[i].size;
+        if (image[i].rect[2]<0) lights[i].size=-lights[i].size;
     }
-    memcpy(dst+sizeof p->lights,p->image,n*sizeof(PanelImage));
     SDL_UnmapGPUTransferBuffer(H.dev,H.panel_cache.upload);
+    if (!used) return 0;
     SDL_GPUCopyPass *cp=SDL_BeginGPUCopyPass(H.cmd);
     SDL_GPUTransferBufferLocation src={H.panel_cache.upload,0};
-    SDL_GPUBufferRegion region={H.panel_cache.storage,0,n*sizeof(PanelLight)};
+    SDL_GPUBufferRegion region={H.panel_cache.storage,0,used*sizeof(PanelLight)};
     SDL_UploadToGPUBuffer(cp,&src,&region,true);
     src.offset=region.offset=sizeof p->lights;
-    region.size=n*sizeof(PanelImage);
+    region.size=used*sizeof(PanelImage);
     SDL_UploadToGPUBuffer(cp,&src,&region,false);
     SDL_EndGPUCopyPass(cp);
+    return used;
 }
 
 // With many fixtures and simultaneous aperture shadows a small lower
@@ -1946,8 +1967,43 @@ static bool panel_bounds_ready(int page, unsigned count) {
     return true;
 }
 
+// Keep a page-local immutable projection for each distinct light matrix.
+// Appending a new tile never invalidates prior slots when a monitor blinks.
+static bool fixed_shadows(FixedAtlas *a, SDL_GPUTextureCreateInfo *ci,
+                          float views[][16], unsigned count) {
+    unsigned rows=ci->height/PANEL_TILE;
+    if (a->rows!=rows) {
+        if (a->depth) SDL_ReleaseGPUTexture(H.dev,a->depth);
+        *a=(FixedAtlas){.rows=rows, .depth=SDL_CreateGPUTexture(H.dev,ci)};
+    }
+    if (!a->depth) return false;
+    PanelProjections *projections=&a->projections;
+    unsigned first=panel_assign(projections,rows*PANEL_COLS,H.section_generation,views,count,a->tile);
+    unsigned end=projections->count;
+    if (first!=end) {
+        SDL_GPUDepthStencilTargetInfo target={.texture=a->depth,
+            .load_op=first ? SDL_GPU_LOADOP_LOAD : SDL_GPU_LOADOP_CLEAR,
+            .store_op=SDL_GPU_STOREOP_STORE,.clear_depth=0.f};
+        SDL_GPURenderPass *rp=SDL_BeginGPURenderPass(H.cmd,NULL,0,&target);
+        SDL_BindGPUGraphicsPipeline(rp,H.section_pipe);
+        SDL_BindGPUVertexStorageBuffers(rp,0,&H.section,1);
+        SDL_BindGPUFragmentStorageBuffers(rp,0,&H.section,1);
+        for (unsigned i=first;i<end;i++) {
+            SDL_GPUViewport vp={(i%PANEL_COLS)*PANEL_TILE,(i/PANEL_COLS)*PANEL_TILE,
+                                PANEL_TILE,PANEL_TILE,0,1};
+            SDL_SetGPUViewport(rp,&vp);
+            SDL_PushGPUVertexUniformData(H.cmd,0,projections->view[i],sizeof views[i]);
+            SDL_DrawGPUPrimitives(rp,3*H.section_stats.faces,1,0,0);
+        }
+        SDL_EndGPURenderPass(rp);
+    }
+    return true;
+}
+
 static void panel_shadows(int page, uint32_t at, bool reset) {
     H.receivers[page].bounded=false;
+    FixedAtlas *fixed=&H.receivers[page].fixed;
+    fixed->active=false;
     // The atlas belongs to one display page. Only an unmodified
     // depth attachment can keep the corresponding panel solution.
     bool cached=H.receivers[page].memo.valid;
@@ -1957,6 +2013,10 @@ static void panel_shadows(int page, uint32_t at, bool reset) {
     PanelUniform *u=&H.receivers[page].panels;
     if (u->count<=0 || u->shadow_near<=0) return;
     unsigned rows=panel_rows((unsigned)u->count);
+    if (fixed->depth && fixed->projections.generation!=H.section_generation) {
+        SDL_ReleaseGPUTexture(H.dev,fixed->depth);
+        *fixed=(FixedAtlas){0};
+    }
     if (rows>H.panel_cache.rows) {
         if (H.panel_cache.depth) SDL_ReleaseGPUTexture(H.dev,H.panel_cache.depth);
         if (H.panel_cache.lower) SDL_ReleaseGPUTexture(H.dev,H.panel_cache.lower);
@@ -2010,7 +2070,13 @@ static void panel_shadows(int page, uint32_t at, bool reset) {
     // consumes the section SSBO and the light matrix, never camera state.
     // Compare every bit including the slot order and projection scale.
     bool section=H.section && g_path_tracing;
-    if (section && g_rt_hardware) {
+    // At 97 lamps the combined page would copy at least 26 MiB of
+    // static depth per update. Keep small scenes on the single sampler.
+    if (section && g_rt_hardware && local && H.panel_cache.split && u->count>96 &&
+        fixed_shadows(fixed,&ci,views,(unsigned)u->count)) {
+        fixed->active=true;
+        section=false;
+    } else if (section && g_rt_hardware) {
         if (!H.panel_cache.depth) H.panel_cache.depth=SDL_CreateGPUTexture(H.dev,&ci);
         if (H.panel_cache.depth) {
             unsigned count=(unsigned)u->count;
@@ -2086,12 +2152,13 @@ static void panel_shadows(int page, uint32_t at, bool reset) {
         const CasterPose *p=poses+page;
         PanelSpan spans[2]={{0,H.receivers[page].ray_vertices/3}};
         unsigned ranges=1;
-        if (local && !reset && !section && g_path_tracing && H.section &&
+        if (local && (!reset || fixed->active) && !section && g_path_tracing && H.section &&
             g_rt_hardware && spans[0].count==p->count) {
             ranges=panel_spans(p->bounds,p->count,views[i],spans);
             if (!ranges) continue;
         }
-        SDL_GPUViewport vp={(i%PANEL_COLS)*PANEL_TILE,(i/PANEL_COLS)*PANEL_TILE,
+        unsigned slot=fixed->active ? fixed->tile[i] : (unsigned)i;
+        SDL_GPUViewport vp={(slot%PANEL_COLS)*PANEL_TILE,(slot/PANEL_COLS)*PANEL_TILE,
                             PANEL_TILE,PANEL_TILE,0,1};
         SDL_SetGPUViewport(rp,&vp);
         struct { float m[16]; uint32_t page_mask, pad[3]; } v={.page_mask=1u<<(29+page)};
@@ -5319,6 +5386,7 @@ static void ensure_optics(void) {
         if (g_rt_hardware) {
             H.panel_cache.reduce=make_display_pipeline(SDL_GPU_TEXTUREFORMAT_R32_FLOAT,&k_panel_min_frag);
             H.panel_cache.bounded=make_display_pipeline(fmt,&k_panel_bounded_frag);
+            H.panel_cache.split=make_display_pipeline(fmt,&k_panel_split_frag);
             H.panel_store=make_display_pipeline(fmt,&k_panel_store_frag);
             H.panel_load=make_display_pipeline(fmt,&k_panel_load_frag);
         }
@@ -5632,8 +5700,12 @@ static bool prepare_glow(const DisplayInfo *d, SDL_GPUTexture **coverage,
         } else {
             memo->observed=memo->valid=false;
         }
-        upload_panels(panels);
-        if (program==H.reflection_pipe && H.receivers[page].bounded) {
+        unsigned used=upload_panels(panels,&H.receivers[page].fixed);
+        if (H.receivers[page].fixed.active) {
+            program=H.panel_cache.split;
+            rays[4].texture=H.receivers[page].fixed.depth;
+            samplers=5;
+        } else if (program==H.reflection_pipe && H.receivers[page].bounded) {
             program=H.panel_cache.bounded;
             rays[4].texture=H.panel_cache.lower;
             samplers=5;
@@ -5642,7 +5714,10 @@ static bool prepare_glow(const DisplayInfo *d, SDL_GPUTexture **coverage,
         SDL_BindGPUGraphicsPipeline(rp,program);
         SDL_BindGPUFragmentSamplers(rp,0,rays,samplers);
         SDL_BindGPUFragmentStorageBuffers(rp,0,&H.panel_cache.storage,1);
+        float inventory=panels->count;
+        panels->count=(float)used;
         SDL_PushGPUFragmentUniformData(H.cmd,0,panels,offsetof(PanelUniform,lights));
+        panels->count=inventory;
         SDL_PushGPUFragmentUniformData(H.cmd,1,H.panel_cache.shape,sizeof H.panel_cache.shape);
         SDL_PushGPUFragmentUniformData(H.cmd,2,H.panel_cache.basis,sizeof H.panel_cache.basis);
         SDL_DrawGPUPrimitives(rp, 3, 1, 0, 0);
@@ -6627,6 +6702,7 @@ void render_shutdown(void) {
     if (H.proof_pipe) SDL_ReleaseGPUGraphicsPipeline(H.dev,H.proof_pipe);
     hd_text_gpu_shutdown(H.dev);
     for (int i = 0; i < 2; ++i) {
+        if (H.receivers[i].fixed.depth) SDL_ReleaseGPUTexture(H.dev,H.receivers[i].fixed.depth);
         if (H.receivers[i].panel_depth) SDL_ReleaseGPUTexture(H.dev, H.receivers[i].panel_depth);
         if (H.receivers[i].scene) SDL_ReleaseGPUTexture(H.dev, H.receivers[i].scene);
         if (H.receivers[i].coverage) SDL_ReleaseGPUTexture(H.dev, H.receivers[i].coverage);
@@ -6686,6 +6762,7 @@ void render_shutdown(void) {
     if (H.panel_cache.storage) SDL_ReleaseGPUBuffer(H.dev,H.panel_cache.storage);
     if (H.panel_cache.upload) SDL_ReleaseGPUTransferBuffer(H.dev,H.panel_cache.upload);
     if (H.panel_cache.reduce) SDL_ReleaseGPUGraphicsPipeline(H.dev,H.panel_cache.reduce);
+    if (H.panel_cache.split) SDL_ReleaseGPUGraphicsPipeline(H.dev,H.panel_cache.split);
     if (H.panel_cache.bounded) SDL_ReleaseGPUGraphicsPipeline(H.dev,H.panel_cache.bounded);
     if (H.room_pipe) SDL_ReleaseGPUGraphicsPipeline(H.dev,H.room_pipe);
     if (H.trace_pipe) SDL_ReleaseGPUGraphicsPipeline(H.dev,H.trace_pipe);

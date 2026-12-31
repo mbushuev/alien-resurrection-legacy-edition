@@ -33,7 +33,7 @@ def main():
     # Extra Vulkan-only reflection variants use the base four textures
     # and uniforms, plus three exact-history samplers on the read path.
     panel_samplers = {"panel_store_frag": 4, "panel_load_frag": 7,
-                      "panel_bounded_frag": 5, "panel_min_frag": 1}
+                      "panel_bounded_frag": 5, "panel_split_frag": 5, "panel_min_frag": 1}
     crossed = 0
     for blob in blobs:
         name, _, body = blob.partition("_spirv[] = {")

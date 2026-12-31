@@ -107,7 +107,7 @@ def main():
         # Vulkan hardware RT only. Use one prefix length on CPU and GPU.
         prefix = 18
         out += ['#define PANEL_PREFIX %d' % prefix, '']
-        for mode in ('store', 'load', 'bounded', 'min'):
+        for mode in ('store', 'load', 'bounded', 'min', 'split'):
             spv = os.path.join(tmp, 'panel_' + mode + '.spv')
             run('glslangValidator', '-V', '--target-env', 'vulkan1.0', '-I' + SRC,
                 '-DPANEL_' + mode.upper(), '-DPANEL_PREFIX=%d' % prefix,
