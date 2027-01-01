@@ -11,7 +11,17 @@ static void check_tiles(void) {
     views[0][13]=91;
     assert(panel_assign(&a,128,1,views,122,slots)==123);
     assert(slots[0]==91 && slots[91]==91 && slots[121]==121);
+    assert(panel_projection_match(&a,1,views,122,slots));
+    assert(!panel_projection_match(&a,2,views,122,slots));
+    // Same number of emitters but a different tile or projected lamp.
+    slots[1]=slots[0];
+    assert(!panel_projection_match(&a,1,views,122,slots));
+    slots[1]=PANEL_CACHE;
+    assert(!panel_projection_match(&a,1,views,122,slots));
+    slots[1]=1;
+    assert(panel_projection_match(&a,1,views,122,slots));
     views[0][13]=0;
+    assert(!panel_projection_match(&a,1,views,122,slots));
     assert(panel_assign(&a,128,1,views,128,slots)==123);
     assert(slots[0]==0 && a.count==128);
     views[1][15]=.01f;

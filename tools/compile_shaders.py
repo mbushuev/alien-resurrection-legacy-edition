@@ -104,13 +104,13 @@ def main():
                 c_bytes(open(spv, 'rb').read()), '};',
                 'static const ShaderBlob %s = {%s_spirv, sizeof %s_spirv, NULL, NULL};'
                 % (ident, ident, ident), '']
-        # Vulkan hardware RT only. Use one prefix length on CPU and GPU.
+        # Vulkan hardware RT only. Share the minimum memoized prefix between CPU and GPU.
         prefix = 18
         out += ['#define PANEL_PREFIX %d' % prefix, '']
-        for mode in ('store', 'load', 'bounded', 'min', 'split'):
+        for mode in ('store', 'load', 'bounded', 'min', 'split', 'split_store', 'split_load'):
             spv = os.path.join(tmp, 'panel_' + mode + '.spv')
             run('glslangValidator', '-V', '--target-env', 'vulkan1.0', '-I' + SRC,
-                '-DPANEL_' + mode.upper(), '-DPANEL_PREFIX=%d' % prefix,
+                *['-DPANEL_' + flag.upper() for flag in mode.split('_')], '-DPANEL_PREFIX=%d' % prefix,
                 '-o', spv, os.path.join(SRC, 'panel_min.frag' if mode == 'min' else 'reflection.frag'))
             run('spirv-val', '--target-env', 'vulkan1.0', spv)
             ident = 'k_panel_' + mode + '_frag'

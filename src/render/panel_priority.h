@@ -63,6 +63,16 @@ static inline unsigned panel_assign(PanelProjections *a,unsigned slots,unsigned 
     return first;
 }
 
+// The same live geometry can only reuse its depth when all shadow
+// projections still address the same tiles on this display page.
+static inline bool panel_projection_match(const PanelProjections *a,unsigned generation,
+                                           const float views[][16],unsigned count,const unsigned *tiles) {
+    if (a->generation!=generation) return false;
+    for (unsigned i=0;i<count;i++)
+        if (tiles[i]>=a->count || memcmp(a->view[tiles[i]],views[i],sizeof views[i])) return false;
+    return true;
+}
+
 // A conservative volume containing every possible receiver in reflection.frag.
 // The farthest receiver has range 6.1 and at most 5% plane correction.
 // The lamp footprint reaches 3.8 units, even for grazing glossy lobes.

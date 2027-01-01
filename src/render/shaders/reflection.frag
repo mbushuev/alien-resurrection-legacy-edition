@@ -20,13 +20,17 @@ layout(set=2,binding=4) uniform sampler2D saved_sum;
 layout(set=2,binding=5) uniform sampler2D saved_direct;
 layout(set=2,binding=6) uniform sampler2D saved_surface;
 #endif
-#ifdef PANEL_SPLIT
+#if defined(PANEL_SPLIT) && defined(PANEL_LOAD)
+layout(set=2,binding=7) uniform sampler2D fixed_depth;
+#elif defined(PANEL_SPLIT)
 layout(set=2,binding=4) uniform sampler2D fixed_depth;
 #endif
 #ifdef PANEL_BOUNDED
 layout(set=2,binding=4) uniform sampler2D lower;
 #endif
-#if defined(PANEL_LOAD)
+#if defined(PANEL_LOAD) && defined(PANEL_SPLIT)
+#define PANEL_BINDING 8
+#elif defined(PANEL_LOAD)
 #define PANEL_BINDING 7
 #elif defined(PANEL_BOUNDED) || defined(PANEL_SPLIT)
 #define PANEL_BINDING 5
@@ -281,12 +285,16 @@ void main() {
     if (!liquid && all(equal(s,texelFetch(saved_surface,pixel,0)))) {
         sum=texelFetch(saved_sum,pixel,0).xyz;
         direct=texelFetch(saved_direct,pixel,0).xyz;
-        first_light=PANEL_PREFIX;
+#ifdef PANEL_SPLIT
+        first_light=int(u.count);
+#else
+        first_light=max(PANEL_PREFIX,int(u.count)*3/4);
+#endif
     }
 #endif
     for (int i = first_light; i < int(u.count); ++i) {
-#ifdef PANEL_STORE
-        if (i==PANEL_PREFIX) {
+#if defined(PANEL_STORE) && !defined(PANEL_SPLIT)
+        if (i==max(PANEL_PREFIX,int(u.count)*3/4)) {
             panel_surface=s;
             panel_sum=vec4(sum,0);
             panel_direct=vec4(direct,0);
@@ -453,6 +461,11 @@ void main() {
         sum += lamp * response * imprint;
         direct += lamp * irradiance;
     }
+#if defined(PANEL_STORE) && defined(PANEL_SPLIT)
+    panel_surface=s;
+    panel_sum=vec4(sum,0);
+    panel_direct=vec4(direct,0);
+#endif
     // Add diffuse energy in approximate linear light. Return only the
     // gain over the existing surface so overlapping lamps share one
     // shoulder. Preserve the black floor and clamp near-field peaks.

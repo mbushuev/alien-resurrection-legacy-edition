@@ -227,19 +227,19 @@ typedef struct {
     PanelImage image[PANEL_CACHE];
 } PanelUniform;
 
-// Store the same FP32 prefix that the normal accumulation loop produces.
-// Keep the tail live so changes there do not invalidate the prefix. This
-// also limits the cost jump on the first frame of camera motion.
+// Keep the FP32 light sums separate from the live material and indirect
+// light. Single-depth pages keep a prefix to tolerate blinking tail lamps.
+// Split pages compact the list, so their key covers the entire inventory.
 typedef struct {
     PanelUniform key;
     SDL_GPUTexture *sum, *direct, *surface;
-    bool observed, valid, unavailable;
+    bool observed, valid, unavailable, stable;
 } PanelMemo;
 
-static bool panel_prefix_matches(const PanelUniform *a, const PanelUniform *b) {
+static bool panel_prefix_matches(const PanelUniform *a, const PanelUniform *b, unsigned keep) {
     return !memcmp(a,b,offsetof(PanelUniform,reserved)) &&
-           !memcmp(a->lights,b->lights,PANEL_PREFIX*sizeof(PanelLight)) &&
-           !memcmp(a->image,b->image,PANEL_PREFIX*sizeof(PanelImage));
+           !memcmp(a->lights,b->lights,keep*sizeof(PanelLight)) &&
+           !memcmp(a->image,b->image,keep*sizeof(PanelImage));
 }
 
 _Static_assert(offsetof(PanelUniform,lights)==448, "reflection header layout");
@@ -251,6 +251,7 @@ typedef struct {
     SDL_GPUTexture *depth;
     unsigned rows;
     bool active;
+    unsigned count;
     unsigned tile[PANEL_CACHE];
     PanelProjections projections;
 } FixedAtlas;
@@ -381,7 +382,7 @@ static struct {
     uint64_t panel_frame;
     uint32_t panel_epoch, panel_rooms;
     SDL_GPUGraphicsPipeline *reflection_pipe, *filter_pipe, *panel_pipe;
-    SDL_GPUGraphicsPipeline *panel_store, *panel_load;
+    SDL_GPUGraphicsPipeline *panel_store, *panel_load, *split_store, *split_load;
     SDL_GPUGraphicsPipeline *receiver_pipe, *coverage_pipe, *optics_pipe;
     struct {
         SDL_GPUTexture *color, *depth, *coverage, *scene, *panel_depth;
@@ -713,13 +714,15 @@ static SDL_GPUGraphicsPipeline *make_blit_pipeline(void) {
 
 static SDL_GPUGraphicsPipeline *make_display_pipeline(SDL_GPUTextureFormat fmt, const ShaderBlob *fragment) {
     SDL_GPUShader *vs = make_shader(&k_disp_vert, SDL_GPU_SHADERSTAGE_VERTEX, 0, 0);
-    bool store=fragment==&k_panel_store_frag, load=fragment==&k_panel_load_frag;
+    bool store=fragment==&k_panel_store_frag || fragment==&k_panel_split_store_frag;
+    bool load=fragment==&k_panel_load_frag || fragment==&k_panel_split_load_frag;
     bool direct=fragment==&k_direct_rt_frag;
     bool air=fragment==&k_air_frag || fragment==&k_rq_air_frag;
     bool pair=direct || fragment==&k_path_trace_frag ||
               fragment==&k_reflection_filter_frag;
     bool reduce=fragment==&k_panel_min_frag;
     int samplers = reduce ? 1 :
+                   fragment==&k_panel_split_load_frag ? 8 : fragment==&k_panel_split_store_frag ? 5 :
                    (fragment==&k_panel_bounded_frag || fragment==&k_panel_split_frag) ? 5 :
                    load ? 7 : store ? 4 : (pair || fragment==&k_output_frag) ? 2 : fragment == &k_disp_frag ? 7 :
                    (fragment == &k_room_probe_frag || fragment == &k_region_frag) ? 1 :
@@ -2003,11 +2006,13 @@ static bool fixed_shadows(FixedAtlas *a, SDL_GPUTextureCreateInfo *ci,
 static void panel_shadows(int page, uint32_t at, bool reset) {
     H.receivers[page].bounded=false;
     FixedAtlas *fixed=&H.receivers[page].fixed;
+    bool was_split=fixed->active;
     fixed->active=false;
     // The atlas belongs to one display page. Only an unmodified
     // depth attachment can keep the corresponding panel solution.
     bool cached=H.receivers[page].memo.valid;
     H.receivers[page].memo.valid=false;
+    H.receivers[page].memo.stable=false;
     bool same_pose=poses[page].shadow;
     poses[page].shadow=false;
     PanelUniform *u=&H.receivers[page].panels;
@@ -2072,9 +2077,23 @@ static void panel_shadows(int page, uint32_t at, bool reset) {
     bool section=H.section && g_path_tracing;
     // At 97 lamps the combined page would copy at least 26 MiB of
     // static depth per update. Keep small scenes on the single sampler.
-    if (section && g_rt_hardware && local && H.panel_cache.split && u->count>96 &&
-        fixed_shadows(fixed,&ci,views,(unsigned)u->count)) {
+    bool split=section && g_rt_hardware && local && H.panel_cache.split && u->count>96;
+    // Equality includes moving casters, cutout masks, the actual tile
+    // projections and the section generation. Switching representations
+    // invalidates the depth even when all actors are stationary.
+    if (split && was_split && same_pose && fixed->count==(unsigned)u->count &&
+        panel_projection_match(&fixed->projections,H.section_generation,views,fixed->count,fixed->tile)) {
         fixed->active=true;
+        poses[page].shadow=true;
+        H.receivers[page].memo.stable=true;
+        H.receivers[page].memo.valid=cached;
+        return;
+    }
+    if (was_split) same_pose=false;
+    if (split && fixed_shadows(fixed,&ci,views,(unsigned)u->count)) {
+        fixed->active=true;
+        fixed->count=(unsigned)u->count;
+        poses[page].shadow=true;
         section=false;
     } else if (section && g_rt_hardware) {
         if (!H.panel_cache.depth) H.panel_cache.depth=SDL_CreateGPUTexture(H.dev,&ci);
@@ -2114,6 +2133,7 @@ static void panel_shadows(int page, uint32_t at, bool reset) {
             H.receivers[page].bounded=H.panel_cache.reduce && panel_bounds_ready(page,count);
             poses[page].shadow=local;
             if (local && same_pose) {
+                H.receivers[page].memo.stable=true;
                 H.receivers[page].memo.valid=cached;
                 return;
             }
@@ -2148,7 +2168,7 @@ static void panel_shadows(int page, uint32_t at, bool reset) {
         SDL_PushGPUFragmentUniformData(H.cmd,0,params,sizeof params);
     }
     for (int i=0;i<(int)u->count;++i) {
-        // Only restrict the live pass after the static depth copy.
+        // Restrict live geometry only when the static depth is available.
         const CasterPose *p=poses+page;
         PanelSpan spans[2]={{0,H.receivers[page].ray_vertices/3}};
         unsigned ranges=1;
@@ -5389,6 +5409,8 @@ static void ensure_optics(void) {
             H.panel_cache.split=make_display_pipeline(fmt,&k_panel_split_frag);
             H.panel_store=make_display_pipeline(fmt,&k_panel_store_frag);
             H.panel_load=make_display_pipeline(fmt,&k_panel_load_frag);
+            H.split_store=make_display_pipeline(fmt,&k_panel_split_store_frag);
+            H.split_load=make_display_pipeline(fmt,&k_panel_split_load_frag);
         }
     }
 }
@@ -5661,7 +5683,7 @@ static bool prepare_glow(const DisplayInfo *d, SDL_GPUTexture **coverage,
             {H.receivers[page].scene, H.linear},
             {panels->count && panels->shadow_near>0 ? H.receivers[page].panel_depth : H.receivers[page].color, H.nearest},
             {traced ? traced : H.receivers[page].color,H.nearest},
-            {NULL,H.nearest},{NULL,H.nearest},{NULL,H.nearest}};
+            {NULL,H.nearest},{NULL,H.nearest},{NULL,H.nearest},{NULL,H.nearest}};
         // Section paths have already had a temporal and spatial resolve.
         panels->traced=traced ? (traced==H.radiance ? 1.0f : 2.0f) : 0.0f;
         panels->reserved[0]=(float)wide_frame();
@@ -5676,22 +5698,30 @@ static bool prepare_glow(const DisplayInfo *d, SDL_GPUTexture **coverage,
         SDL_GPUColorTargetInfo targets[4]={ct,ct,ct,ct};
         int samplers=4;
         PanelMemo *memo=&H.receivers[page].memo;
-        if (H.panel_load && !memo->unavailable && poses[page].shadow &&
+        bool split=H.receivers[page].fixed.active;
+        SDL_GPUGraphicsPipeline *load=split ? H.split_load : H.panel_load;
+        SDL_GPUGraphicsPipeline *store=split ? H.split_store : H.panel_store;
+        // Learn the key immediately. Wait for a repeated shadow pose before
+        // writing the three history targets, especially during combat.
+        if (load && !memo->unavailable && poses[page].shadow &&
             panels->count>PANEL_PREFIX && panels->shadow_near>0) {
-            if (!memo->observed || !panel_prefix_matches(&memo->key,panels)) {
+            // Keep in sync with the two memo variants in reflection.frag.
+            unsigned keep=split ? (unsigned)panels->count : (unsigned)panels->count*3/4;
+            if (keep<PANEL_PREFIX) keep=PANEL_PREFIX;
+            if (!memo->observed || !panel_prefix_matches(&memo->key,panels,keep)) {
                 memcpy(&memo->key,panels,offsetof(PanelUniform,reserved));
-                memcpy(memo->key.lights,panels->lights,PANEL_PREFIX*sizeof(PanelLight));
-                memcpy(memo->key.image,panels->image,PANEL_PREFIX*sizeof(PanelImage));
+                memcpy(memo->key.lights,panels->lights,keep*sizeof(PanelLight));
+                memcpy(memo->key.image,panels->image,keep*sizeof(PanelImage));
                 memo->observed=true;
                 memo->valid=false;
             } else if (memo->valid) {
-                program=H.panel_load;
+                program=load;
                 samplers=7;
                 rays[4].texture=memo->sum;
                 rays[5].texture=memo->direct;
                 rays[6].texture=memo->surface;
-            } else if (panel_memo_ready(memo)) {
-                program=H.panel_store;
+            } else if (memo->stable && panel_memo_ready(memo)) {
+                program=store;
                 targets[1].texture=memo->sum;
                 targets[2].texture=memo->direct;
                 targets[3].texture=memo->surface;
@@ -5701,16 +5731,15 @@ static bool prepare_glow(const DisplayInfo *d, SDL_GPUTexture **coverage,
             memo->observed=memo->valid=false;
         }
         unsigned used=upload_panels(panels,&H.receivers[page].fixed);
-        if (H.receivers[page].fixed.active) {
-            program=H.panel_cache.split;
-            rays[4].texture=H.receivers[page].fixed.depth;
-            samplers=5;
+        if (split) {
+            if (program==H.reflection_pipe) program=H.panel_cache.split;
+            rays[samplers++].texture=H.receivers[page].fixed.depth;
         } else if (program==H.reflection_pipe && H.receivers[page].bounded) {
             program=H.panel_cache.bounded;
             rays[4].texture=H.panel_cache.lower;
             samplers=5;
         }
-        rp=SDL_BeginGPURenderPass(H.cmd,targets,program==H.panel_store ? 4 : 1,NULL);
+        rp=SDL_BeginGPURenderPass(H.cmd,targets,program==store ? 4 : 1,NULL);
         SDL_BindGPUGraphicsPipeline(rp,program);
         SDL_BindGPUFragmentSamplers(rp,0,rays,samplers);
         SDL_BindGPUFragmentStorageBuffers(rp,0,&H.panel_cache.storage,1);
@@ -6714,6 +6743,8 @@ void render_shutdown(void) {
     if (H.receiver_pipe) SDL_ReleaseGPUGraphicsPipeline(H.dev, H.receiver_pipe);
     if (H.panel_load) SDL_ReleaseGPUGraphicsPipeline(H.dev,H.panel_load);
     if (H.panel_store) SDL_ReleaseGPUGraphicsPipeline(H.dev,H.panel_store);
+    if (H.split_store) SDL_ReleaseGPUGraphicsPipeline(H.dev,H.split_store);
+    if (H.split_load) SDL_ReleaseGPUGraphicsPipeline(H.dev,H.split_load);
     if (H.reflection_pipe) SDL_ReleaseGPUGraphicsPipeline(H.dev, H.reflection_pipe);
     if (H.panel_pipe) SDL_ReleaseGPUGraphicsPipeline(H.dev, H.panel_pipe);
     if (H.filter_pipe) SDL_ReleaseGPUGraphicsPipeline(H.dev, H.filter_pipe);
